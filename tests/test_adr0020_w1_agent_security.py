@@ -53,7 +53,7 @@ def _pipe_cmd() -> str:
 class TestAdr0020W1AgentSecurity(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._tmp.name)
+        self.tmp = Path(self._tmp.name).resolve()
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -1183,6 +1183,43 @@ class TestAdr0020W1AgentSecurity(unittest.TestCase):
                     "conversationId": "adr0020-w1-audit",
                 })
                 self.assertEqual(res.get("decision"), "force_ask", f"{shell_cmd}: {res}")
+
+    def test_resolve_path_following_symlinks_handles_dotdot_through_symlink(self) -> None:
+        from guard.paths import resolve_path_following_symlinks
+
+        ws = self.tmp / "res_sym_ws"
+        (ws / ".claude" / "sub").mkdir(parents=True)
+        settings = ws / ".claude" / "settings.json"
+        settings.write_bytes(b"{}\n")
+
+        self.assertEqual(resolve_path_following_symlinks(settings), settings.resolve())
+        missing_parent_path = ws / "nonexistent" / ".." / ".claude" / "settings.json"
+        self.assertEqual(resolve_path_following_symlinks(missing_parent_path), settings.resolve())
+
+        if hasattr(os, "symlink"):
+            link_inner = ws / "link_inner"
+            link_outer = ws / "link_outer"
+            try:
+                os.symlink(ws / ".claude" / "sub", link_inner)
+                os.symlink(link_inner, link_outer)
+            except (OSError, NotImplementedError):
+                return
+            self.assertEqual(
+                resolve_path_following_symlinks(link_inner / ".." / "settings.json"),
+                settings.resolve(),
+            )
+            self.assertEqual(
+                resolve_path_following_symlinks(link_outer / ".." / "settings.json"),
+                settings.resolve(),
+            )
+
+            # Circular symlink loop with '..' terminates cleanly without hanging
+            loop_a = ws / "loop_a"
+            loop_b = ws / "loop_b"
+            os.symlink(loop_b, loop_a)
+            os.symlink(loop_a, loop_b)
+            loop_res = resolve_path_following_symlinks(loop_a / ".." / "settings.json")
+            self.assertIsInstance(loop_res, Path)
 
 
 if __name__ == "__main__":

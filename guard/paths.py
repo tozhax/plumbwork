@@ -53,7 +53,12 @@ def read_regular_file_nofollow(
     try:
         if dir_fd is None and os.path.islink(path_str):
             return "symlink", None, "symlink"
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
         if dir_fd is None:
             fd = os.open(path_str, flags)
         else:
@@ -166,6 +171,47 @@ def read_regular_file_nofollow_anchored(
         if not stat.S_ISDIR(st.st_mode):
             return "missing", None, None
     return read_regular_file_nofollow(cur_path / rel_parts[-1], max_bytes=max_bytes)
+
+
+def resolve_path_following_symlinks(path: Path) -> Path:
+    """
+    Resolves `path` while following intermediate symlinks/junctions before collapsing `..`
+    segments. Matches POSIX `Path.resolve()` while preventing Windows `ntpath.realpath` /
+    Win32 `GetFullPathName` from lexically collapsing `symlink\\..` before dereferencing.
+    """
+    parts = path.parts
+    if not parts or ".." not in parts:
+        return path.resolve()
+    if path.is_absolute():
+        cur = Path(parts[0])
+        rest = parts[1:]
+    elif path.drive:
+        cur = Path(os.path.abspath(path.drive))
+        first = parts[0][len(path.drive) :].lstrip("\\/")
+        rest = ((first,) if first else ()) + parts[1:]
+    else:
+        cur = Path.cwd().resolve()
+        rest = parts
+    hops = 0
+    for seg in rest:
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            cur = cur.parent
+            continue
+        cur = cur / seg
+        try:
+            is_link = cur.is_symlink() or (
+                os.name == "nt" and hasattr(os.path, "isjunction") and os.path.isjunction(cur)
+            )
+            if is_link:
+                hops += 1
+                if hops > 40:
+                    raise RuntimeError(f"Symlink loop while resolving {path}")
+                cur = cur.resolve()
+        except OSError:
+            pass
+    return cur.resolve()
 
 
 def is_safe_regular_subpath(base_dir: Path, rel_path: Path, *, check_owner: bool = True) -> bool:

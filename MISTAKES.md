@@ -14,6 +14,16 @@ Per Rule 10 of the Antigravity Constitution, each entry must contain the followi
 
 <!-- Entries are prepended below this line -->
 
+### 2026-11-29: Pre-Tag `v3.2.0` `main` CI (`#46268040292`) Caught Windows `Path.resolve()` `symlink\..` Pre-Collapse & Unresolved `TemporaryDirectory` Fixture
+- **Date & Incident:** Commit `d5472a6` passed `992/992` tests locally and on `ubuntu-24.04` Python `3.10`–`3.14` (`6/6` Linux + Lint green), but failed on all 5 `macos-15` jobs (1 failure) and all 5 `windows-2022` jobs (2 failures) in `main` CI (`#46268040292`, safely before tagging `v3.2.0`):
+  1. **Unresolved `self.tmp = Path(self._tmp.name)` in `tests/test_adr0020_w1_agent_security.py:56` (macOS & Windows — Strike 2/3 of `2026-11-24` #3):** `guard/doctor.py` formats warnings with canonical `env.get_root()` (`/private/var/...` on macOS, `C:\Users\runneradmin\...` on Windows), diverging from unresolved `/var/...` and `C:\Users\RUNNER~1\...` in line 592.
+  2. **Windows `Path.resolve()` lexical `symlink\..` pre-collapse (`guard/hooks/pre_tool_use.py:2121`, `guard/hooks/_write_guard.py:632`):** On Windows, `Path.resolve()` (`ntpath.realpath` / Win32 `GetFullPathName`) collapses `d\..\settings.json` (`d -> .claude\sub`) into `ws\settings.json` before dereferencing `d`, bypassing `_mcp_cfg_hit` and `_inspect_agent_config_write` (`allow` instead of `deny`).
+- **Root Cause:** Local testing ran on Linux Python `3.14` only, where `Path.resolve()` follows POSIX component-by-component symlink resolution before collapsing `..` and `/tmp` has no symlink or 8.3 short-path alias.
+- **Impact:** 10 of 15 OS×Python CI matrix cells failed on `main` (caught before tagging immutable `v3.2.0`).
+- **Preventive Invariant:**
+  1. Resolve hook target paths containing `..` through `guard.paths.resolve_path_following_symlinks()` so intermediate symlinks/junctions are dereferenced before `..` collapsing on Windows as well as POSIX, and pass `os.O_BINARY` in `read_regular_file_nofollow`.
+  2. Always initialize temp roots in tests with `Path(self._tmp.name).resolve()` (Strike 2/3 — a third recurrence promotes to a mechanical check in `scripts/verify_invariants.py`), and continue waiting for 100% green `main` CI before cutting/pushing immutable `v*` tags.
+
 ### 2026-11-29: Pre-Tag `v3.1.0` `main` CI (`#46241760265`) Caught 3 Cross-Python/Windows Defects Masked on Linux Python 3.14
 - **Date & Incident:** Commit `36bea28` passed `970/970` tests locally and on `ubuntu-24.04`/`macos-15` Python `3.14`, but failed across Python `3.10`–`3.13` and `windows-2022` in `main` CI (`#46241760265`, safely prior to tagging `v3.1.0`):
   1. **CPython `3.10`–`3.13` `ast.parse(bytes)` comment UTF-8 gap (`guard/hooks/stop_gate.py`):** `ast.parse(b"# bad utf8 \xff\n...")` rejects invalid UTF-8 bytes in comments in Python `3.14`, but silently accepts them in Python `3.10`–`3.13`.

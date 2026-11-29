@@ -12,7 +12,14 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from guard.paths import HOOK_LOCK_TIMEOUT, is_within, read_json, share_dir_candidates, windows_launcher_dir
+from guard.paths import (
+    HOOK_LOCK_TIMEOUT,
+    is_within,
+    read_json,
+    resolve_path_following_symlinks,
+    share_dir_candidates,
+    windows_launcher_dir,
+)
 
 from .common import (
     WRITE_TOOL_NAMES,
@@ -2118,7 +2125,7 @@ def _handle_pre_tool_use_core(
             resolved_res_t = ""
             try:
                 if not res_t.lower().startswith("file:"):
-                    resolved_res_t = str(Path(os.path.expanduser(res_t)).resolve()).replace("\\", "/")
+                    resolved_res_t = str(resolve_path_following_symlinks(Path(os.path.expanduser(res_t)))).replace("\\", "/")
             except (OSError, RuntimeError, ValueError):
                 resolved_res_t = ""
             if any(

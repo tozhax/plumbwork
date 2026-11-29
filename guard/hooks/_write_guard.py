@@ -14,7 +14,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from guard.paths import HOOK_LOCK_TIMEOUT, read_regular_file_nofollow_anchored
+from guard.paths import HOOK_LOCK_TIMEOUT, read_regular_file_nofollow_anchored, resolve_path_following_symlinks
 
 from . import pre_tool_use as _ptu
 from .common import (
@@ -392,7 +392,7 @@ def _resolve_tasks_md_state(
     is_target_symlink = False
     try:
         is_target_symlink = raw_disk_path.is_symlink()
-        disk_path = raw_disk_path.resolve()
+        disk_path = resolve_path_following_symlinks(raw_disk_path)
     except (OSError, RuntimeError):
         is_target_symlink = True
         disk_path = raw_disk_path
@@ -629,7 +629,7 @@ def _inspect_agent_config_write(
         if not raw_p.is_absolute():
             raw_p = (base_dir or _repo_root()) / raw_p
         try:
-            res_p = raw_p.resolve()
+            res_p = resolve_path_following_symlinks(raw_p)
         except (OSError, RuntimeError):
             res_p = raw_p
         return norm_p, raw_p, res_p, False
