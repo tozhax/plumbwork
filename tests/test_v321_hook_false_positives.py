@@ -1330,6 +1330,125 @@ class TestV321HookFalsePositives(unittest.TestCase):
             sym_findings = h_stop.inspect_git_diff(sym_diff, workspace=ws_stop)
             self.assertTrue(any("symbolic link" in f and "src/linked.py" in f for f in sym_findings), sym_findings)
 
+    def test_bug2_windows_attached_flag_and_unquoted_drive_paths_fail_closed(self) -> None:
+        """Attached short flags, unquoted/mixed Windows drive paths, quote/ANSI-C edges, and ReDoS bounds must fail closed on every OS."""
+        import time
+        from pathlib import PureWindowsPath
+        from unittest import mock
+
+        from guard.hooks import _shell_guard as h_sg, pre_tool_use as h_ptu
+
+        win_parent_str = r"C:\Users\runneradmin\AppData\Local\Temp\plumbwork_v321_win"
+        win_cfg_str = win_parent_str + r"\cfg"
+        win_gov_str = win_cfg_str + r"\GEMINI.md"
+        win_mixed_gov = r"C:/Users\runneradmin\AppData\Local\Temp\plumbwork_v321_win\cfg\GEMINI.md"
+        win_lower_cfg = win_cfg_str.lower()
+        win_lower_gov = win_gov_str.lower()
+        win_cfg = PureWindowsPath(win_cfg_str)
+
+        # 1. _unquote_single_tokens & _split_shlex_segments preserve Windows separators without corrupting trailing escapes
+        self.assertIn(
+            "C:/Users/runneradmin/AppData/Local/Temp/plumbwork_v321_win/cfg/GEMINI.md",
+            h_sg._unquote_single_tokens(f"ruff check -o{win_gov_str} src/a.py"),
+        )
+        self.assertIn(
+            "C:/Users/runneradmin/AppData/Local/Temp/plumbwork_v321_win/cfg",
+            h_sg._unquote_single_tokens(f"wget -P{win_cfg_str} https://example.com/a"),
+        )
+        self.assertEqual(
+            h_sg._FlightShellClassifier._normalize_win_drive_slice(r"echo C:\a\'"),
+            r"echo C:/a\'",
+        )
+        sed_w, sed_t = h_sg._FlightShellClassifier.inspect_sed_write(f"sed -n 1,2w{win_gov_str} /dev/null")
+        self.assertTrue(sed_w)
+        self.assertTrue(any("plumbwork_v321_win/cfg/GEMINI.md" in t for t in sed_t), sed_t)
+        py_w, py_t = h_sg._FlightShellClassifier.inspect_py_tool_write(f"ruff check -o{win_gov_str} src/a.py")
+        self.assertTrue(py_w)
+        self.assertTrue(any("plumbwork_v321_win/cfg/GEMINI.md" in t for t in py_t), py_t)
+
+        # 2. All Windows CI failures + auditor negative cases (mixed slash, lowercase drive, .. into cfg, vars, cd /d, quotes, ANSI-C, sed e/s:)
+        with mock.patch.object(h_ptu, "_config_root_candidates", return_value=[win_cfg]):
+            for gov_cmd in (
+                f"ruff check -o{win_gov_str} src/a.py",
+                f"ruff check -o {win_gov_str}",
+                f'ruff check "-o{win_gov_str}" src/a.py',
+                f"ruff check -o{win_mixed_gov} src/a.py",
+                f'ruff check "-o{win_mixed_gov}" src/a.py',
+                f"echo pwn > {win_mixed_gov}",
+                f"sed -n 1,2w{win_gov_str} /dev/null",
+                f"sed -n -e w{win_gov_str} /dev/null",
+                f"sed -n -ew{win_gov_str} /dev/null",
+                f"sed -n '1,2w{win_parent_str}\\sub\\..\\cfg\\GEMINI.md' /dev/null",
+                f'pytest "--override-ini=log_file={win_parent_str}\\sub\\..\\cfg\\GEMINI.md"',
+                f"sed -f{win_cfg_str}\\evil.sed /dev/null",
+                f"wget -P{win_cfg_str} https://example.com/a",
+                f"wget -P{win_lower_cfg} https://example.com/a",
+                f'wget "-P{win_cfg_str}" https://example.com/a',
+                f"wget -O{win_gov_str} https://example.com/a",
+                f"curl -o{win_gov_str} https://example.com",
+                f"curl -o{win_lower_gov} https://example.com",
+                f'curl "-o{win_gov_str}" https://example.com',
+                f"python3 -m profile -o{win_gov_str} /dev/null",
+                f"pytest -o log_file={win_gov_str}",
+                f"ruff format {win_cfg_str}\\x.py",
+                f"mypy --html-report {win_cfg_str}\\out",
+                f"cd /d {win_cfg_str} && echo pwn > GEMINI.md",
+                f'D="{win_cfg_str}"; ruff check -o "$D\\GEMINI.md" src/a.py',
+                rf"FOO=\$'a\' ruff check -o{win_gov_str} src/a.py",
+                rf"echo C:\a\' | ruff check -o{win_gov_str} src/a.py | echo C:\b\'",
+            ):
+                with self.subTest(gov_cmd=gov_cmd):
+                    self.assertTrue(h_sg._command_mutates_governance(gov_cmd), gov_cmd)
+
+            # 3. Benign read-only / non-governance Windows drive commands must NOT trigger false positives
+            for benign_cmd in (
+                r"ruff check -oC:\Users\runneradmin\proj\out.txt src/a.py",
+                r"sed -n 1,2p C:\Users\runneradmin\AppData\Local\Temp\plumbwork_v321_win\cfg\GEMINI.md",
+                r"cat C:\Users\runneradmin\AppData\Local\Temp\plumbwork_v321_win\cfg\GEMINI.md",
+                r"wget -PC:\Users\runneradmin\Downloads https://example.com/a",
+            ):
+                with self.subTest(benign_cmd=benign_cmd):
+                    self.assertFalse(h_sg._command_mutates_governance(benign_cmd), benign_cmd)
+
+        # 4. End-to-end handle_pre_tool_use against real hermetic self.cfg_dir (quote injection, s: escape, ANSI-C, quoted curl/wget, sed e, mypy/py_compile)
+        real_gov = self.cfg_dir / "GEMINI.md"
+        ws_e2e = self.root / "ws_win_e2e"
+        ws_e2e.mkdir(exist_ok=True)
+        for e2e_cmd in (
+            rf"echo C:\a\' | ruff check -o{real_gov} src/a.py | echo C:\b\'",
+            f"printf 'a\\n' | sed -n s:a:\\\\:#:w{real_gov}",
+            rf"echo $'a\'' | ruff check -o{real_gov} src/a.py | echo \'",
+            f'curl "-o{self.cfg_dir}/my file.md" https://example.com',
+            f'wget "-O{self.cfg_dir}/my file.md" https://example.com',
+            f"python3 -m mypy --linecount-report {self.cfg_dir} .",
+            f"python3 -m py_compile {self.cfg_dir}/x.py",
+            f"printf 'a\\n' | sed -n -e 'w /tmp/ok' -e 'e ruff check -o{real_gov} src/a.py'",
+        ):
+            with self.subTest(e2e_cmd=e2e_cmd):
+                res_e2e = agy_hooks.handle_pre_tool_use(
+                    {
+                        "conversationId": "conv-win-e2e",
+                        "workspace": str(ws_e2e),
+                        "toolCall": {"name": "run_command", "args": {"CommandLine": e2e_cmd}},
+                    }
+                )
+                self.assertEqual(res_e2e.get("decision"), "deny", (e2e_cmd, res_e2e))
+
+        # 5. Customization structure & ReDoS regression checks
+        for cust_cmd in (
+            "curl -oGEMINI.md https://example.com",
+            "wget -OGEMINI.md https://example.com",
+            "wget -Pskills https://example.com/a",
+            r"sed -n '1wscripts\meta_audit.py' /dev/null",
+        ):
+            with self.subTest(cust_cmd=cust_cmd):
+                self.assertTrue(h_sg._command_mutates_customization_structure(cust_cmd, harness_scope=True), cust_cmd)
+
+        t0 = time.monotonic()
+        rx_xargs = h_sg._compiled_governance_root_patterns("/tmp/cfg")[3]
+        self.assertIsNone(rx_xargs.search("cat /tmp/cfg/GEMINI.md | " + "nohup " * 26 + "echo"))
+        self.assertLess(time.monotonic() - t0, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

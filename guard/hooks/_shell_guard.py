@@ -584,18 +584,10 @@ def _strip_unquoted_shell_comments(cmd: str) -> str:
 
 def _unquote_single_tokens(cmd: str) -> str:
     """Unquotes whitespace-free quoted tokens (`"plumb-guard"`, `plumb-""guard`, `'--no-verify'`) while preserving multi-word quoted prose."""
-    win_drive_re = re.compile(
-        r"(?:^|(?<=[\s;|&()<>`'\"=,\[]))"
-        r"(?:(?:--?[A-Za-z0-9_-]+|[A-Za-z_][A-Za-z0-9_]*)=|[<>]+)*"
-        r"[A-Za-z]:\\[^\s;|&()<>'\"`{}$,]*"
-    )
-
     def _norm_chunk(chunk: str) -> str:
         if "\\" not in chunk:
             return chunk
-        with_win_drives = win_drive_re.sub(
-            lambda m: m.group(0).replace("\\\\", "/").replace("\\", "/"), chunk
-        )
+        with_win_drives = _FlightShellClassifier._normalize_win_drive_slice(chunk)
         return re.sub(r"\\([A-Za-z0-9_./~-])", r"\1", with_win_drives)
 
     raw_pieces: List[Tuple[bool, str]] = []
@@ -618,7 +610,11 @@ def _unquote_single_tokens(cmd: str) -> str:
                 raw_pieces.append((True, span))
         elif not re.search(r"[\s\\;|&()<>`]", inner):
             raw_pieces.append((True, inner))
-        elif re.match(r"^[A-Za-z]:\\", inner) and not re.search(r"[\s;|&()<>`\"'{}$,]", inner):
+        elif (
+            "\\" in inner
+            and re.match(r"^(?:--?[A-Za-z0-9_-]+=?|[A-Za-z_][A-Za-z0-9_]*=)?[A-Za-z]:[/\\]", inner)
+            and not re.search(r"[\s;|&()<>`\"'{}$,]", inner)
+        ):
             raw_pieces.append((True, inner.replace("\\\\", "/").replace("\\", "/")))
         else:
             raw_pieces.append((True, span))
@@ -1230,7 +1226,7 @@ def _detect_unpinned_package_exec(cmd: str) -> Optional[str]:
     return None
 
 _SIMPLE_VAR_ASSIGN_RE = _LazyRegex(
-    r"(?:^|[;&|()\n\s])([A-Za-z_][A-Za-z0-9_]*)=(?:'([^']*)'|\"([^\"\\]*)\"|([^\s;|&'\"()]+))",
+    r"(?:^|[;&|()\n\s])([A-Za-z_][A-Za-z0-9_]*)=(?:'([^']*)'|\"((?:[^\"\\\n]|\\.)*)\"|([^\s;|&'\"()]+))",
     any_tokens=("=",),
 )
 
@@ -1412,9 +1408,9 @@ _SHELL_MUTATION_INDICATOR_RE = _LazyRegex(
     rf"\bgit(?:\.(?:exe|EXE))?{_GIT_GLOBAL_OPTS}\s+(?:clone|apply|checkout|restore|reset|clean|rm|mv)\b|"
     r"\bfind\b[^\n;|&]*\s-(?:delete|exec|execdir|ok)\b|"
     r"\bsed(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s-(?:[A-Za-z]*[if]\S*|-(?:in-place|file)(?:=\S*)?)\b|(?:\s-e\s*|\s--expression=)(?:[^\s;|&]*[;{\n])?[wW]\S|\s[wW](?:\.|~|/)\S)|"
-    r"\bcurl(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s-[A-Za-z]*[oO]\S*|\s--(?:output|output-dir|remote-name|remote-name-all)(?:=|\s|$))|"
-    r"\bwget(?:\.(?:exe|EXE))?\b(?:[^\n;|&]*(?:\s-(?:[A-Za-z]*P\S*|-directory-prefix(?:=|\s))|\s-[A-Za-z]*O\s*(?!-(?:$|\s|[;&|]))\S+|\s--output-document(?:=|\s)(?!-(?:$|\s|[;&|]))\S+)|(?![^\n;|&]*(?:\s-[A-Za-z]*O\s*-(?:$|\s|[;&|])|\s--output-document(?:=|\s)-(?:$|\s|[;&|])|\s--spider\b)))|"
-    r"\b(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua)(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s-(?:[A-Za-z0-9]*[ce]\S*|[A-Za-z0-9]*i\S*|p[ie]\S*|[A-Za-z0-9]*m\s*(?!(?:unittest|pytest|py_compile|mypy|ruff|flake8|doctest|ast|tokenize|dis)\b(?![^\n;|&]*(?:\s[\"']?(?:-o(?:\b|\S)|--(?:outfile|output-file|output|log-file|override-ini|config|config-file|settings-path|junitxml|junit-xml|html|html-report|xml-report|txt-report|cobertura-xml-report|linecoverage-report|cov-report|cache-dir|resultlog|basetemp)(?:=|\s)|--(?:fix(?:-[a-z]+)?|add-noqa)\b)|\s[\"']?format\b)))\S+)|<<)|"
+    r"\bcurl(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s['\"]?-[A-Za-z]*[oO]\S*|\s['\"]?--(?:output|output-dir|remote-name|remote-name-all)(?:=|\s|$))|"
+    r"\bwget(?:\.(?:exe|EXE))?\b(?:[^\n;|&]*(?:\s['\"]?-(?:[A-Za-z]*P\S*|-directory-prefix(?:=|\s))|\s['\"]?-[A-Za-z]*O\s*(?!-(?:$|\s|[;&|]))\S+|\s['\"]?--output-document(?:=|\s)(?!-(?:$|\s|[;&|]))\S+)|(?![^\n;|&]*(?:\s-[A-Za-z]*O\s*-(?:$|\s|[;&|])|\s--output-document(?:=|\s)-(?:$|\s|[;&|])|\s--spider\b)))|"
+    r"\b(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua)(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s-(?:[A-Za-z0-9]*[ce]\S*|[A-Za-z0-9]*i\S*|p[ie]\S*|[A-Za-z0-9]*m\s*(?!(?:unittest|pytest|py_compile|mypy|ruff|flake8|doctest|ast|tokenize|dis)\b(?![^\n;|&]*(?:\s[\"']?(?:-o(?:\b|\S)|--(?:outfile|output-file|output|log-file|override-ini|config|config-file|settings-path|junitxml|junit-xml|html|html-report|xml-report|txt-report|cobertura-xml-report|linecoverage-report|linecount-report|lineprecision-report|any-exprs-report|xslt-html-report|xslt-txt-report|cov-report|shadow-file|cache-dir|resultlog|basetemp)(?:=|\s)|--(?:fix(?:-[a-z]+)?|add-noqa)\b)|\s[\"']?format\b)))\S+)|<<)|"
     r"\|\s*(?:[A-Za-z0-9_.=/-]+\s+)*(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua|(?:ba|z|da|k)?sh)(?:\.(?:exe|EXE))?\b"
     r")"
 )
@@ -2686,42 +2682,48 @@ def _scrub_verified_readonly_python_invocations(cmd: str) -> Tuple[str, bool, Li
 @functools.lru_cache(maxsize=256)
 def _compiled_governance_root_patterns(root: str) -> Tuple[re.Pattern[str], ...]:
     escaped = re.escape(root)
+    rx_flags = re.IGNORECASE if re.match(r"^[A-Za-z]:[/\\]", root) else 0
     interp_names = r"(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua)(?:\.(?:exe|EXE))?"
-    ro_m_mods = r"(?:unittest|pytest|py_compile|mypy|ruff|flake8|doctest|ast|tokenize|dis)"
+    ro_m_mods = r"(?:unittest|pytest|mypy|ruff|flake8|doctest|ast|tokenize|dis)"
     py_m_write_guard = (
         r"(?![^\n;|&]*(?:\s[\"']?(?:-o(?:\b|\S)"
-        r"|--(?:outfile|output-file|output|log-file|override-ini|config|config-file|settings-path|junitxml|junit-xml|html|html-report|xml-report|txt-report|cobertura-xml-report|linecoverage-report|cov-report|cache-dir|resultlog|basetemp)(?:=|\s)"
+        r"|--(?:outfile|output-file|output|log-file|override-ini|config|config-file|settings-path|junitxml|junit-xml|html|html-report|xml-report|txt-report|cobertura-xml-report|linecoverage-report|linecount-report|lineprecision-report|any-exprs-report|xslt-html-report|xslt-txt-report|cov-report|shadow-file|cache-dir|resultlog|basetemp)(?:=|\s)"
         r"|--(?:fix(?:-[a-z]+)?|add-noqa)\b)|\s[\"']?format\b))"
     )
     non_hd_flags = rf"\s-(?:[A-Za-z0-9]*[ce]\S*|[A-Za-z0-9]*i\S*|p[ie]\S*|[A-Za-z0-9]*m\s*(?!{ro_m_mods}\b{py_m_write_guard})\S+)"
     interp_flags = rf"(?:{non_hd_flags}|<<)"
     same_seg_span = r"(?:[^'\"\n;|&]|'[^']*'|\"(?:\\.|[^\"\\])*\")*?"
     return (
-        re.compile(rf">{{1,2}}\|?\s*['\"]?{escaped}"),
-        re.compile(rf"\b(?:cd|pushd)\s+['\"]?{escaped}"),
+        re.compile(rf">{{1,2}}\|?\s*['\"]?{escaped}", rx_flags),
+        re.compile(rf"\b(?:cd|pushd)\s+(?:(?:/[dD]|-[LP]+|--)\s+)*['\"]?{escaped}", rx_flags),
         re.compile(
-            rf"(?:\b(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip|unlink)\b|\bgit-(?:rm|mv|apply|checkout|restore|reset|clean|clone)\b|\bgit{_GIT_GLOBAL_OPTS}\s+(?:clone|apply|checkout|restore|reset|clean|rm|mv)\b)(?:[^\n;|&]*|\s*\$\([\s\S]*?){escaped}"
+            rf"(?:\b(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip|unlink)\b|\bgit-(?:rm|mv|apply|checkout|restore|reset|clean|clone)\b|\bgit{_GIT_GLOBAL_OPTS}\s+(?:clone|apply|checkout|restore|reset|clean|rm|mv)\b)(?:[^\n;|&]*|\s*\$\([\s\S]*?){escaped}",
+            rx_flags,
         ),
         re.compile(
-            rf"{escaped}[^\n;&]*\|\s*(?:{_CMD_WRAPPER_PREFIX})*xargs\b[^\n;&]*\b(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip|unlink|sed|{interp_names}|(?:ba|z|da|k)?sh)\b"
+            rf"{escaped}[^\n;&]*\|\s*{_CMD_WRAPPER_PREFIX}xargs\b[^\n;&]*\b(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip|unlink|sed|{interp_names}|(?:ba|z|da|k)?sh)\b",
+            rx_flags,
         ),
-        re.compile(rf"\bfind\b[^\n;|&]*{escaped}[^\n;|&]*\s-(?:delete|exec|execdir|ok)\b"),
+        re.compile(rf"\bfind\b[^\n;|&]*{escaped}[^\n;|&]*\s-(?:delete|exec|execdir|ok)\b", rx_flags),
         re.compile(
             rf"\bsed(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:"
-            rf"\s-(?:[A-Za-z]*[if]|-(?:in-place|file)(?:=|\s|\b))[^\n;|&]*{escaped}"
-            rf"|{escaped}[^\n;|&]*\s-(?:[A-Za-z]*[if]|-(?:in-place|file)(?:=|\s|\b))"
+            rf"\s['\"]?-(?:[A-Za-z]*[if]|-(?:in-place|file)(?:=|\s|\b))[^\n;|&]*{escaped}"
+            rf"|{escaped}[^\n;|&]*\s['\"]?-(?:[A-Za-z]*[if]|-(?:in-place|file)(?:=|\s|\b))"
             rf"|['\"](?:[^'\"]*?[;{{\n\s0-9$,/!])?[wW]\s*[^\n;|&'\"]*{escaped}"
-            rf"|(?:^|\s|-e\s*|--expression=)[wW]\s*[^\s;|&'\"]*{escaped}"
-            rf")"
+            rf"|(?:^|\s|-e\s*|--expression=)[0-9$,~+!]*[wW]\s*[^\s;|&'\"]*{escaped}"
+            rf")",
+            rx_flags,
         ),
         re.compile(
-            rf"(?:\bcurl(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s-[A-Za-z]*[oO]|\s--(?:output|output-dir|remote-name|remote-name-all)(?:=|\s|$))"
-            rf"|\bwget(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s-[A-Za-z]*[OP]|\s--(?:output-document|directory-prefix)(?:=|\s)))[^\n;|&]*{escaped}"
-            rf"|\bcurl(?:\.(?:exe|EXE))?\b[^\n;|&]*{escaped}[^\n;|&]*(?:\s-[A-Za-z]*[oO]|\s--(?:output|output-dir|remote-name|remote-name-all)(?:=|\s|$))"
-            rf"|\bwget(?:\.(?:exe|EXE))?\b[^\n;|&]*{escaped}[^\n;|&]*(?:\s-[A-Za-z]*[OP]|\s--(?:output-document|directory-prefix)(?:=|\s))"
+            rf"(?:\bcurl(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s['\"]?-[A-Za-z]*[oO]|\s['\"]?--(?:output|output-dir|remote-name|remote-name-all)(?:=|\s|$))"
+            rf"|\bwget(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s['\"]?-[A-Za-z]*[OP]|\s['\"]?--(?:output-document|directory-prefix)(?:=|\s)))[^\n;|&]*{escaped}"
+            rf"|\bcurl(?:\.(?:exe|EXE))?\b[^\n;|&]*{escaped}[^\n;|&]*(?:\s['\"]?-[A-Za-z]*[oO]|\s['\"]?--(?:output|output-dir|remote-name|remote-name-all)(?:=|\s|$))"
+            rf"|\bwget(?:\.(?:exe|EXE))?\b[^\n;|&]*{escaped}[^\n;|&]*(?:\s['\"]?-[A-Za-z]*[OP]|\s['\"]?--(?:output-document|directory-prefix)(?:=|\s))",
+            rx_flags,
         ),
         re.compile(
-            rf"(?:\b{interp_names}\b[^\n;|&]*(?:{non_hd_flags}{same_seg_span}{escaped}|<<[\s\S]*?{escaped})|{escaped}{same_seg_span}(?:\b{interp_names}\b[^\n;|&]*{interp_flags}|\|\s*(?:[A-Za-z0-9_.=/-]+\s+)*{interp_names}\b))"
+            rf"(?:\b{interp_names}\b[^\n;|&]*(?:{non_hd_flags}{same_seg_span}{escaped}|<<[\s\S]*?{escaped})|{escaped}{same_seg_span}(?:\b{interp_names}\b[^\n;|&]*{interp_flags}|\|\s*(?:[A-Za-z0-9_.=/-]+\s+)*{interp_names}\b))",
+            rx_flags,
         ),
     )
 
@@ -2869,39 +2871,82 @@ def _command_mutates_governance(cmd: str) -> bool:
         )
     )
     roots = list(dict.fromkeys(cfg_roots + guard_roots))
-    if not any(tok in norm_cmd for tok in roots):
+
+    def _root_in(tok: str, hay: str, hay_lower: str) -> bool:
+        if len(tok) >= 3 and tok[1] == ":" and tok[0].isascii() and tok[0].isalpha() and tok[2] in ("/", "\\"):
+            return tok.lower() in hay_lower
+        return tok in hay
+
+    var_exp_ro = _expand_simple_shell_vars(ro_scrubbed_cmd)
+    sed_has_w, sed_tgts = _FlightShellClassifier.inspect_sed_write(var_exp_ro)
+    py_has_w, py_tgts = _FlightShellClassifier.inspect_py_tool_write(var_exp_ro)
+    sed_is_opaque = sed_has_w and (not sed_tgts or "\x00OPAQUE" in sed_tgts)
+    py_is_opaque = py_has_w and (not py_tgts or "\x00OPAQUE" in py_tgts)
+    home_str = str(home)
+    norm_extra_tgts: List[str] = []
+    for raw_t in (*sed_tgts, *py_tgts):
+        if not raw_t or raw_t == "\x00OPAQUE":
+            continue
+        exp_raw = raw_t
+        if exp_raw.startswith("~"):
+            exp_raw = os.path.expanduser(exp_raw)
+        exp_raw = (
+            exp_raw.replace("${HOME}", home_str)
+            .replace("$HOME", home_str)
+            .replace("%USERPROFILE%", home_str)
+            .replace("%userprofile%", home_str)
+        )
+        if "\\" in exp_raw or re.match(r"^[A-Za-z]:[/\\]", exp_raw):
+            norm_extra_tgts.append(exp_raw)
+            norm_extra_tgts.append(_normalize_shell_paths(exp_raw.replace("\\\\", "/").replace("\\", "/")))
+        else:
+            norm_extra_tgts.append(_normalize_shell_paths(exp_raw))
+
+    norm_cmd_lower = norm_cmd.lower()
+    extra_pairs = [(nt, nt.lower()) for nt in norm_extra_tgts]
+    if not any(
+        _root_in(tok, norm_cmd, norm_cmd_lower) or any(_root_in(tok, nt, ntl) for nt, ntl in extra_pairs)
+        for tok in roots
+    ):
         return False
     # Strip references to non-governance runtime subdirectories under ~/.gemini/config
     # ONLY when no `..`/`.parent` traversal, link creation (`ln`), archive extraction (`tar`/`unzip`),
     # or wildcard-obfuscated `plugins/` path rewrite is present.
-    scrubbed = norm_cmd
     skip_plugin_scrub = had_glob_rewrite and "/plugins/" in norm_cmd
-    if not has_parent_escape and not skip_plugin_scrub and not re.search(r"\b(?:ln|tar|unzip)\b", scrubbed):
-        for root in cfg_roots:
-            if root in scrubbed:
-                for rx_sub, repl_sub in _compiled_cfg_subdir_patterns(root):
-                    scrubbed = rx_sub.sub(repl_sub, scrubbed)
-        for st_root in state_roots:
-            if st_root in scrubbed:
-                scrubbed = _compiled_state_staging_pattern(st_root).sub("__RUNTIME_SUBDIR__", scrubbed)
-    if not any(tok in scrubbed for tok in roots):
+
+    def _scrub_runtime_subdirs(text: str) -> str:
+        if has_parent_escape or skip_plugin_scrub or re.search(r"\b(?:ln|tar|unzip)\b", text):
+            return text
+        res = text
+        res_l = res.lower()
+        for r_cfg in cfg_roots:
+            if _root_in(r_cfg, res, res_l):
+                for rx_sub, repl_sub in _compiled_cfg_subdir_patterns(r_cfg):
+                    res = rx_sub.sub(repl_sub, res)
+                    res_l = res.lower()
+        for r_st in state_roots:
+            if _root_in(r_st, res, res_l):
+                res = _compiled_state_staging_pattern(r_st).sub("__RUNTIME_SUBDIR__", res)
+                res_l = res.lower()
+        return res
+
+    scrubbed = _scrub_runtime_subdirs(norm_cmd)
+    scrubbed_lower = scrubbed.lower()
+    scrubbed_extra_pairs = [(st, st.lower()) for st in (_scrub_runtime_subdirs(nt) for nt in norm_extra_tgts)]
+    if not any(
+        _root_in(tok, scrubbed, scrubbed_lower) or any(_root_in(tok, nt, ntl) for nt, ntl in scrubbed_extra_pairs)
+        for tok in roots
+    ):
         return False
     # Read-only commands are permitted only when not redirecting or running mutating flags/interpreters
-    sed_has_w, sed_tgts = _FlightShellClassifier.inspect_sed_write(ro_scrubbed_cmd)
-    py_has_w, py_tgts = _FlightShellClassifier.inspect_py_tool_write(ro_scrubbed_cmd)
-    norm_extra_tgts: List[str] = []
-    for raw_t in (*sed_tgts, *py_tgts):
-        exp_t = _normalize_shell_paths(_expand_simple_shell_vars(raw_t))
-        if exp_t.startswith("~"):
-            exp_t = _normalize_shell_paths(os.path.expanduser(exp_t))
-        norm_extra_tgts.append(exp_t)
     has_mut_ind: Optional[bool] = None
     for root in roots:
-        if root not in scrubbed:
-            continue
-        if (sed_has_w and not sed_tgts) or (py_has_w and not py_tgts):
+        in_extra = any(_root_in(root, nt, ntl) for nt, ntl in scrubbed_extra_pairs)
+        if in_extra:
             return True
-        if any(root in nt for nt in norm_extra_tgts):
+        if not _root_in(root, scrubbed, scrubbed_lower):
+            continue
+        if sed_is_opaque or py_is_opaque:
             return True
         rx_redir, rx_cd, rx_verb, rx_xargs, rx_find, rx_sed, rx_dl, rx_interp = _compiled_governance_root_patterns(root)
         if rx_redir.search(scrubbed):
@@ -2981,16 +3026,25 @@ def _command_mutates_customization_structure(cmd: str, *, harness_scope: bool = 
         or _shell_has_unquoted_mutation(ro_cmd)
     ):
         return True
-    _sed_c_w, _sed_c_tgts = _FlightShellClassifier.inspect_sed_write(ro_cmd)
-    _py_c_w, _py_c_tgts = _FlightShellClassifier.inspect_py_tool_write(ro_cmd)
+    var_exp_cust = _expand_simple_shell_vars(ro_cmd)
+    _sed_c_w, _sed_c_tgts = _FlightShellClassifier.inspect_sed_write(var_exp_cust)
+    _py_c_w, _py_c_tgts = _FlightShellClassifier.inspect_py_tool_write(var_exp_cust)
+
+    def _cust_tgt_hit(t: str) -> bool:
+        if not t or t == "\x00OPAQUE":
+            return False
+        norm_t = _normalize_shell_paths(t.replace("\\\\", "/").replace("\\", "/"))
+        t_flags = re.IGNORECASE if ("\\" in t or re.match(r"^[A-Za-z]:[/\\]", t)) else 0
+        return bool(re.search(target_pat, norm_t, t_flags))
+
     if _sed_c_w:
-        if any(re.search(target_pat, _normalize_shell_paths(t)) for t in _sed_c_tgts) or (
-            not _sed_c_tgts and re.search(target_pat, norm_cmd)
+        if any(_cust_tgt_hit(t) for t in _sed_c_tgts) or (
+            (not _sed_c_tgts or "\x00OPAQUE" in _sed_c_tgts) and re.search(target_pat, norm_cmd)
         ):
             return True
     if _py_c_w:
-        if any(re.search(target_pat, _normalize_shell_paths(t)) for t in _py_c_tgts) or (
-            not _py_c_tgts and re.search(target_pat, norm_cmd)
+        if any(_cust_tgt_hit(t) for t in _py_c_tgts) or (
+            (not _py_c_tgts or "\x00OPAQUE" in _py_c_tgts) and re.search(target_pat, norm_cmd)
         ):
             return True
     if re.search(
@@ -2999,18 +3053,22 @@ def _command_mutates_customization_structure(cmd: str, *, harness_scope: bool = 
     ):
         return True
     if re.search(
-        rf"{target_pat}[^\n;&]*\|\s*(?:{_CMD_WRAPPER_PREFIX})*xargs\b[^\n;&]*\b(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip|sed)\b",
+        rf"{target_pat}[^\n;&]*\|\s*{_CMD_WRAPPER_PREFIX}xargs\b[^\n;&]*\b(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip|sed)\b",
         norm_cmd,
     ):
         return True
     if re.search(rf"{cmd_start}find\b[^\n;|&]*{target_pat}[^\n;|&]*\s-(?:delete|exec|execdir|ok)\b", norm_cmd):
         return True
     if re.search(
-        rf"{cmd_start}sed\b[^\n;|&]*(?:\s-(?:[A-Za-z]*i\S*|-in-place(?:=\S*)?)\b[^\n;|&]*{target_pat}|{target_pat}[^\n;|&]*\s-(?:[A-Za-z]*i\S*|-in-place(?:=\S*)?)\b)",
+        rf"{cmd_start}sed(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s['\"]?-(?:[A-Za-z]*i\S*|-in-place(?:=\S*)?)\b[^\n;|&]*{target_pat}|{target_pat}[^\n;|&]*\s['\"]?-(?:[A-Za-z]*i\S*|-in-place(?:=\S*)?)\b)",
         norm_cmd,
     ):
         return True
-    if re.search(rf"{cmd_start}(?:curl|wget)\b[^\n;|&]*\s-(?:o|O)\b[^\n;|&]*{target_pat}", norm_cmd):
+    if re.search(
+        rf"{cmd_start}(?:curl(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s['\"]?-[A-Za-z]*[oO]|\s['\"]?--(?:output|output-dir|remote-name|remote-name-all)(?:=|\s|$))"
+        rf"|wget(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s['\"]?-[A-Za-z]*[OP]|\s['\"]?--(?:output-document|directory-prefix)(?:=|\s)))(?:(?:skills|agents|guard|porter|templates)(?:/|\b)|[^\n;|&]*{target_pat})",
+        norm_cmd,
+    ):
         return True
     if re.search(
         rf"(?:\b(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua)\b[^\n;|&]*(?:\s-(?:[A-Za-z0-9]*c|e|i\S*|p[ie]\S*)\b[^\n;|&]*{target_pat}|<<[\s\S]*?{target_pat})|{target_pat}[^\n;|&]*\b(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua)\b[^\n;|&]*\s-(?:[A-Za-z0-9]*c|e|i\S*|p[ie]\S*)\b)",
@@ -3436,6 +3494,19 @@ def _extract_shell_path_tokens(sub_cmd: str) -> List[str]:
         if not tok or tok.startswith("-"):
             if "=" in tok:
                 tok = tok.split("=", 1)[1].strip()
+            elif (
+                not tok.startswith("--")
+                and len(tok) > 2
+                and tok[1] in ("o", "O", "P", "f", "t", "C", "d")
+                and (
+                    "/" in tok[2:]
+                    or "\\" in tok[2:]
+                    or ":" in tok[2:]
+                    or "." in tok[2:]
+                    or tok[2:].lower() in ("skills", "agents", "guard", "porter", "templates")
+                )
+            ):
+                tok = tok[2:].strip()
             else:
                 continue
         elif "=" in tok and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
@@ -3464,7 +3535,7 @@ def _extract_shell_path_tokens(sub_cmd: str) -> List[str]:
     ):
         if _extra_has:
             for _et in _extra_tgts:
-                if _et and _et not in out:
+                if _et and _et != "\x00OPAQUE" and _et not in out:
                     out.append(_et)
     return out
 
@@ -3474,6 +3545,8 @@ def _shell_has_unquoted_mutation(sub_cmd: str) -> bool:
     if _FlightShellClassifier.inspect_py_tool_write(sub_cmd)[0]:
         return True
     expanded = _unquote_single_tokens(_strip_unquoted_shell_comments(sub_cmd))
+    if _FlightShellClassifier._has_unquoted_ansi_c_quote(expanded):
+        return True
     scrubbed = _QUOTED_SPAN_RE.sub('"__QUOTED__"', _strip_benign_fd_null_redirections(expanded))
     if "$'" in scrubbed:
         return True
@@ -3483,6 +3556,8 @@ def _shell_has_unquoted_mutation(sub_cmd: str) -> bool:
         ro_scrubbed, _unverified, _mut_srcs = _scrub_verified_readonly_python_invocations(sub_cmd)
         if ro_scrubbed != sub_cmd:
             exp_ro = _unquote_single_tokens(_strip_unquoted_shell_comments(ro_scrubbed))
+            if _FlightShellClassifier._has_unquoted_ansi_c_quote(exp_ro):
+                return True
             scrubbed_ro = _QUOTED_SPAN_RE.sub('"__QUOTED__"', _strip_benign_fd_null_redirections(exp_ro))
             if "$'" in scrubbed_ro:
                 return True
@@ -3522,17 +3597,20 @@ class _FlightShellClassifier:
     RO_PY_MOD_FORBIDDEN_EXACT = frozenset({
         "-o", "--override-ini", "--outfile", "--output-file", "--output", "--log-file",
         "--junitxml", "--junit-xml", "--html", "--html-report", "--xml-report", "--txt-report",
-        "--cobertura-xml-report", "--linecoverage-report", "--cov-report", "--cache-dir",
-        "--resultlog", "--basetemp", "--fix", "--fix-only", "--unsafe-fixes", "--add-noqa",
+        "--cobertura-xml-report", "--linecoverage-report", "--linecount-report", "--lineprecision-report",
+        "--any-exprs-report", "--xslt-html-report", "--xslt-txt-report", "--cov-report", "--shadow-file",
+        "--cache-dir", "--resultlog", "--basetemp", "--fix", "--fix-only", "--unsafe-fixes", "--add-noqa",
         "--config", "--config-file", "--settings-path", "--plugin", "--rootdir",
         "--confcutdir", "--pyargs", "--python-executable", "format",
     })
     RO_PY_MOD_FORBIDDEN_PREFIXES = (
         "--override-ini=", "--outfile=", "--output-file=", "--output=", "--log-file=",
         "--junitxml=", "--junit-xml=", "--html=", "--html-report=", "--xml-report=",
-        "--txt-report=", "--cobertura-xml-report=", "--linecoverage-report=", "--cov-report=",
-        "--cache-dir=", "--resultlog=", "--basetemp=", "--fix-", "--config=", "--config-file=",
-        "--settings-path=", "--plugin=", "--rootdir=", "--confcutdir=", "--python-executable=",
+        "--txt-report=", "--cobertura-xml-report=", "--linecoverage-report=", "--linecount-report=",
+        "--lineprecision-report=", "--any-exprs-report=", "--xslt-html-report=", "--xslt-txt-report=",
+        "--cov-report=", "--shadow-file=", "--cache-dir=", "--resultlog=", "--basetemp=", "--fix-",
+        "--config=", "--config-file=", "--settings-path=", "--plugin=", "--rootdir=",
+        "--confcutdir=", "--python-executable=",
     )
     _SHELL_SEG_SEP_CHARS = frozenset(";|&()\n")
     _SHELL_OP_CHARS = frozenset(";|&()\n<>")
@@ -3543,13 +3621,117 @@ class _FlightShellClassifier:
         "--unbuffered", "--null-data", "--sandbox", "--follow-symlinks",
         "--debug", "--help", "--version",
     })
+    _UNQUOTED_WIN_DRIVE_RE = re.compile(
+        r"(?:^|(?<=[\s;|&()<>`'\"=,\[]))"
+        r"(?:"
+        r"(?:(?:--?[A-Za-z0-9_-]+|[A-Za-z_][A-Za-z0-9_]*)=)*"
+        r"|-[A-Za-z0-9]+"
+        r"|(?:-e)?[0-9$,~+!]*[wW]"
+        r"|s[/#|][^:\s;|&()'\"`]*[wW]"
+        r")"
+        r"(?P<winpath>[A-Za-z]:(?:[/\\]+[^\s;|&()<>'\"`{}$,\\]+)+)"
+    )
+
+    @classmethod
+    def _normalize_win_drive_slice(cls, seg: str) -> str:
+        """Converts backslashes inside anchored unquoted Windows drive paths (`X:\\...` / mixed `X:/...\\...`) without touching trailing escapes."""
+        if "\\" not in seg or ":" not in seg:
+            return seg
+
+        def _repl(m: re.Match[str]) -> str:
+            wp = m.group("winpath")
+            if "\\" not in wp:
+                return m.group(0)
+            full = m.group(0)
+            rel_start = m.start("winpath") - m.start(0)
+            return full[:rel_start] + wp.replace("\\\\", "/").replace("\\", "/")
+
+        return cls._UNQUOTED_WIN_DRIVE_RE.sub(_repl, seg)
+
+    @classmethod
+    def _scan_win_drive_and_ansi_c(cls, text: str, *, fail_on_ansi_c: bool = False) -> Tuple[Optional[str], bool]:
+        """Normalizes unquoted Windows drive paths while tracking POSIX quotes and detecting unquoted `$'...'` ANSI-C strings."""
+        has_bs_colon = "\\" in text and ":" in text
+        has_ansi_marker = "$'" in text
+        if not has_bs_colon and not has_ansi_marker:
+            return text, False
+        out: List[str] = []
+        n = len(text)
+        i = 0
+        seg_start = 0
+        saw_ansi_c = False
+        while i < n:
+            ch = text[i]
+            if ch == "\\" and i + 1 < n and text[i + 1] in ("'", '"', "\\", "$"):
+                i += 2
+                continue
+            if ch == "$" and i + 1 < n and text[i + 1] == "'":
+                saw_ansi_c = True
+                if fail_on_ansi_c:
+                    return None, True
+                if i > seg_start:
+                    out.append(cls._normalize_win_drive_slice(text[seg_start:i]))
+                q_start = i
+                i += 2
+                while i < n:
+                    if text[i] == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if text[i] == "'":
+                        i += 1
+                        break
+                    i += 1
+                out.append(text[q_start:i])
+                seg_start = i
+                continue
+            if ch == "'":
+                if i > seg_start:
+                    out.append(cls._normalize_win_drive_slice(text[seg_start:i]))
+                q_start = i
+                i += 1
+                end_q = text.find("'", i)
+                i = n if end_q < 0 else end_q + 1
+                out.append(text[q_start:i])
+                seg_start = i
+                continue
+            if ch == '"':
+                if i > seg_start:
+                    out.append(cls._normalize_win_drive_slice(text[seg_start:i]))
+                q_start = i
+                i += 1
+                while i < n:
+                    if text[i] == "\\" and i + 1 < n and text[i + 1] in ('"', "\\"):
+                        i += 2
+                        continue
+                    if text[i] == '"':
+                        i += 1
+                        break
+                    i += 1
+                out.append(text[q_start:i])
+                seg_start = i
+                continue
+            i += 1
+        if seg_start < n:
+            out.append(cls._normalize_win_drive_slice(text[seg_start:]))
+        return "".join(out), saw_ansi_c
+
+    @classmethod
+    def _has_unquoted_ansi_c_quote(cls, text: str) -> bool:
+        """Returns True if `text` contains an unquoted `$'...'` ANSI-C quote."""
+        if "$'" not in text:
+            return False
+        _, saw_ansi = cls._scan_win_drive_and_ansi_c(text, fail_on_ansi_c=True)
+        return saw_ansi
 
     @classmethod
     def _split_shlex_segments(cls, cmd: str) -> Optional[List[List[str]]]:
         """Tokenizes `cmd` with POSIX `shlex(..., punctuation_chars='();<>|&\\n')` and `whitespace_split=True`."""
         import shlex
 
-        cleaned = _strip_benign_fd_null_redirections(_strip_unquoted_shell_comments(cmd))
+        pre_cleaned = _strip_benign_fd_null_redirections(_strip_unquoted_shell_comments(cmd))
+        cleaned, saw_ansi_c = cls._scan_win_drive_and_ansi_c(pre_cleaned, fail_on_ansi_c=True)
+        if saw_ansi_c or cleaned is None:
+            return None
         try:
             lexer = shlex.shlex(cleaned, posix=True, punctuation_chars="();<>|&\n")
             lexer.whitespace = " \t\r"
@@ -3706,15 +3888,21 @@ class _FlightShellClassifier:
                 continue
             if cmd_ch == "e":
                 has_write = True
+                if "\x00OPAQUE" not in targets:
+                    targets.append("\x00OPAQUE")
                 nl = script.find("\n", i)
                 i = n if nl < 0 else nl + 1
                 continue
             if cmd_ch == "s":
                 if i + 1 >= n:
+                    if "\x00OPAQUE" not in targets:
+                        targets.append("\x00OPAQUE")
                     return True, targets
                 delim = script[i + 1]
                 after_pat = _skip_delimited(i + 2, delim)
                 if after_pat < 0:
+                    if "\x00OPAQUE" not in targets:
+                        targets.append("\x00OPAQUE")
                     return True, targets
                 pos = after_pat
                 while pos < n:
@@ -3727,6 +3915,8 @@ class _FlightShellClassifier:
                         break
                     pos += 1
                 else:
+                    if "\x00OPAQUE" not in targets:
+                        targets.append("\x00OPAQUE")
                     return True, targets
                 i = pos
                 while i < n and script[i] not in ";}\r\n#":
@@ -3743,6 +3933,8 @@ class _FlightShellClassifier:
                         break
                     if fc == "e":
                         has_write = True
+                        if "\x00OPAQUE" not in targets:
+                            targets.append("\x00OPAQUE")
                     i += 1
                 continue
             if cmd_ch == "y":
@@ -3798,6 +3990,7 @@ class _FlightShellClassifier:
             pos_files: List[str] = []
             saw_e_or_f = False
             seg_has_if = False
+            seg_has_opaque = False
             after_dd = False
             ai = 0
             while ai < len(args):
@@ -3811,10 +4004,17 @@ class _FlightShellClassifier:
                         seg_has_if = True
                         if tok == "--file":
                             saw_e_or_f = True
+                            seg_has_opaque = True
+                            if ai + 1 < len(args) and args[ai + 1] and args[ai + 1] not in targets:
+                                targets.append(args[ai + 1])
                             ai += 2
                             continue
                         if tok.startswith("--file="):
                             saw_e_or_f = True
+                            seg_has_opaque = True
+                            f_val = tok.split("=", 1)[1].strip()
+                            if f_val and f_val not in targets:
+                                targets.append(f_val)
                     elif tok == "--expression":
                         saw_e_or_f = True
                         if ai + 1 < len(args):
@@ -3822,6 +4022,7 @@ class _FlightShellClassifier:
                             ai += 2
                             continue
                         seg_has_if = True
+                        seg_has_opaque = True
                     elif tok.startswith("--expression="):
                         saw_e_or_f = True
                         scripts.append(tok.split("=", 1)[1])
@@ -3833,6 +4034,7 @@ class _FlightShellClassifier:
                     else:
                         # Fail closed on GNU getopt long abbreviations (`--in*`, `--fi*`, `--exp*`) or unknown `--*`
                         seg_has_if = True
+                        seg_has_opaque = True
                     ai += 1
                     continue
                 if not after_dd and tok.startswith("-") and len(tok) > 1:
@@ -3845,9 +4047,16 @@ class _FlightShellClassifier:
                             break
                         if ch == "f":
                             seg_has_if = True
+                            seg_has_opaque = True
                             saw_e_or_f = True
-                            if j + 1 >= len(s_body) and ai + 1 < len(args):
+                            rem_f = s_body[j + 1 :]
+                            if rem_f:
+                                if rem_f not in targets:
+                                    targets.append(rem_f)
+                            elif ai + 1 < len(args):
                                 ai += 1
+                                if args[ai] and args[ai] not in targets:
+                                    targets.append(args[ai])
                             break
                         if ch == "e":
                             saw_e_or_f = True
@@ -3859,6 +4068,7 @@ class _FlightShellClassifier:
                                 scripts.append(args[ai])
                             else:
                                 seg_has_if = True
+                                seg_has_opaque = True
                             break
                         if ch == "l":
                             if j + 1 >= len(s_body) and ai + 1 < len(args):
@@ -3874,6 +4084,8 @@ class _FlightShellClassifier:
                 ai += 1
             if seg_has_if:
                 has_write = True
+                if seg_has_opaque and "\x00OPAQUE" not in targets:
+                    targets.append("\x00OPAQUE")
                 for pf in pos_files:
                     if pf and pf != "/dev/null" and pf not in targets:
                         targets.append(pf)
@@ -4013,6 +4225,15 @@ class _FlightShellClassifier:
                                     targets.append(rhs)
                             elif not ma.startswith("-") and ma not in targets:
                                 targets.append(ma)
+                            elif (
+                                ma.startswith("-")
+                                and not ma.startswith("--")
+                                and len(ma) > 2
+                                and ma[1] in ("o", "O", "f")
+                            ):
+                                tail_ma = ma[2:].strip().strip("'\"")
+                                if tail_ma and tail_ma not in targets:
+                                    targets.append(tail_ma)
                     else:
                         tw, tgts = cls._extract_py_tool_write_targets(mod_name, mod_args)
                         if tw:
@@ -4422,7 +4643,7 @@ def _iter_shell_segments_with_cwd(
                     if idx + 1 < len(toks):
                         cd_target = toks[idx + 1]
                     break
-                if t.startswith("-") and t != "-":
+                if (t.startswith("-") and t != "-") or (verb == "cd" and t in ("/d", "/D")):
                     idx += 1
                     continue
                 cd_target = t
@@ -5809,7 +6030,7 @@ def _handle_command_pre_tool_use(
                     segs_with_cwd
                     and all(sc is not None for _, sc in segs_with_cwd)
                     and not re.search(
-                        rf"\|\s*(?:{_CMD_WRAPPER_PREFIX})*xargs\b|\b(?:ba|z|da|k)?sh\b|\$\(|`",
+                        rf"\|\s*{_CMD_WRAPPER_PREFIX}xargs\b|\b(?:ba|z|da|k)?sh\b|\$\(|`",
                         sub_cmd,
                     )
                 ):
