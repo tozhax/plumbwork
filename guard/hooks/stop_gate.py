@@ -241,7 +241,22 @@ class _StopQualityRules:
         is_test: bool = False,
         exempt_scanner: bool = False,
     ) -> List[str]:
-        """Validates Python syntax via `ast.parse` (preserving raw-bytes PEP 263/UTF-8 checks) and flags newly added concrete `NotImplementedError` stubs."""
+        """Validates Python syntax via PEP 263 decoding + `ast.parse` and flags newly added concrete `NotImplementedError` stubs."""
+        if isinstance(raw_source, bytes):
+            try:
+                import io as _io
+                import tokenize as _tokenize
+
+                enc, _ = _tokenize.detect_encoding(_io.BytesIO(raw_source).readline)
+                decoded_source = raw_source.decode(enc)
+            except (SyntaxError, LookupError, UnicodeDecodeError) as exc:
+                return [
+                    f"Malformed Python syntax in `{norm_path}` (`encoding error: {exc}`) "
+                    "— fix syntax before completing (skills/harness/SKILL.md §3.B Step 1)."
+                ]
+        else:
+            decoded_source = raw_source
+
         try:
             tree = ast.parse(raw_source, filename=norm_path)
         except SyntaxError as exc:
@@ -258,9 +273,7 @@ class _StopQualityRules:
         if is_test or exempt_scanner or norm_path.lower().endswith(".pyi"):
             return []
 
-        text_source = (
-            raw_source.decode("utf-8", errors="replace") if isinstance(raw_source, bytes) else raw_source
-        )
+        text_source = decoded_source
         added_stripped: Optional[set[str]] = (
             {ln.strip() for ln in added_lines if ln.strip()} if added_lines is not None else None
         )

@@ -14,6 +14,17 @@ Per Rule 10 of the Antigravity Constitution, each entry must contain the followi
 
 <!-- Entries are prepended below this line -->
 
+### 2026-11-29: Pre-Tag `v3.1.0` `main` CI (`#46241760265`) Caught 3 Cross-Python/Windows Defects Masked on Linux Python 3.14
+- **Date & Incident:** Commit `36bea28` passed `970/970` tests locally and on `ubuntu-24.04`/`macos-15` Python `3.14`, but failed across Python `3.10`–`3.13` and `windows-2022` in `main` CI (`#46241760265`, safely prior to tagging `v3.1.0`):
+  1. **CPython `3.10`–`3.13` `ast.parse(bytes)` comment UTF-8 gap (`guard/hooks/stop_gate.py`):** `ast.parse(b"# bad utf8 \xff\n...")` rejects invalid UTF-8 bytes in comments in Python `3.14`, but silently accepts them in Python `3.10`–`3.13`.
+  2. **Unquoted Windows `sys.executable` in `PropertyLedger` test command (`tests/test_adr0019_w1_scaling_and_stop_gates.py:702`):** `f"{sys.executable} -m unittest ..."` lost backslashes under POSIX `shlex.split`, failing with `[WinError 2]`.
+  3. **Windows CRLF `write_text` HMAC mismatch (`tests/test_adr0019_w3_routing_porter_benchmark.py:846`):** Writing canonical JSON with `Path.write_text` without `newline="\n"` wrote `\r\n` on Windows while signing `\n` bytes, triggering a seal mismatch before the corrupt `order_map` branch.
+- **Root Cause:** Local verification ran on Linux Python `3.14` only, where `ast.parse(bytes)` validates comment UTF-8, `sys.executable` has forward slashes, and `write_text` writes LF.
+- **Impact:** 13 of 15 OS×Python CI matrix cells failed on `main` (caught before tagging immutable `v3.1.0`).
+- **Preventive Invariant:**
+  1. Decode raw Python source bytes explicitly via `tokenize.detect_encoding` + `.decode(enc)` before `ast.parse()` so PEP 263 / UTF-8 validation is identical across Python `3.10`–`3.14`.
+  2. Always quote `sys.executable` with `shlex.quote(sys.executable)` in `PropertyLedger` commands and always write HMAC-sealed fixtures with `write_bytes(...)` (or `newline="\n"`), and always wait for `main` CI to turn green before pushing immutable `v*` release tags.
+
 ### 2026-11-24: Pre-Release `v3.0.0` `workflow_dispatch` CI (`#45479659704`) Caught 5 Cross-OS & Multi-Python Defects Masked by Single-Host Linux Python 3.14 Testing
 - **Date & Incident:** On `feat/v3-plumbwork-ui-refinery` (`098aa1c`), local `907/907` tests passed on Linux Python `3.14.8`, but remote 5-job `workflow_dispatch` CI (`#45479659704`) failed across Ubuntu Python `3.10`–`3.13`, macOS `3.12`, and Windows `3.10`–`3.14` with 5 deterministic code/test-portability defects:
   1. **Multi-Drive Windows `$PLUMBWORK_SHARE_DIR` Gap (`guard/hooks/pre_tool_use.py`):** When `PLUMBWORK_SHARE_DIR` was whitespace-only (`"   "`), `_expand_leading_env` returned bare `"/usr/share/plumbwork"` (no drive letter) and `_targets_governance_dir` only probed `r.drive` (`C:` home roots), whereas `is_within` resolved `Path("/usr/share/plumbwork")` against the `D:` workspace drive, returning `False` on `windows-2022`.

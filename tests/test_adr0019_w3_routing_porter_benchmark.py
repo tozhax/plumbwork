@@ -845,9 +845,9 @@ class TestAdr0019W3BenchmarkRigorAndBm02Oracle(unittest.TestCase):
         tie_key = json.loads(tie_key_p.read_text(encoding="utf-8"))
         tie_key["pairs"]["BM-01"]["o1"] = {"A": "ON", "B": "ON"}
         bad_canon = bench._canonical_json(tie_key) + "\n"
-        tie_key_p.write_text(bad_canon, encoding="utf-8")
-        (camp_tie / ".private" / "key.seal").write_text(
-            bench._hmac_hex(tie_audit_key, bad_canon.encode("utf-8")) + "\n", encoding="utf-8"
+        tie_key_p.write_bytes(bad_canon.encode("utf-8"))
+        (camp_tie / ".private" / "key.seal").write_bytes(
+            (bench._hmac_hex(tie_audit_key, bad_canon.encode("utf-8")) + "\n").encode("utf-8")
         )
         with self.assertRaises(bench.IntegrityError):
             bench.score_campaign(camp_tie)

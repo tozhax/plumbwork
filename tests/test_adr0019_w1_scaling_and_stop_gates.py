@@ -699,6 +699,8 @@ class TestPaket2StopVerificationAndCorrectnessGates(_Adr0019TempCase):
         big_json.unlink()
 
     def test_automatic_property_ledger_freshness_symlink_deletion_and_states(self) -> None:
+        import shlex
+
         ws = self._make_py_repo("repo_ledger", with_tests=True)
         (ws / "verify" / "red").mkdir(parents=True)
         (ws / "verify" / "red" / "add-commutes.txt").write_text("FAIL add(2,3) != add(3,2)\n", encoding="utf-8")
@@ -709,7 +711,7 @@ class TestPaket2StopVerificationAndCorrectnessGates(_Adr0019TempCase):
             kind="invariant",
             prop="Addition is commutative for integers",
             covers_raw="src/calc.py",
-            command=f"{sys.executable} -m unittest discover -s tests -q",
+            command=f"{shlex.quote(sys.executable)} -m unittest discover -s tests -q",
             level="sampled",
         )
         outcomes = ledger.run_rows(row_id="add-commutes")
