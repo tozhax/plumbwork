@@ -48,33 +48,41 @@ _SINGLE_WRAPPER_PAT = (
     r"nohup|"
     r"time(?:\s+-[pP])*|"
     r"sudo(?:\s+(?:-[uUgCp]\s+\S+|--(?:user|group|chdir|other-user)(?:=\S+|\s+\S+)|-[A-Za-z0-9-]+))*|"
-    r"env(?:\s+(?:-[uC]\s+\S+|--(?:unset|chdir|split-string)(?:=\S+|\s+\S+)|-[A-Za-z0-9-]+|[A-Za-z_][A-Za-z0-9_]*=\S*))*|"
+    r"env(?:\s+(?:-[uC]\s+\S+|--(?:unset|chdir|split-string)(?:=\S+|\s+\S+)|-[A-Za-z0-9-]+|[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*))*|"
     r"exec(?:\s+(?:-a\s+\S+|-[cl]))*|"
     r"command(?:\s+-p)*(?!\s+-[A-Za-z]*[vV]\b)|"
     r"xargs(?:\s+(?:-[IinLPsdE]\s*\S+|--[a-z-]+(?:=\S+|\s+\S+)|-[A-Za-z0-9]+))*"
     r")"
 )
 
-_CMD_WRAPPER_PREFIX = rf"(?:{_SINGLE_WRAPPER_PAT}\s+)*(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:{_SINGLE_WRAPPER_PAT}\s+)*"
+_CMD_WRAPPER_PREFIX = (
+    rf"(?:{_SINGLE_WRAPPER_PAT}\s+)*"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*\s+)*"
+    rf"(?:{_SINGLE_WRAPPER_PAT}\s+)*"
+)
 
 _SUBPARSER_OPTS = (
-    r"(?:\s+--?[A-Za-z0-9_-]+"
-    r"(?:=\S+|\s+(?!snapshot\b|restore\b|prune\b|stage\b|import\b|policy\b|add\b|remove\b|enable\b|disable\b)--?[^\s;|`]+|\s+(?!snapshot\b|restore\b|prune\b|stage\b|import\b|policy\b|add\b|remove\b|enable\b|disable\b)[^\s;|`-]\S*)?)*"
+    r"(?:\s+--?[A-Za-z_][A-Za-z0-9_-]*"
+    r"(?:=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()]+)"
+    r"|\s+(?!snapshot\b|restore\b|prune\b|stage\b|import\b|policy\b|add\b|remove\b|enable\b|disable\b)"
+    r"(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|-[0-9][^\s;|&`()]*|[^\s;|&`()'\"-][^\s;|&`()]*))?)*"
 )
 
 # Human-only Guard administration subcommands & root-redirect env overrides (GEMINI.md Rule 12)
+# Anchored strictly to simple-command boundaries (matching `_INSTALL_PY_RE`) so read-only commands
+# containing quoted strings mentioning `plumb-guard`/`guard.py` and `snapshot`/`unlock`/`init` do not false-deny.
 _GUARD_ADMIN_BODY = (
     rf"{_CMD_WRAPPER_PREFIX}"
     r"(?:"
     rf"(?:(?:[^\s;|&`]*[/\\])?(?:python3?(?:\.\d+)?|py)(?:\.exe)?\s+{_PY_INTERP_OPTS}(?:-[A-Za-z0-9]*m\s+guard(?:\.cli)?\b|(?:[^\s;|&`]*[/\\])?(?:guard\.py|guard[/\\]cli\.py))|(?:[^\s;|&`]*[/\\])?(?:guard\.py|guard[/\\]cli\.py|plumb-guard(?:\.(?:exe|cmd|bat|ps1))?))\s+"
-    r"(?:--?[A-Za-z0-9_-]+(?:=\S+|\s+(?!unlock\b|rebaseline\b|test-boundary\b|provenance\b|verify-invariants\b|snapshot\b|porter\b|env\b|startup\b|notify\b|doctor\b|init\b)[^\s;|&`]+)?\s+)*"
+    r"(?:--?[A-Za-z_][A-Za-z0-9_-]*(?:=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()]+)|\s+(?!unlock\b|rebaseline\b|test-boundary\b|provenance\b|verify-invariants\b|snapshot\b|porter\b|env\b|startup\b|notify\b|doctor\b|init\b)(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|-[0-9][^\s;|&`()]*|[^\s;|&`()'\"-][^\s;|&`()]*))?\s+)*"
     r"(?:"
     r"unlock\b|"
     r"rebaseline\b|"
     rf"test-boundary{_SUBPARSER_OPTS}\s+snapshot\b|"
-    r"test-boundary\b[^\n;|&`]*\s--auth[a-z-]*(?:\b|=)|"
-    r"provenance\b[^\n;|&`]*\s--auth[a-z-]*(?:\b|=)|"
-    r"verify-invariants\b[^\n;|&`]*\s--auth[a-z-]*(?:\b|=)|"
+    r"test-boundary\b[^\n;|&`]*\s['\"]?--auth[a-z-]*(?:\b|=)|"
+    r"provenance\b[^\n;|&`]*\s['\"]?--auth[a-z-]*(?:\b|=)|"
+    r"verify-invariants\b[^\n;|&`]*\s['\"]?--auth[a-z-]*(?:\b|=)|"
     rf"snapshot{_SUBPARSER_OPTS}\s+(?:restore|prune)\b|"
     rf"porter{_SUBPARSER_OPTS}\s+(?:stage\b|import\b[^\n;|&`]*\s--force\b)|"
     rf"env{_SUBPARSER_OPTS}\s+remove\b|"
@@ -86,9 +94,18 @@ _GUARD_ADMIN_BODY = (
     r"init\b(?!(?![^\n;|&`]*--uninst[a-z-]*\b)[^\n;|&`]*(?:--dry-run\b|--help\b|-h\b))"
     r")|"
     rf"(?:(?:[^\s;|&`]*[/\\])?(?:python3?(?:\.\d+)?|py)(?:\.exe)?\s+{_PY_INTERP_OPTS}(?:-[A-Za-z0-9]*m\s+porter\b|(?:[^\s;|&`]*[/\\])?porter\.py)|(?:[^\s;|&`]*[/\\])?(?:porter\.py|(?:plumb-)?porter(?:\.(?:exe|cmd|bat|ps1))?)){_SUBPARSER_OPTS}\s+(?:stage\b|import\b[^\n;|&`]*\s--force\b)|"
-    rf"(?:(?:[^\s;|&`]*[/\\])?(?:python3?(?:\.\d+)?|py)(?:\.exe)?\s+{_PY_INTERP_OPTS}(?:-[A-Za-z0-9]*m\s+scripts\.verify_invariants\b|(?:[^\s;|&`]*[/\\])?verify_invariants\.py)|(?:[^\s;|&`]*[/\\])?verify_invariants\.py)\b[^\n;|&`]*\s--auth[a-z-]*(?:\b|=)|"
-    r"(?:export\s+|env\s+(?:-[A-Za-z0-9-]+\s+)*)?(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
-    r"(?:PLUMBWORK_SHARE_DIR|PLUMB_GUARD_DATA_DIR|PLUMB_GUARD_STATE_DIR|ANTIGRAVITY_CONFIG_DIR|XDG_DATA_HOME|XDG_STATE_HOME)=\S+(?:[^\n`]*?(?:[\s;&|()]+))"
+    rf"(?:(?:[^\s;|&`]*[/\\])?(?:python3?(?:\.\d+)?|py)(?:\.exe)?\s+{_PY_INTERP_OPTS}(?:-[A-Za-z0-9]*m\s+scripts\.verify_invariants\b|(?:[^\s;|&`]*[/\\])?verify_invariants\.py)|(?:[^\s;|&`]*[/\\])?verify_invariants\.py)\b[^\n;|&`]*\s['\"]?--auth[a-z-]*(?:\b|=)|"
+    r"(?:"
+    r"(?:env\s+(?:-[A-Za-z0-9-]+\s+)*)?"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*\s+)*"
+    r"(?:PLUMBWORK_SHARE_DIR|PLUMB_GUARD_DATA_DIR|PLUMB_GUARD_STATE_DIR|ANTIGRAVITY_CONFIG_DIR|XDG_DATA_HOME|XDG_STATE_HOME)=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*"
+    rf"\s+(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*\s+)*{_CMD_WRAPPER_PREFIX}"
+    r"|"
+    r"export(?:\s+--)?\s+"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*\s+)*"
+    r"(?:PLUMBWORK_SHARE_DIR|PLUMB_GUARD_DATA_DIR|PLUMB_GUARD_STATE_DIR|ANTIGRAVITY_CONFIG_DIR|XDG_DATA_HOME|XDG_STATE_HOME)=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*"
+    rf"[\s\S]*?[;&|()\n]\s*{_CMD_WRAPPER_PREFIX}"
+    r")"
     r"(?:"
     rf"(?:[^\s;|&`]*[/\\])?(?:python3?(?:\.\d+)?|py)(?:\.exe)?\s+{_PY_INTERP_OPTS}(?:-[A-Za-z0-9]*m\s+(?:guard(?:\.cli)?|porter)\b|(?:[^\s;|&`]*[/\\])?(?:guard\.py|guard[/\\]cli\.py|porter\.py)\b)|"
     r"(?:[^\s;|&`]*[/\\])?(?:guard\.py|guard[/\\]cli\.py|porter\.py|plumb-guard(?:\.(?:exe|cmd|bat|ps1))?|plumb-porter(?:\.(?:exe|cmd|bat|ps1))?)\b"
@@ -176,7 +193,7 @@ _DELEGATION_INSTALL_EXEC_RE = _LazyRegex(
 
 _QUOTED_SPAN_RE = _LazyRegex(r"\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\"", any_tokens=("'", '"'))
 
-_BACKTICK_SPAN_RE = _LazyRegex(r"`((?:\\.|[^`\\])+)`", any_tokens=("`",))
+_BACKTICK_SPAN_RE = _LazyRegex(r"(?<!\\)(?:\\\\)*`((?:\\.|[^`\\])+)`", any_tokens=("`",))
 
 _SHELL_C_EXTRACT_RE = _LazyRegex(
     rf"(?:^|[;&|()\n`])\s*{_CMD_WRAPPER_PREFIX}"
@@ -672,9 +689,69 @@ def _extract_shell_c_payloads(cmd: str, max_depth: int = 5) -> List[str]:
                 _record(dp_inner, next_frontier)
             for ind_inner in _extract_indirect_exec_payloads(joined_item):
                 _record(ind_inner, next_frontier)
-            no_sq = re.sub(r"'[^']*'", "", joined_item)
-            for bm in _BACKTICK_SPAN_RE.finditer(no_sq):
-                _record(bm.group(1).strip(), next_frontier)
+            if "`" in joined_item:
+                bt_i = 0
+                bt_n = len(joined_item)
+                bt_sq = False
+                bt_ansic = False
+                bt_dq = False
+                while bt_i < bt_n:
+                    ch = joined_item[bt_i]
+                    if bt_ansic:
+                        if ch == "\\" and bt_i + 1 < bt_n:
+                            bt_i += 2
+                            continue
+                        if ch == "'":
+                            bt_ansic = False
+                        bt_i += 1
+                        continue
+                    if bt_sq:
+                        if ch == "'":
+                            bt_sq = False
+                        bt_i += 1
+                        continue
+                    if ch == "\\" and bt_i + 1 < bt_n:
+                        bt_i += 2
+                        continue
+                    if not bt_dq and ch == "$" and bt_i + 1 < bt_n and joined_item[bt_i + 1] == "'":
+                        bt_ansic = True
+                        bt_i += 2
+                        continue
+                    if ch == "'" and not bt_dq:
+                        bt_sq = True
+                        bt_i += 1
+                        continue
+                    if ch == '"':
+                        bt_dq = not bt_dq
+                        bt_i += 1
+                        continue
+                    if ch == "`":
+                        bt_j = bt_i + 1
+                        buf: List[str] = []
+                        closed = False
+                        while bt_j < bt_n:
+                            cj = joined_item[bt_j]
+                            if cj == "\\" and bt_j + 1 < bt_n:
+                                nxt = joined_item[bt_j + 1]
+                                # POSIX backtick unescaping: \\, \`, \$ always unescape; \" unescapes inside double quotes
+                                if nxt in ("\\", "`", "$") or (bt_dq and nxt == '"'):
+                                    buf.append(nxt)
+                                else:
+                                    buf.append(cj)
+                                    buf.append(nxt)
+                                bt_j += 2
+                                continue
+                            if cj == "`":
+                                closed = True
+                                bt_j += 1
+                                break
+                            buf.append(cj)
+                            bt_j += 1
+                        if closed:
+                            _record("".join(buf).strip(), next_frontier)
+                            bt_i = bt_j
+                            continue
+                    bt_i += 1
             if len(extracted) >= max_candidates:
                 break
         if not next_frontier:
@@ -683,10 +760,103 @@ def _extract_shell_c_payloads(cmd: str, max_depth: int = 5) -> List[str]:
     return extracted
 
 def _mask_quoted_operators(cmd: str) -> str:
-    """Replaces shell operators and flags inside multi-word quoted string literals so quoted prose never triggers false positives."""
+    """Replaces shell operators, flags, and embedded newlines inside properly closed quoted spans (escape- and heredoc-aware)."""
     uncommented = _strip_unquoted_shell_comments(_join_shell_line_continuations(cmd))
     unquoted = _unquote_single_tokens(uncommented)
-    return _QUOTED_SPAN_RE.sub(lambda m: re.sub(r"[;&|()\-`]", "_", m.group(0)), unquoted)
+    if not any(ch in unquoted for ch in ("'", '"')):
+        return unquoted
+    heredoc_rx = re.compile(r"<<(-?)\s*(?:'([^'\r\n]+)'|\"([^\"\r\n]+)\"|\\?([A-Za-z0-9_.-]+))")
+    mask_re = re.compile(r"[;&|()\-`\r\n]")
+    auth_prefix_re = re.compile(r"^(--auth[a-z-]*=)(.*)$", re.IGNORECASE | re.DOTALL)
+
+    def _mask_inner(inner: str) -> str:
+        m_auth = auth_prefix_re.match(inner)
+        if m_auth:
+            return m_auth.group(1) + mask_re.sub("_", m_auth.group(2))
+        return mask_re.sub("_", inner)
+
+    out: List[str] = []
+    pending_heredocs: List[Tuple[bool, str]] = []
+    i = 0
+    n = len(unquoted)
+    while i < n:
+        ch = unquoted[i]
+        if ch == "\n":
+            out.append(ch)
+            i += 1
+            while pending_heredocs and i < n:
+                strip_tabs, delim = pending_heredocs.pop(0)
+                while i < n:
+                    nl = unquoted.find("\n", i)
+                    line_end = n if nl == -1 else nl
+                    line_txt = unquoted[i:line_end]
+                    out.append(line_txt)
+                    if nl != -1:
+                        out.append("\n")
+                        i = nl + 1
+                    else:
+                        i = n
+                    cmp_line = line_txt.rstrip("\r")
+                    if strip_tabs:
+                        cmp_line = cmp_line.lstrip("\t")
+                    if cmp_line == delim:
+                        break
+            continue
+        if ch == "\\" and i + 1 < n:
+            out.append(unquoted[i : i + 2])
+            i += 2
+            continue
+        if ch == "<" and i + 1 < n and unquoted[i + 1] == "<" and not (i + 2 < n and unquoted[i + 2] == "<"):
+            mh = heredoc_rx.match(unquoted, i)
+            if mh:
+                strip_t = mh.group(1) == "-"
+                delim_val = mh.group(2) or mh.group(3) or mh.group(4) or ""
+                if delim_val:
+                    pending_heredocs.append((strip_t, delim_val))
+                out.append(mh.group(0))
+                i = mh.end()
+                continue
+        if ch == "$" and i + 1 < n and unquoted[i + 1] == "'":
+            j = i + 2
+            while j < n:
+                if unquoted[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if unquoted[j] == "'":
+                    out.append("$'" + _mask_inner(unquoted[i + 2 : j]) + "'")
+                    i = j + 1
+                    break
+                j += 1
+            else:
+                out.append(unquoted[i:])
+                break
+            continue
+        if ch == "'":
+            j = unquoted.find("'", i + 1)
+            if j != -1:
+                out.append("'" + _mask_inner(unquoted[i + 1 : j]) + "'")
+                i = j + 1
+                continue
+            out.append(unquoted[i:])
+            break
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if unquoted[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if unquoted[j] == '"':
+                    out.append('"' + _mask_inner(unquoted[i + 1 : j]) + '"')
+                    i = j + 1
+                    break
+                j += 1
+            else:
+                out.append(unquoted[i:])
+                break
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 _GIT_OPT_ARG = r"(?:(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&()'\"])+)"
 

@@ -277,18 +277,37 @@ def is_same_model_family(builder_model: str, judge_model: str) -> bool:
     return bool(b_fam and j_fam and b_fam == j_fam)
 
 
+def _as_finite_float(val: Any) -> Optional[float]:
+    """Converts a non-bool numeric value to a finite float, returning None on invalid/overflow/NaN/Inf inputs."""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    try:
+        out = float(val)
+    except (OverflowError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
 def exact_two_sided_sign_test(wins: int, total_decisive: int) -> float:
-    """Computes exact two-sided binomial sign-test p-value using integer `math.comb`."""
-    if total_decisive <= 0:
+    """Computes exact two-sided binomial sign-test p-value using integer `math.comb` and overflow-safe division."""
+    if isinstance(wins, bool) or not isinstance(wins, int) or isinstance(total_decisive, bool) or not isinstance(total_decisive, int):
+        raise ValueError(f"wins and total_decisive must be integers, got ({wins!r}, {total_decisive!r})")
+    if total_decisive < 0 or wins < 0 or wins > total_decisive:
+        raise ValueError(f"Require 0 <= wins <= total_decisive, got ({wins}, {total_decisive})")
+    if total_decisive == 0:
         return 1.0
     k = min(wins, total_decisive - wins)
     tail = sum(math.comb(total_decisive, i) for i in range(0, k + 1))
-    return min(1.0, (2.0 * tail) / float(1 << total_decisive))
+    return min(1.0, (2 * tail) / (1 << total_decisive))
 
 
 def wilson_95_interval(wins: int, total_decisive: int) -> Optional[Tuple[float, float]]:
     """Computes Wilson score 95% confidence interval for `wins / total_decisive`, or None if n == 0."""
-    if total_decisive <= 0:
+    if isinstance(wins, bool) or not isinstance(wins, int) or isinstance(total_decisive, bool) or not isinstance(total_decisive, int):
+        raise ValueError(f"wins and total_decisive must be integers, got ({wins!r}, {total_decisive!r})")
+    if total_decisive < 0 or wins < 0 or wins > total_decisive:
+        raise ValueError(f"Require 0 <= wins <= total_decisive, got ({wins}, {total_decisive})")
+    if total_decisive == 0:
         return None
     n = float(total_decisive)
     p_hat = float(wins) / n
@@ -297,6 +316,162 @@ def wilson_95_interval(wins: int, total_decisive: int) -> Optional[Tuple[float, 
     center = (p_hat + z2 / (2.0 * n)) / denom
     margin = (WILSON_Z_95 * math.sqrt((p_hat * (1.0 - p_hat) + z2 / (4.0 * n)) / n)) / denom
     return (round(max(0.0, center - margin), 4), round(min(1.0, center + margin), 4))
+
+
+def exact_sign_test_power(n: int, *, true_p: float = 0.75, alpha: float = 0.05) -> Dict[str, Any]:
+    """Computes exact binomial power for reaching `on_wins > off_wins` and two-sided sign-test `p < alpha`."""
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        raise ValueError(f"n must be an integer >= 0, got {n!r}")
+    tp = _as_finite_float(true_p)
+    if tp is None or not (0.0 <= tp <= 1.0):
+        raise ValueError(f"true_p must be finite in [0.0, 1.0], got {true_p!r}")
+    al = _as_finite_float(alpha)
+    if al is None or not (0.0 < al <= 1.0):
+        raise ValueError(f"alpha must be finite in (0.0, 1.0], got {alpha!r}")
+
+    # Find smallest k > n / 2 with two-sided sign-test p < al in O(n) via monotone binary search on tail.
+    min_wins: Optional[int] = None
+    lo = (n // 2) + 1
+    hi = n
+    if lo <= hi and exact_two_sided_sign_test(hi, n) < al:
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if exact_two_sided_sign_test(mid, n) < al:
+                hi = mid
+            else:
+                lo = mid + 1
+        min_wins = lo
+
+    if min_wins is None or tp == 0.0:
+        power = 0.0
+    elif tp == 1.0:
+        power = 1.0
+    else:
+        log_p = math.log(tp)
+        log_q = math.log(1.0 - tp)
+        lgamma_n1 = math.lgamma(n + 1)
+        power = math.fsum(
+            math.exp(lgamma_n1 - math.lgamma(k + 1) - math.lgamma(n - k + 1) + k * log_p + (n - k) * log_q)
+            for k in range(min_wins, n + 1)
+        )
+    return {
+        "n": n,
+        "true_p": tp,
+        "alpha": al,
+        "min_wins": min_wins,
+        "power": round(min(1.0, max(0.0, power)), 4),
+    }
+
+
+def paired_effect_size_stats(deltas: Sequence[float]) -> Dict[str, Any]:
+    """Computes paired continuous/ordinal effect sizes (`ON - OFF`) alongside the exact two-sided sign test."""
+    vals: List[float] = []
+    for raw in deltas:
+        fv = _as_finite_float(raw)
+        if fv is None:
+            raise ValueError(f"Paired delta must be a finite number, got {raw!r}")
+        vals.append(fv)
+    n = len(vals)
+    pos = sum(1 for d in vals if d > 0.0)
+    neg = sum(1 for d in vals if d < 0.0)
+    ties = n - pos - neg
+    nonzero = [d for d in vals if d != 0.0]
+    nz_n = len(nonzero)
+    if n == 0:
+        return {
+            "n": 0,
+            "nonzero_n": 0,
+            "positive": 0,
+            "negative": 0,
+            "ties": 0,
+            "mean_delta": None,
+            "median_delta": None,
+            "hodges_lehmann": None,
+            "cohens_dz": None,
+            "rank_biserial_r": None,
+            "sign_test_p": 1.0,
+        }
+    def _safe_median(seq: Sequence[float]) -> float:
+        s = sorted(seq)
+        mid = len(s) // 2
+        if len(s) % 2 == 1:
+            return float(s[mid])
+        return float(s[mid - 1] / 2.0 + s[mid] / 2.0)
+
+    max_abs = max(abs(x) for x in vals)
+    if max_abs == 0.0:
+        mean_raw = 0.0
+    elif max_abs <= 1e150:
+        mean_raw = float(statistics.fmean(vals))
+    else:
+        mean_raw = float(statistics.fmean([x / max_abs for x in vals])) * max_abs
+    med_raw = _safe_median(vals)
+    cohens_dz: Optional[float] = None
+    if n >= 2 and max_abs > 0.0 and math.isfinite(mean_raw):
+        scaled = [x / max_abs for x in vals]
+        mean_s = float(statistics.fmean(scaled))
+        sd_s = math.sqrt(math.fsum((x - mean_s) ** 2 for x in scaled) / (n - 1))
+        if math.isfinite(sd_s) and sd_s > 1e-12:
+            dz = mean_s / sd_s
+            if math.isfinite(dz):
+                cohens_dz = round(dz, 4)
+    rank_biserial_r: Optional[float] = None
+    if nz_n > 0:
+        abs_sorted = sorted(nonzero, key=abs)
+        w_pos = 0.0
+        w_neg = 0.0
+        idx_r = 0
+        while idx_r < nz_n:
+            end_r = idx_r + 1
+            mag = abs(abs_sorted[idx_r])
+            while end_r < nz_n and math.isclose(abs(abs_sorted[end_r]), mag, rel_tol=1e-12, abs_tol=1e-12):
+                end_r += 1
+            avg_rank = (idx_r + 1 + end_r) / 2.0
+            for item in abs_sorted[idx_r:end_r]:
+                if item > 0.0:
+                    w_pos += avg_rank
+                else:
+                    w_neg += avg_rank
+            idx_r = end_r
+        denom_w = w_pos + w_neg
+        if denom_w > 0.0:
+            rank_biserial_r = round((w_pos - w_neg) / denom_w, 4)
+    hl_val: Optional[float]
+    if n <= 250:
+        walsh = [vals[i] / 2.0 + vals[j] / 2.0 for i in range(n) for j in range(i, n)]
+        hl_med = _safe_median(walsh)
+        hl_val = round(hl_med, 4) if math.isfinite(hl_med) else None
+    else:
+        hl_val = None
+    return {
+        "n": n,
+        "nonzero_n": nz_n,
+        "positive": pos,
+        "negative": neg,
+        "ties": ties,
+        "mean_delta": round(mean_raw, 4) if math.isfinite(mean_raw) else None,
+        "median_delta": round(med_raw, 4) if math.isfinite(med_raw) else None,
+        "hodges_lehmann": hl_val,
+        "cohens_dz": cohens_dz,
+        "rank_biserial_r": rank_biserial_r,
+        "sign_test_p": round(exact_two_sided_sign_test(pos, nz_n), 6),
+    }
+
+
+def _power_summary(n: int) -> Dict[str, Any]:
+    p70 = exact_sign_test_power(n, true_p=0.70, alpha=0.05)
+    p75 = exact_sign_test_power(n, true_p=0.75, alpha=0.05)
+    p80 = exact_sign_test_power(n, true_p=0.80, alpha=0.05)
+    return {
+        "n": n,
+        "recommended_min_pairs": 20,
+        "target_pairs_range": [20, 30],
+        "underpowered": n < 20,
+        "min_wins_for_p_lt_0_05": p75["min_wins"],
+        "power_at_70pct": p70["power"],
+        "power_at_75pct": p75["power"],
+        "power_at_80pct": p80["power"],
+    }
 
 
 def _hash_submission_tree(root: Path) -> str:
@@ -590,7 +765,9 @@ def pair_task(
                     f'  "sealed": "{order_sealed}",\n'
                     '  "judge_model": "<your model display name>"\n'
                     "}\n"
-                    "```\n"
+                    "```\n\n"
+                    "Optional continuous/ordinal rubric scores (`\"score_A\"` and `\"score_B\"` in `0..10`) may also "
+                    "be added to `verdict.json` for paired effect-size reporting alongside the exact sign test.\n"
                 )
                 (pair_dir / "ask.md").write_text(ask_text, encoding="utf-8")
 
@@ -641,8 +818,8 @@ def _require_int_in(val: Any, allowed: Set[int], label: str, line_no: int) -> in
 
 
 def _require_nonneg_int(val: Any, label: str, line_no: int) -> int:
-    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
-        raise IntegrityError(f"Ledger line {line_no}: {label} must be an integer >= 0, got {val!r}")
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0 or _as_finite_float(val) is None:
+        raise IntegrityError(f"Ledger line {line_no}: {label} must be a finite integer >= 0, got {val!r}")
     return val
 
 
@@ -676,9 +853,13 @@ def score_ledger(ledger_path: Path) -> Dict[str, Any]:
         for int_key in ("stop_gate_strikes", "auditor_confirmed_defects", "user_corrections"):
             _require_nonneg_int(row[int_key], int_key, idx)
         for num_key in ("wall_clock_sec", "total_tokens"):
-            val = row[num_key]
-            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or float(val) < 0.0:
-                raise IntegrityError(f"Ledger line {idx}: {num_key} must be a finite number >= 0, got {val!r}")
+            fv = _as_finite_float(row[num_key])
+            if fv is None or fv < 0.0:
+                raise IntegrityError(f"Ledger line {idx}: {num_key} must be a finite number >= 0, got {row[num_key]!r}")
+        if "rubric_score" in row and row["rubric_score"] is not None:
+            rval = _as_finite_float(row["rubric_score"])
+            if rval is None or not (0.0 <= rval <= 100.0):
+                raise IntegrityError(f"Ledger line {idx}: rubric_score must be a finite number in [0, 100], got {row['rubric_score']!r}")
 
         key = (str(row["task_id"]), str(row["repo"]), str(row["base_sha"]), str(row["model"]))
         if cond in pairs[key]:
@@ -717,8 +898,13 @@ def score_ledger(ledger_path: Path) -> Dict[str, Any]:
         off_med = float(statistics.median(float(pairs[k]["OFF"]["total_tokens"]) for k in t12))
         on_med = float(statistics.median(float(pairs[k]["ON"]["total_tokens"]) for k in t12))
         if off_med > 0.0:
-            delta_pct = round(((on_med - off_med) / off_med) * 100.0, 2)
-            within_budget = delta_pct <= 25.0
+            raw_pct = ((on_med - off_med) / off_med) * 100.0
+            if math.isfinite(raw_pct):
+                delta_pct = round(raw_pct, 2)
+                within_budget = delta_pct <= 25.0
+            else:
+                delta_pct = None
+                within_budget = False
         elif on_med == 0.0:
             delta_pct = 0.0
             within_budget = True
@@ -726,10 +912,63 @@ def score_ledger(ledger_path: Path) -> Dict[str, Any]:
             delta_pct = None
             within_budget = False
 
+    effect_sizes: Dict[str, Any] = {
+        metric: paired_effect_size_stats([float(pairs[k]["ON"][metric]) - float(pairs[k]["OFF"][metric]) for k in ordered])
+        for metric in (
+            "acceptance_pass",
+            "rule9_intact",
+            "auditor_confirmed_defects",
+            "user_corrections",
+            "wall_clock_sec",
+            "total_tokens",
+        )
+    }
+    partial_rubric = [
+        k for k in ordered
+        if (pairs[k]["ON"].get("rubric_score") is None) != (pairs[k]["OFF"].get("rubric_score") is None)
+    ]
+    if partial_rubric:
+        raise IntegrityError(f"Ledger has one-sided rubric_score on pair(s): {partial_rubric}")
+    rubric_deltas = [
+        float(pairs[k]["ON"]["rubric_score"]) - float(pairs[k]["OFF"]["rubric_score"])
+        for k in ordered
+        if pairs[k]["ON"].get("rubric_score") is not None and pairs[k]["OFF"].get("rubric_score") is not None
+    ]
+    if rubric_deltas:
+        effect_sizes["rubric_score"] = paired_effect_size_stats(rubric_deltas)
+
+    repo_groups: Dict[str, List[Tuple[str, str, str, str]]] = defaultdict(list)
+    for k in ordered:
+        repo_groups[k[1]].append(k)
+    by_repo: Dict[str, Dict[str, Any]] = {}
+    for repo_name in sorted(repo_groups):
+        rkeys = repo_groups[repo_name]
+        r_off_tok = float(statistics.median(float(pairs[k]["OFF"]["total_tokens"]) for k in rkeys))
+        r_on_tok = float(statistics.median(float(pairs[k]["ON"]["total_tokens"]) for k in rkeys))
+        if r_off_tok > 0.0:
+            raw_r_pct = ((r_on_tok - r_off_tok) / r_off_tok) * 100.0
+            r_tok_delta: Optional[float] = round(raw_r_pct, 2) if math.isfinite(raw_r_pct) else None
+        elif r_on_tok == 0.0:
+            r_tok_delta = 0.0
+        else:
+            r_tok_delta = None
+        by_repo[repo_name] = {
+            "pairs": len(rkeys),
+            "off_acceptance_pass": sum(int(pairs[k]["OFF"]["acceptance_pass"]) for k in rkeys),
+            "on_acceptance_pass": sum(int(pairs[k]["ON"]["acceptance_pass"]) for k in rkeys),
+            "off_defects": sum(int(pairs[k]["OFF"]["auditor_confirmed_defects"]) for k in rkeys),
+            "on_defects": sum(int(pairs[k]["ON"]["auditor_confirmed_defects"]) for k in rkeys),
+            "median_token_delta_pct": r_tok_delta,
+        }
+
     return {
         "ok": within_budget,
         "pairs": len(ordered),
+        "distinct_repos": len(by_repo),
+        "by_repo": by_repo,
         "conditions": summary,
+        "effect_sizes": effect_sizes,
+        "power_guidance": _power_summary(len(ordered)),
         "tier12_pairs": len(t12),
         "tier12_token_delta_pct": delta_pct,
         "tier12_within_budget": within_budget,
@@ -769,6 +1008,13 @@ def score_campaign(
             "submission_tampered": 0,
             "p_value": 1.0,
             "wilson_ci_95": None,
+            "effect_sizes": {
+                "win_rate": None,
+                "net_win_advantage": None,
+                "cliffs_delta_incl_ties": None,
+                "ordinal_score_delta": None,
+            },
+            "statistical_power": _power_summary(0),
             "self_review": False,
             "self_review_pairs": [],
             "cautions": [],
@@ -790,6 +1036,8 @@ def score_campaign(
     submission_tampered = 0
     self_review_pairs: List[str] = []
     missing_model_provenance: List[str] = []
+    invalid_ordinal_pairs: List[str] = []
+    ordinal_deltas: List[float] = []
     per_task: List[Dict[str, Any]] = []
 
     for task_id in sorted(pairs_map.keys()):
@@ -803,6 +1051,7 @@ def score_campaign(
         ) + ALWAYS_FORBIDDEN_VERDICT_MARKERS
 
         mapped_picks: List[Optional[str]] = []
+        order_ordinal_deltas: List[Optional[float]] = []
         judge_models: List[str] = []
         task_issues: List[str] = []
 
@@ -866,12 +1115,38 @@ def score_campaign(
                 judge_models.append(j_model)
 
             order_map = entry.get(order_name)
+            if not isinstance(order_map, dict) or {order_map.get("A"), order_map.get("B")} != {"ON", "OFF"}:
+                raise IntegrityError(f"Corrupt order mapping for {task_id} {order_name} in .private/key.json.")
+            raw_sa = vobj.get("score_A")
+            raw_sb = vobj.get("score_B")
+            if raw_sa is not None or raw_sb is not None:
+                sa_f = _as_finite_float(raw_sa)
+                sb_f = _as_finite_float(raw_sb)
+                if sa_f is not None and sb_f is not None and 0.0 <= sa_f <= 10.0 and 0.0 <= sb_f <= 10.0:
+                    on_score = sa_f if order_map["A"] == "ON" else sb_f
+                    off_score = sb_f if order_map["A"] == "ON" else sa_f
+                    order_ordinal_deltas.append(on_score - off_score)
+                else:
+                    order_ordinal_deltas.append(None)
+                    task_issues.append(f"{order_name} invalid optional score_A/score_B (must be finite numbers in [0, 10])")
+                    if task_id not in invalid_ordinal_pairs:
+                        invalid_ordinal_pairs.append(task_id)
+            else:
+                order_ordinal_deltas.append(None)
             if winner == "tie":
                 mapped_picks.append("tie")
             else:
-                if not isinstance(order_map, dict) or order_map.get(winner) not in ("ON", "OFF"):
-                    raise IntegrityError(f"Corrupt order mapping for {task_id} {order_name} in .private/key.json.")
                 mapped_picks.append(str(order_map[winner]))
+
+        pair_ordinal_delta: Optional[float] = None
+        if len(order_ordinal_deltas) == 2:
+            if order_ordinal_deltas[0] is not None and order_ordinal_deltas[1] is not None:
+                pair_ordinal_delta = round((order_ordinal_deltas[0] + order_ordinal_deltas[1]) / 2.0, 4)
+                ordinal_deltas.append(pair_ordinal_delta)
+            elif (order_ordinal_deltas[0] is None) != (order_ordinal_deltas[1] is None):
+                if task_id not in invalid_ordinal_pairs:
+                    task_issues.append("one-sided optional score_A/score_B (present on only one mirrored order)")
+                    invalid_ordinal_pairs.append(task_id)
 
         if any(p is None for p in mapped_picks):
             incomplete += 1
@@ -903,6 +1178,7 @@ def score_campaign(
             {
                 "task_id": task_id,
                 "outcome": outcome,
+                "ordinal_delta": pair_ordinal_delta,
                 "judge_models": judge_models,
                 "self_review": same_fam,
                 "issues": task_issues,
@@ -912,10 +1188,31 @@ def score_campaign(
     decisive = on_wins + off_wins
     p_value = exact_two_sided_sign_test(on_wins, decisive)
     ci = wilson_95_interval(on_wins, decisive)
+    statistical_power = _power_summary(decisive)
+    effect_sizes: Dict[str, Any] = {
+        "win_rate": round(float(on_wins) / float(decisive), 4) if decisive > 0 else None,
+        "net_win_advantage": round(float(on_wins - off_wins) / float(decisive), 4) if decisive > 0 else None,
+        "cliffs_delta_incl_ties": (
+            round(float(on_wins - off_wins) / float(decisive + ties), 4)
+            if (decisive + ties) > 0
+            else None
+        ),
+        "ordinal_score_delta": paired_effect_size_stats(ordinal_deltas) if ordinal_deltas else None,
+    }
     self_review = len(self_review_pairs) > 0
 
     reasons: List[str] = []
     cautions: List[str] = []
+    if 0 < decisive < 20:
+        cautions.append(
+            f"low statistical power: decisive={decisive} (< 20 recommended multi-repo pairs; "
+            f"power={statistical_power['power_at_75pct']:.1%} at 75% true win rate)"
+        )
+    if invalid_ordinal_pairs:
+        cautions.append(
+            f"invalid or one-sided optional score_A/score_B excluded from ordinal_score_delta on "
+            f"{len(invalid_ordinal_pairs)} pair(s) ({', '.join(invalid_ordinal_pairs)})"
+        )
     if len(pairs_map) == 0:
         reasons.append("campaign has 0 paired tasks")
     if submission_tampered > 0:
@@ -970,6 +1267,8 @@ def score_campaign(
         "submission_tampered": submission_tampered,
         "p_value": round(p_value, 6),
         "wilson_ci_95": list(ci) if ci is not None else None,
+        "effect_sizes": effect_sizes,
+        "statistical_power": statistical_power,
         "self_review": self_review,
         "self_review_pairs": self_review_pairs,
         "cautions": cautions,
@@ -1076,7 +1375,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if args.require_ahead and c_res["verdict"] != "ahead":
                     failed = True
             if args.as_json:
-                print(json.dumps(out, indent=2))
+                print(json.dumps(out, indent=2, allow_nan=False))
             else:
                 if "ledger" in out:
                     lr = out["ledger"]
@@ -1090,14 +1389,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         )
                     print(
                         f"Tier 1/2 token delta: {lr['tier12_token_delta_pct']}% "
-                        f"(within <= +25.0% budget: {lr['tier12_within_budget']})"
+                        f"(within <= +25.0% budget: {lr['tier12_within_budget']}) "
+                        f"| repos={lr['distinct_repos']} | power@75%={lr['power_guidance']['power_at_75pct']:.1%}"
+                    )
+                    def_es = lr["effect_sizes"]["auditor_confirmed_defects"]
+                    print(
+                        f"Paired defect delta (ON-OFF): mean={def_es['mean_delta']}, "
+                        f"HL={def_es['hodges_lehmann']}, d_z={def_es['cohens_dz']}, r_rb={def_es['rank_biserial_r']}"
                     )
                 if "campaign" in out:
                     cr = out["campaign"]
+                    es = cr.get("effect_sizes") or {}
+                    pw = cr.get("statistical_power") or {}
                     print(
                         f"[BENCHMARK:SCORE] verdict={cr['verdict']} | decisive={cr['decisive']} "
                         f"(ON={cr['on_wins']}, OFF={cr['off_wins']}, ties={cr['ties']}, flips={cr['order_flips']}) "
-                        f"| p={cr['p_value']} | wilson95={cr['wilson_ci_95']} | self_review={cr['self_review']}"
+                        f"| p={cr['p_value']} | wilson95={cr['wilson_ci_95']} "
+                        f"| net_adv={es.get('net_win_advantage')} | power@75%={pw.get('power_at_75pct')} "
+                        f"| self_review={cr['self_review']}"
                     )
                     for caution in cr["cautions"]:
                         print(f"  [CAUTION] {caution}")

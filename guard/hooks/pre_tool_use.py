@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from guard.paths import HOOK_LOCK_TIMEOUT, is_within, read_json, share_dir_candidates, windows_launcher_dir
 
 from .common import (
+    WRITE_TOOL_NAMES,
     _CONV_ID_FALLBACK_RE,
     _FENCE_RE,
     _HARNESS_PLUGIN_NAMES,
@@ -22,8 +23,10 @@ from .common import (
     _INLINE_TAG_CODE_RE,
     _PASTED_RE,
     _UNRECOVERED_FLIGHT_STATES,
+    _WRITE_TARGET_ARG_KEYS,
     _LazyRegex,
     _conversation_id,
+    _extract_write_targets,
     _extract_ws_flight_conversations,
     _facade,
     _facade_attr,
@@ -31,6 +34,7 @@ from .common import (
     _is_git_repo_workspace,
     _is_harness_repo_root,
     _iter_jsonl_tail_entries,
+    _parse_file_uri,
     _read_ledger_checked,
     _read_ledger_safe,
     _rebuild_ws_flight_entry,
@@ -49,20 +53,6 @@ from .common import (
     subprocess,
 )
 
-
-# File-mutating tool names in Antigravity 2.0 and portable agent environments
-WRITE_TOOL_NAMES = frozenset({
-    "write_to_file",
-    "write_file",
-    "replace_file_content",
-    "multi_replace_file_content",
-    "edit_file",
-    "create_file",
-    "write",
-    "edit",
-    "multiedit",
-    "notebookedit",
-})
 
 COMMAND_TOOL_NAMES = frozenset({
     "run_command",
@@ -777,49 +767,6 @@ def _is_runtime_config_subdir(candidate: Path, root: Path) -> bool:
     return False
 
 _URI_SCHEME_PREFIX_RE = _LazyRegex(r"^[A-Za-z][A-Za-z0-9+.-]*://")
-
-
-def _parse_file_uri(raw_uri: str) -> Optional[str]:
-    """Parses a local `file:` / `file://` URI (RFC 8089, POSIX, WSL, or Windows drive) into a filesystem path, or `None` if remote/malformed."""
-    s = raw_uri.strip()
-    if not s.lower().startswith("file:"):
-        return None
-    if "\x00" in s or "%00" in s.lower():
-        return None
-    import urllib.parse
-    if s.lower().startswith("file://"):
-        rest = s[7:].replace("\\", "/")
-        raw_netloc, sep, raw_path = rest.partition("/")
-        netloc = urllib.parse.unquote(raw_netloc).replace("\\", "/").strip()
-        uri_path = ("/" + urllib.parse.unquote(raw_path).replace("\\", "/")) if sep else ""
-        if "\x00" in netloc or "\x00" in uri_path:
-            return None
-        m_drive_auth = re.match(r"^([A-Za-z])[:|$](?:/(.*))?$", netloc)
-        if m_drive_auth:
-            drv = m_drive_auth.group(1)
-            rem_auth = m_drive_auth.group(2)
-            uri_path = f"{drv}:/{rem_auth}{uri_path}" if rem_auth is not None else f"{drv}:{uri_path}"
-        elif netloc == "" or netloc.lower() in ("localhost", "localhost.", ".", "?", "[::1]") or bool(
-            re.match(r"^127(?:\.\d{1,3}){3}$", netloc)
-        ):
-            pass
-        elif netloc.lower() in ("wsl.localhost", "wsl$"):
-            m_wsl = re.match(r"^/[^/]+(/.*)$", uri_path)
-            if not m_wsl:
-                return None
-            uri_path = m_wsl.group(1)
-        else:
-            return None
-        uri_path = re.sub(r"^/+([A-Za-z])[:|$](?=/|$)", r"\1:", uri_path)
-        cleaned = uri_path.strip()
-        return cleaned or None
-    rest_single = urllib.parse.unquote(s[5:]).replace("\\", "/")
-    if "\x00" in rest_single:
-        return None
-    rest_single = re.sub(r"^/+([A-Za-z])[:|$](?=/|$)", r"\1:", rest_single)
-    rest_single = re.sub(r"^([A-Za-z])[|$](?=/|$)", r"\1:", rest_single)
-    cleaned_single = rest_single.strip()
-    return cleaned_single or None
 
 
 def _canonicalize_check_path(raw_target: str) -> str:
@@ -1828,37 +1775,6 @@ def _check_customization_model_and_effort(payload: Dict[str, Any]) -> Optional[s
     if res is not None and res[0] == "deny":
         return res[1]
     return None
-
-_WRITE_TARGET_ARG_KEYS = (
-    "TargetFile",
-    "targetFile",
-    "target_file",
-    "Path",
-    "file_path",
-    "filePath",
-    "path",
-    "AbsolutePath",
-    "absolute_path",
-    "absolutePath",
-    "notebook_path",
-    "notebookPath",
-)
-
-def _extract_write_targets(args: Dict[str, Any]) -> List[str]:
-    targets: List[str] = []
-    for key in _WRITE_TARGET_ARG_KEYS:
-        val = args.get(key)
-        if isinstance(val, str) and val.strip() and val not in targets:
-            targets.append(val)
-    edits = args.get("edits")
-    if isinstance(edits, list):
-        for item in edits:
-            if isinstance(item, dict):
-                for key in _WRITE_TARGET_ARG_KEYS:
-                    val = item.get(key)
-                    if isinstance(val, str) and val.strip() and val not in targets:
-                        targets.append(val)
-    return targets
 
 def _inspect_workflow_script(
     source: str,

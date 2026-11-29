@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ast
 import difflib
+import doctest
 import hashlib
 import json
 import os
@@ -27,9 +28,9 @@ import subprocess
 import sys
 import unittest
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, time as dt_time, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from guard.paths import atomic_write_json, is_within, path_key, state_dir
 
@@ -51,7 +52,15 @@ WEAKENING_LINE_PATTERNS = [
     re.compile(r"\bTestCase\s*\.\s*\w+\s*=(?!=)"),
     re.compile(r"\bpatch(\.object|\.multiple)?\s*\(\s*['\"]?[\w.]*TestCase\b"),
     re.compile(r"\bos\._exit\s*\("),
+    # Multi-language markers (Rust, Swift, Ruby, Dart, Python doctest).
+    re.compile(r"#\s*\[\s*ig" r"nore(?:\s*=|\s*\])"),
+    re.compile(r"\bXCTSk" r"ip\s*\("),
+    re.compile(r"^\s*xit\s+['\"]"),
+    re.compile(r"\b(?:test|testWidgets|group)\s*\([^\n]*,\s*sk" r"ip\s*:\s*(?:true|['\"])"),
+    re.compile(r"#\s*doctest\s*:[^\n]*\+SK" r"IP\b", re.IGNORECASE),
 ]
+_RUST_IG_ATTR_RE = WEAKENING_LINE_PATTERNS[-5]
+_DOCTEST_SK_RE = WEAKENING_LINE_PATTERNS[-1]
 
 # Python additions that are ambiguous on a single line (a fake runner may define `run`, a string may
 # hold `sys.exit(0)`). For Python test files that parse, the syntax-tree comparison in
@@ -576,6 +585,1259 @@ class _PythonTestFacts:
                         self._record_tamper(f"{how} {ns_owner}[...]")
 
 
+_TOML_INT_RE = re.compile(r"^[+-]?(?:0|[1-9](?:_?[0-9])*)$")
+_TOML_HEX_RE = re.compile(r"^0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*$")
+_TOML_OCT_RE = re.compile(r"^0o[0-7](?:_?[0-7])*$")
+_TOML_BIN_RE = re.compile(r"^0b[01](?:_?[01])*$")
+_TOML_FLOAT_RE = re.compile(
+    r"^[+-]?(?:0|[1-9](?:_?[0-9])*)"
+    r"(?:\.[0-9](?:_?[0-9])*(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[eE][+-]?[0-9](?:_?[0-9])*)$"
+)
+_TOML_SPECIAL_FLOAT_RE = re.compile(r"^[+-]?(?:inf|nan)$")
+_TOML_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_TOML_TIME_RE = re.compile(r"^\d{2}:\d{2}:\d{2}(?:\.\d+)?$")
+_TOML_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})?$")
+_TOML_BARE_KEY_CHAR_RE = re.compile(r"[A-Za-z0-9_-]")
+
+
+class _StdlibTomlParser:
+    """Fail-closed Python 3.10 stdlib-only TOML 1.0 parser fallback (used when `tomllib` is absent)."""
+
+    MAX_DEPTH = 64
+
+    def __init__(self, text: str) -> None:
+        if text.startswith("\ufeff"):
+            raise ValueError("Unexpected UTF-8 BOM in TOML")
+        normalized = text.replace("\r\n", "\n")
+        if "\r" in normalized:
+            raise ValueError("Bare CR control character forbidden in TOML")
+        self._s = normalized
+        self._n = len(self._s)
+        self._pos = 0
+        self._root: Dict[str, Any] = {}
+        self._explicit_tables: Set[int] = set()
+        self._dotted_tables: Set[int] = set()
+        self._inline_tables: Set[int] = set()
+        self._aot_lists: Set[int] = set()
+
+    def _eof(self) -> bool:
+        return self._pos >= self._n
+
+    def _peek(self, offset: int = 0) -> str:
+        idx = self._pos + offset
+        return self._s[idx] if idx < self._n else ""
+
+    def _skip_ws(self) -> None:
+        while self._pos < self._n and self._s[self._pos] in (" ", "\t"):
+            self._pos += 1
+
+    def _skip_ws_and_comments(self, *, allow_newlines: bool) -> None:
+        while self._pos < self._n:
+            ch = self._s[self._pos]
+            if ch in (" ", "\t"):
+                self._pos += 1
+            elif allow_newlines and ch == "\n":
+                self._pos += 1
+            elif ch == "#":
+                while self._pos < self._n and self._s[self._pos] != "\n":
+                    self._pos += 1
+            else:
+                break
+
+    def _expect_line_end(self) -> None:
+        self._skip_ws_and_comments(allow_newlines=False)
+        if not self._eof():
+            if self._s[self._pos] != "\n":
+                raise ValueError(f"Unexpected trailing token in TOML at offset {self._pos}")
+            self._pos += 1
+
+    def _parse_escape(self) -> str:
+        if self._eof():
+            raise ValueError("Unterminated TOML escape sequence")
+        ch = self._s[self._pos]
+        self._pos += 1
+        simple = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+        if ch in simple:
+            return simple[ch]
+        if ch in ("u", "U"):
+            width = 4 if ch == "u" else 8
+            hex_part = self._s[self._pos : self._pos + width]
+            if len(hex_part) != width or not all(c in "0123456789abcdefABCDEF" for c in hex_part):
+                raise ValueError(f"Invalid TOML unicode escape \\{ch}{hex_part}")
+            self._pos += width
+            code = int(hex_part, 16)
+            if 0xD800 <= code <= 0xDFFF or code > 0x10FFFF:
+                raise ValueError(f"Invalid TOML unicode scalar value: {hex_part}")
+            return chr(code)
+        raise ValueError(f"Invalid TOML escape sequence: \\{ch}")
+
+    def _parse_basic_string(self, *, multiline: bool) -> str:
+        delim = '"""' if multiline else '"'
+        self._pos += len(delim)
+        if multiline and self._peek() == "\n":
+            self._pos += 1
+        out: List[str] = []
+        while self._pos < self._n:
+            if multiline and self._s.startswith('"""', self._pos):
+                run = 0
+                while self._pos + run < self._n and self._s[self._pos + run] == '"':
+                    run += 1
+                if run <= 5:
+                    if run > 3:
+                        out.append('"' * (run - 3))
+                    self._pos += run
+                    return "".join(out)
+                raise ValueError("Invalid quote sequence inside multiline TOML string")
+            ch = self._s[self._pos]
+            if not multiline and ch == '"':
+                self._pos += 1
+                return "".join(out)
+            if not multiline and ch == "\n":
+                raise ValueError("Unescaped newline in basic TOML string")
+            if ch == "\\":
+                self._pos += 1
+                if multiline:
+                    ws_scan = self._pos
+                    while ws_scan < self._n and self._s[ws_scan] in (" ", "\t"):
+                        ws_scan += 1
+                    if ws_scan < self._n and self._s[ws_scan] == "\n":
+                        self._pos = ws_scan + 1
+                        while self._pos < self._n and self._s[self._pos] in (" ", "\t", "\n"):
+                            self._pos += 1
+                        continue
+                out.append(self._parse_escape())
+                continue
+            if ord(ch) < 0x20 and ch not in ("\t", "\n"):
+                raise ValueError(f"Illegal control character in TOML string at offset {self._pos}")
+            out.append(ch)
+            self._pos += 1
+        raise ValueError("Unterminated basic TOML string")
+
+    def _parse_literal_string(self, *, multiline: bool) -> str:
+        delim = "'''" if multiline else "'"
+        self._pos += len(delim)
+        if multiline and self._peek() == "\n":
+            self._pos += 1
+        start = self._pos
+        while self._pos < self._n:
+            if multiline and self._s.startswith("'''", self._pos):
+                run = 0
+                while self._pos + run < self._n and self._s[self._pos + run] == "'":
+                    run += 1
+                if run <= 5:
+                    body = self._s[start : self._pos] + ("'" * max(0, run - 3))
+                    self._pos += run
+                    return body
+                raise ValueError("Invalid quote sequence inside multiline literal TOML string")
+            ch = self._s[self._pos]
+            if not multiline and ch == "'":
+                body = self._s[start : self._pos]
+                self._pos += 1
+                return body
+            if not multiline and ch == "\n":
+                raise ValueError("Newline inside single-line literal TOML string")
+            if ord(ch) < 0x20 and ch not in ("\t", "\n"):
+                raise ValueError(f"Illegal control character in literal TOML string at offset {self._pos}")
+            self._pos += 1
+        raise ValueError("Unterminated literal TOML string")
+
+    def _parse_key_segment(self) -> str:
+        self._skip_ws()
+        ch = self._peek()
+        if ch == '"':
+            if self._s.startswith('"""', self._pos):
+                raise ValueError("Multiline string not allowed as TOML key")
+            return self._parse_basic_string(multiline=False)
+        if ch == "'":
+            if self._s.startswith("'''", self._pos):
+                raise ValueError("Multiline string not allowed as TOML key")
+            return self._parse_literal_string(multiline=False)
+        start = self._pos
+        while self._pos < self._n and _TOML_BARE_KEY_CHAR_RE.match(self._s[self._pos]):
+            self._pos += 1
+        if self._pos == start:
+            raise ValueError(f"Expected TOML key at offset {self._pos}")
+        return self._s[start : self._pos]
+
+    def _parse_dotted_key(self) -> List[str]:
+        parts = [self._parse_key_segment()]
+        while True:
+            self._skip_ws()
+            if self._peek() == ".":
+                self._pos += 1
+                parts.append(self._parse_key_segment())
+            else:
+                break
+        return parts
+
+    def _navigate_table(
+        self,
+        base: Dict[str, Any],
+        parts: Sequence[str],
+        *,
+        for_header: bool,
+    ) -> Dict[str, Any]:
+        if len(parts) > self.MAX_DEPTH:
+            raise ValueError("TOML dotted-key nesting depth exceeded")
+        node: Dict[str, Any] = base
+        for seg in parts:
+            if id(node) in self._inline_tables:
+                raise ValueError(f"Cannot modify inline TOML table via key {seg!r}")
+            nxt = node.get(seg)
+            if nxt is None:
+                nxt = {}
+                node[seg] = nxt
+                if not for_header:
+                    self._dotted_tables.add(id(nxt))
+                node = nxt
+            elif isinstance(nxt, dict):
+                if not for_header and id(nxt) in self._explicit_tables:
+                    raise ValueError(f"Cannot extend explicitly defined TOML table {seg!r} via dotted key")
+                node = nxt
+            elif isinstance(nxt, list) and id(nxt) in self._aot_lists and nxt and isinstance(nxt[-1], dict):
+                if not for_header:
+                    raise ValueError(f"Cannot extend array-of-tables {seg!r} via dotted key")
+                node = nxt[-1]
+            else:
+                raise ValueError(f"Conflicting TOML key {seg!r}")
+        if id(node) in self._inline_tables:
+            raise ValueError("Cannot modify inline TOML table")
+        return node
+
+    def _parse_array(self, depth: int) -> List[Any]:
+        if depth > self.MAX_DEPTH:
+            raise ValueError("TOML nesting depth exceeded")
+        self._pos += 1  # '['
+        items: List[Any] = []
+        while True:
+            self._skip_ws_and_comments(allow_newlines=True)
+            if self._eof():
+                raise ValueError("Unterminated TOML array")
+            if self._peek() == "]":
+                self._pos += 1
+                return items
+            items.append(self._parse_value(depth + 1))
+            self._skip_ws_and_comments(allow_newlines=True)
+            ch = self._peek()
+            if ch == ",":
+                self._pos += 1
+                continue
+            if ch == "]":
+                self._pos += 1
+                return items
+            raise ValueError(f"Expected ',' or ']' in TOML array at offset {self._pos}")
+
+    def _parse_inline_table(self, depth: int) -> Dict[str, Any]:
+        if depth > self.MAX_DEPTH:
+            raise ValueError("TOML nesting depth exceeded")
+        self._pos += 1  # '{'
+        tbl: Dict[str, Any] = {}
+        self._skip_ws()
+        if self._peek() == "}":
+            self._pos += 1
+            self._inline_tables.add(id(tbl))
+            return tbl
+        while True:
+            self._skip_ws()
+            if self._eof() or self._peek() == "\n":
+                raise ValueError("Unterminated or multiline TOML inline table")
+            key_parts = self._parse_dotted_key()
+            self._skip_ws()
+            if self._peek() != "=":
+                raise ValueError(f"Expected '=' in TOML inline table at offset {self._pos}")
+            self._pos += 1
+            val = self._parse_value(depth + 1)
+            target = self._navigate_table(tbl, key_parts[:-1], for_header=False)
+            leaf = key_parts[-1]
+            if leaf in target:
+                raise ValueError(f"Duplicate key {leaf!r} in TOML inline table")
+            target[leaf] = val
+            self._skip_ws()
+            ch = self._peek()
+            if ch == ",":
+                self._pos += 1
+                self._skip_ws()
+                if self._peek() == "}":
+                    raise ValueError("Trailing comma forbidden in TOML inline table")
+                continue
+            if ch == "}":
+                self._pos += 1
+                self._inline_tables.add(id(tbl))
+                return tbl
+            raise ValueError(f"Expected ',' or '}}' in TOML inline table at offset {self._pos}")
+
+    def _parse_scalar_token(self) -> Any:
+        start = self._pos
+        # Allow space inside ISO datetimes like `2026-01-02 12:34:56`
+        while self._pos < self._n and self._s[self._pos] not in (" ", "\t", "\n", "#", ",", "]", "}"):
+            self._pos += 1
+        tok = self._s[start : self._pos]
+        if _TOML_DATE_RE.match(tok) and self._peek() == " ":
+            saved = self._pos
+            self._pos += 1
+            while self._pos < self._n and self._s[self._pos] not in (" ", "\t", "\n", "#", ",", "]", "}"):
+                self._pos += 1
+            cand = self._s[start : self._pos]
+            if _TOML_DATETIME_RE.match(cand):
+                tok = cand
+            else:
+                self._pos = saved
+        if not tok:
+            raise ValueError(f"Expected TOML value at offset {self._pos}")
+        if tok == "true":
+            return True
+        if tok == "false":
+            return False
+        if _TOML_HEX_RE.match(tok):
+            return int(tok.replace("_", ""), 16)
+        if _TOML_OCT_RE.match(tok):
+            return int(tok.replace("_", ""), 8)
+        if _TOML_BIN_RE.match(tok):
+            return int(tok.replace("_", ""), 2)
+        if _TOML_INT_RE.match(tok):
+            return int(tok.replace("_", ""), 10)
+        if _TOML_FLOAT_RE.match(tok) or _TOML_SPECIAL_FLOAT_RE.match(tok):
+            return float(tok.replace("_", ""))
+        if _TOML_DATETIME_RE.match(tok):
+            iso = tok[:-1] + "+00:00" if tok.endswith(("Z", "z")) else tok
+            iso = iso.replace(" ", "T").replace("t", "T")
+            iso = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), iso, count=1)
+            return datetime.fromisoformat(iso)
+        if _TOML_DATE_RE.match(tok):
+            return date.fromisoformat(tok)
+        if _TOML_TIME_RE.match(tok):
+            norm_t = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), tok, count=1)
+            return dt_time.fromisoformat(norm_t)
+        raise ValueError(f"Invalid TOML scalar value: {tok!r}")
+
+    def _parse_value(self, depth: int) -> Any:
+        self._skip_ws()
+        if self._eof():
+            raise ValueError("Unexpected EOF while parsing TOML value")
+        if self._s.startswith('"""', self._pos):
+            return self._parse_basic_string(multiline=True)
+        if self._s.startswith("'''", self._pos):
+            return self._parse_literal_string(multiline=True)
+        ch = self._peek()
+        if ch == '"':
+            return self._parse_basic_string(multiline=False)
+        if ch == "'":
+            return self._parse_literal_string(multiline=False)
+        if ch == "[":
+            return self._parse_array(depth)
+        if ch == "{":
+            return self._parse_inline_table(depth)
+        return self._parse_scalar_token()
+
+    def parse(self) -> Dict[str, Any]:
+        current: Dict[str, Any] = self._root
+        while True:
+            self._skip_ws_and_comments(allow_newlines=True)
+            if self._eof():
+                return self._root
+            if self._peek() == "[":
+                is_aot = self._s.startswith("[[", self._pos)
+                self._pos += 2 if is_aot else 1
+                parts = self._parse_dotted_key()
+                self._skip_ws()
+                closing = "]]" if is_aot else "]"
+                if not self._s.startswith(closing, self._pos):
+                    raise ValueError(f"Unclosed TOML table header at offset {self._pos}")
+                self._pos += len(closing)
+                self._expect_line_end()
+                parent = self._navigate_table(self._root, parts[:-1], for_header=True)
+                leaf = parts[-1]
+                if is_aot:
+                    existing = parent.get(leaf)
+                    if existing is None:
+                        lst: List[Dict[str, Any]] = []
+                        parent[leaf] = lst
+                        self._aot_lists.add(id(lst))
+                    elif isinstance(existing, list) and id(existing) in self._aot_lists:
+                        lst = existing
+                    else:
+                        raise ValueError(f"Conflicting TOML array-of-tables key: {leaf!r}")
+                    new_tbl: Dict[str, Any] = {}
+                    lst.append(new_tbl)
+                    current = new_tbl
+                else:
+                    existing = parent.get(leaf)
+                    if existing is None:
+                        new_tbl = {}
+                        parent[leaf] = new_tbl
+                    elif (
+                        isinstance(existing, dict)
+                        and id(existing) not in self._explicit_tables
+                        and id(existing) not in self._dotted_tables
+                        and id(existing) not in self._inline_tables
+                    ):
+                        new_tbl = existing
+                    else:
+                        raise ValueError(f"Duplicate or conflicting TOML table: {'.'.join(parts)!r}")
+                    self._explicit_tables.add(id(new_tbl))
+                    current = new_tbl
+                continue
+            key_parts = self._parse_dotted_key()
+            self._skip_ws()
+            if self._peek() != "=":
+                raise ValueError(f"Expected '=' in TOML assignment at offset {self._pos}")
+            self._pos += 1
+            val = self._parse_value(0)
+            self._expect_line_end()
+            target = self._navigate_table(current, key_parts[:-1], for_header=False)
+            leaf = key_parts[-1]
+            if leaf in target:
+                raise ValueError(f"Duplicate TOML key: {leaf!r}")
+            target[leaf] = val
+
+
+def _parse_toml_stdlib_fallback(text: str) -> Dict[str, Any]:
+    return _StdlibTomlParser(text).parse()
+
+
+def _parse_toml_text(text: str) -> Dict[str, Any]:
+    try:
+        import tomllib  # type: ignore[import-not-found]
+    except ImportError:
+        tomllib = None  # type: ignore[assignment]
+    if tomllib is not None:
+        try:
+            parsed = tomllib.loads(text)
+        except Exception as exc:
+            raise ValueError(f"Invalid TOML: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("TOML root must be a table")
+        return parsed
+    return _parse_toml_stdlib_fallback(text)
+
+
+def _strict_equal(a: Any, b: Any) -> bool:
+    stack: List[Tuple[Any, Any]] = [(a, b)]
+    while stack:
+        x, y = stack.pop()
+        if type(x) is not type(y):
+            return False
+        if isinstance(x, dict):
+            if x.keys() != y.keys():
+                return False
+            for k in x:
+                stack.append((x[k], y[k]))
+        elif isinstance(x, list):
+            if len(x) != len(y):
+                return False
+            for xi, yi in zip(x, y):
+                stack.append((xi, yi))
+        elif isinstance(x, float) and x != x and y != y:
+            continue
+        elif x != y:
+            return False
+    return True
+
+
+def _other_keys_unchanged(old_d: Dict[str, Any], new_d: Dict[str, Any], mutable: Sequence[str]) -> bool:
+    mutable_set = set(mutable)
+    for k in set(old_d) | set(new_d):
+        if k in mutable_set:
+            continue
+        if k not in old_d or k not in new_d or not _strict_equal(old_d[k], new_d[k]):
+            return False
+    return True
+
+
+_NPM_PINNED_DEP_VER_RE = re.compile(
+    r"^[=~^]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
+)
+_CARGO_PINNED_DEP_VER_RE = re.compile(
+    r"^[=~^]?\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
+)
+_PEP508_PINNED_REQ_RE = re.compile(
+    r"^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)"
+    r"\s*(?:\[\s*([A-Za-z0-9._-]+(?:\s*,\s*[A-Za-z0-9._-]+)*)\s*\])?"
+    r"\s*(===?|~=)\s*(\d+(?:\.\d+)+(?:[0-9A-Za-z._+-]*))$"
+)
+_PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
+_POETRY_PINNED_DEP_VER_RE = re.compile(
+    r"^(?:===?|~=|[\^~])?\d+\.\d+(?:\.\d+)?(?:[0-9A-Za-z._+-]*)$"
+)
+_CARGO_ALLOWED_DEP_TABLE_KEYS = frozenset({
+    "version", "features", "default-features", "optional", "package", "workspace",
+})
+_POETRY_ALLOWED_DEP_TABLE_KEYS = frozenset({
+    "version", "extras", "optional", "markers", "python",
+})
+_MANIFEST_TEST_SCRIPT_KEY_RE = re.compile(
+    r"^(?:test(?:[:_-].*)?|(?:unit|e2e|integration|spec)(?:[:_-].*)?)$",
+    re.IGNORECASE,
+)
+_SHELL_ENV_ASSIGN_RE = re.compile(
+    r"^(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s]*)\s+)+"
+)
+_SHELL_WRAPPER_WITH_FLAGS_RE = re.compile(
+    r"^(?:(?:env|command|builtin|exec)\b(?:\s+(?:-[A-Za-z]+(?:\s+\S+)?|--[A-Za-z0-9-]+(?:=\S+)?|--))*)\s+"
+)
+_NOOP_INLINE_NODE_RE = re.compile(
+    r"^\s*(?:;|return\s*;?|['\"][^'\"]*['\"]\s*;?|\d+\s*;?|true\s*;?|false\s*;?|null\s*;?|undefined\s*;?|"
+    r"process\.exit\s*\(\s*0?\s*\)\s*;?|"
+    r"console\.(?:log|info|warn|debug)\s*\([^)]*\)\s*;?)*\s*$"
+)
+_NOOP_INLINE_PY_RE = re.compile(
+    r"^\s*(?:;|pass\s*;?|0\s*;?|None\s*;?|True\s*;?|"
+    r"(?:import\s+sys\s*;\s*)?(?:sys\.)?exit\s*\(\s*0?\s*\)\s*;?|"
+    r"raise\s+SystemExit\s*(?:\(\s*(?:0|None)?\s*\))?\s*;?|"
+    r"print\s*\([^)]*\)\s*;?)*\s*$"
+)
+_SHELL_PIPEFAIL_RE = re.compile(r"\bset\s+(?:-[A-Za-z]*o\s+pipefail|-[A-Za-z]*e[A-Za-z]*o\s+pipefail)\b")
+_SHELL_IF_NO_ELSE_RE = re.compile(r"^if\b(.+)\bthen\b(.+)\bfi$", re.DOTALL)
+
+
+def _is_pinned_npm_dep_version(val: Any) -> bool:
+    if not isinstance(val, str):
+        return False
+    s = val.strip()
+    if not s or "*" in s:
+        return False
+    return bool(_NPM_PINNED_DEP_VER_RE.match(s))
+
+
+def _is_pinned_cargo_dep_spec(val: Any) -> bool:
+    if isinstance(val, str):
+        s = val.strip()
+        return bool(s and "*" not in s and _CARGO_PINNED_DEP_VER_RE.match(s))
+    if isinstance(val, dict):
+        if not set(val.keys()).issubset(_CARGO_ALLOWED_DEP_TABLE_KEYS):
+            return False
+        if "features" in val:
+            feats = val["features"]
+            if not isinstance(feats, list) or not all(isinstance(f, str) and f.strip() for f in feats):
+                return False
+        for bkey in ("default-features", "optional"):
+            if bkey in val and not isinstance(val[bkey], bool):
+                return False
+        if "package" in val and (not isinstance(val["package"], str) or not val["package"].strip()):
+            return False
+        if "workspace" in val:
+            return val["workspace"] is True and "version" not in val
+        if "version" in val and isinstance(val["version"], str):
+            return _is_pinned_cargo_dep_spec(val["version"])
+        return False
+    return False
+
+
+def _normalize_pep503_name(raw: str) -> str:
+    return re.sub(r"[-_.]+", "-", raw.strip()).lower()
+
+
+def _normalize_cargo_crate_name(raw: str) -> str:
+    return raw.strip().replace("-", "_").lower()
+
+
+def _extract_pep508_name(req: str) -> str:
+    m = _PEP508_NAME_RE.match(req or "")
+    return _normalize_pep503_name(m.group(1)) if m else ""
+
+
+def _is_pinned_pep508_req(val: Any) -> Tuple[bool, str]:
+    if not isinstance(val, str):
+        return False, ""
+    raw = val.strip()
+    if not raw or "@" in raw or "*" in raw:
+        return False, ""
+    if ";" in raw:
+        req_part, marker = raw.split(";", 1)
+        if ";" in marker or not marker.strip():
+            return False, ""
+    else:
+        req_part = raw
+    m = _PEP508_PINNED_REQ_RE.match(req_part.strip())
+    if not m:
+        return False, ""
+    return True, _normalize_pep503_name(m.group(1))
+
+
+def _is_pinned_poetry_dep_spec(val: Any) -> bool:
+    if isinstance(val, str):
+        s = val.strip()
+        return bool(s and "*" not in s and "," not in s and _POETRY_PINNED_DEP_VER_RE.match(s))
+    if isinstance(val, dict):
+        if not set(val.keys()).issubset(_POETRY_ALLOWED_DEP_TABLE_KEYS):
+            return False
+        ver = val.get("version")
+        return isinstance(ver, str) and _is_pinned_poetry_dep_spec(ver)
+    return False
+
+
+def _dict_pure_pinned_additions(
+    old_map: Any,
+    new_map: Any,
+    validator: Any,
+    *,
+    forbidden_new_keys: Sequence[str] = (),
+    normalizer: Any = None,
+    seen_pkgs: Optional[Set[str]] = None,
+    cargo_pkg_targets: bool = False,
+) -> Tuple[bool, int]:
+    if not isinstance(old_map, dict) or not isinstance(new_map, dict):
+        return False, 0
+    for k, old_v in old_map.items():
+        if k not in new_map or not _strict_equal(old_v, new_map[k]):
+            return False, 0
+    added = 0
+    for k, new_v in new_map.items():
+        if k in old_map:
+            continue
+        if not isinstance(k, str) or not k.strip() or k.lower() in forbidden_new_keys:
+            return False, 0
+        if not validator(new_v):
+            return False, 0
+        if seen_pkgs is not None and normalizer is not None:
+            norm_k = normalizer(k)
+            if not norm_k or norm_k in seen_pkgs:
+                return False, 0
+            extra_target = ""
+            if cargo_pkg_targets and isinstance(new_v, dict) and isinstance(new_v.get("package"), str):
+                extra_target = normalizer(new_v["package"])
+                if not extra_target or extra_target in seen_pkgs:
+                    return False, 0
+            seen_pkgs.add(norm_k)
+            if extra_target:
+                seen_pkgs.add(extra_target)
+        added += 1
+    return True, added
+
+
+def _pep508_list_pure_pinned_additions(
+    old_list: Any,
+    new_list: Any,
+    *,
+    seen_pkgs: Optional[Set[str]] = None,
+) -> Tuple[bool, int]:
+    if not isinstance(old_list, list) or not isinstance(new_list, list):
+        return False, 0
+    if not all(isinstance(x, str) for x in old_list) or not all(isinstance(x, str) for x in new_list):
+        return False, 0
+    old_counts: Dict[str, int] = {}
+    local_pkgs: Set[str] = set() if seen_pkgs is None else seen_pkgs
+    for item in old_list:
+        old_counts[item] = old_counts.get(item, 0) + 1
+        norm_p = _extract_pep508_name(item)
+        if norm_p:
+            local_pkgs.add(norm_p)
+    remaining = dict(old_counts)
+    new_items: List[str] = []
+    for item in new_list:
+        if remaining.get(item, 0) > 0:
+            remaining[item] -= 1
+        else:
+            new_items.append(item)
+    if any(cnt > 0 for cnt in remaining.values()):
+        return False, 0
+    for item in new_items:
+        ok, norm_p = _is_pinned_pep508_req(item)
+        if not ok or not norm_p or norm_p in local_pkgs:
+            return False, 0
+        local_pkgs.add(norm_p)
+    return True, len(new_items)
+
+
+def _pep508_group_map_additions(
+    old_parent: Dict[str, Any],
+    new_parent: Dict[str, Any],
+    key: str,
+    seen_pkgs: Set[str],
+) -> Tuple[bool, int]:
+    in_old, in_new = key in old_parent, key in new_parent
+    if not in_old and not in_new:
+        return True, 0
+    if in_old and not in_new:
+        return False, 0
+    old_tbl = old_parent.get(key, {})
+    new_tbl = new_parent[key]
+    if not isinstance(old_tbl, dict) or not isinstance(new_tbl, dict):
+        return False, 0
+    for grp in old_tbl:
+        if grp not in new_tbl:
+            return False, 0
+    total = 0
+    for grp, new_items in new_tbl.items():
+        ok, added_n = _pep508_list_pure_pinned_additions(old_tbl.get(grp, []), new_items, seen_pkgs=seen_pkgs)
+        if not ok or (grp not in old_tbl and added_n == 0):
+            return False, 0
+        total += added_n
+    return True, total
+
+
+def _strip_outer_shell_group(s: str) -> str:
+    """Strips balanced outer `(...)` or `{ ...; }` shell grouping wrappers."""
+    cur = s.strip()
+    while len(cur) >= 2 and ((cur[0] == "(" and cur[-1] == ")") or (cur[0] == "{" and cur[-1] == "}")):
+        open_ch, close_ch = cur[0], cur[-1]
+        depth = 0
+        in_sq = False
+        in_dq = False
+        esc = False
+        wraps_all = True
+        for idx, ch in enumerate(cur):
+            if esc:
+                esc = False
+                continue
+            if ch == "\\" and not in_sq:
+                esc = True
+                continue
+            if ch == "'" and not in_dq:
+                in_sq = not in_sq
+                continue
+            if ch == '"' and not in_sq:
+                in_dq = not in_dq
+                continue
+            if not in_sq and not in_dq:
+                if ch == open_ch:
+                    depth += 1
+                elif ch == close_ch:
+                    depth -= 1
+                    if depth == 0 and idx < len(cur) - 1:
+                        wraps_all = False
+                        break
+        if not wraps_all or depth != 0:
+            break
+        cur = cur[1:-1].strip().rstrip(";").strip()
+    return cur
+
+
+def _split_shell_segments(cmd: str) -> List[Tuple[Optional[str], str]]:
+    """Splits a shell command on top-level unquoted `&&`, `||`, `|`, `&`, `;`, or newlines."""
+    segments: List[Tuple[Optional[str], str]] = []
+    buf: List[str] = []
+    conn: Optional[str] = None
+    in_sq = False
+    in_dq = False
+    esc = False
+    paren_d = 0
+    brace_d = 0
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if esc:
+            buf.append(ch)
+            esc = False
+            i += 1
+            continue
+        if ch == "\\" and not in_sq:
+            buf.append(ch)
+            esc = True
+            i += 1
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_sq and not in_dq:
+            if ch == "(":
+                paren_d += 1
+            elif ch == ")" and paren_d > 0:
+                paren_d -= 1
+            elif ch == "{":
+                brace_d += 1
+            elif ch == "}" and brace_d > 0:
+                brace_d -= 1
+            if paren_d == 0 and brace_d == 0:
+                if cmd.startswith("&&", i) or cmd.startswith("||", i):
+                    seg = "".join(buf).strip()
+                    if seg:
+                        segments.append((conn, seg))
+                    buf = []
+                    conn = cmd[i : i + 2]
+                    i += 2
+                    continue
+                if ch == "|" and not cmd.startswith("|&", i):
+                    seg = "".join(buf).strip()
+                    if seg:
+                        segments.append((conn, seg))
+                    buf = []
+                    conn = "|"
+                    i += 1
+                    continue
+                if ch == "&":
+                    prev_ch = cmd[i - 1] if i > 0 else ""
+                    nxt_ch = cmd[i + 1] if i + 1 < n else ""
+                    if prev_ch not in (">", "<") and nxt_ch not in (">", "<"):
+                        seg = "".join(buf).strip()
+                        if seg:
+                            segments.append((conn, seg))
+                        buf = []
+                        conn = "&"
+                        i += 1
+                        continue
+                if ch in (";", "\n"):
+                    seg = "".join(buf).strip()
+                    if seg:
+                        segments.append((conn, seg))
+                    buf = []
+                    conn = ";"
+                    i += 1
+                    continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        segments.append((conn, tail))
+    elif conn == "&":
+        segments.append(("&", ""))
+    return segments
+
+
+def _unquote_shell_arg(raw: str) -> str:
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        inner = s[1:-1]
+        if s[0] == '"':
+            inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+        return inner
+    return s
+
+
+def _is_exit_zero_cmd(seg: str) -> bool:
+    s = _strip_outer_shell_group(seg)
+    s = _SHELL_ENV_ASSIGN_RE.sub("", s).strip()
+    while _SHELL_WRAPPER_WITH_FLAGS_RE.match(s):
+        s = _SHELL_WRAPPER_WITH_FLAGS_RE.sub("", s, count=1).strip()
+        s = _SHELL_ENV_ASSIGN_RE.sub("", s).strip()
+    parts = s.split(None, 1)
+    if not parts:
+        return False
+    head = parts[0].strip("'\"").rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+    if head != "exit":
+        return False
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    if not rest:
+        return True
+    toks = rest.split()
+    tok = toks[1].lstrip("+") if (toks[0] == "--" and len(toks) >= 2) else toks[0].lstrip("+")
+    return tok == "0"
+
+
+def _is_single_noop_shell_cmd(seg: str, depth: int = 0) -> bool:
+    if depth > 4:
+        return False
+    raw = seg.strip()
+    unwrapped = _strip_outer_shell_group(raw)
+    if unwrapped != raw:
+        return _is_noop_or_masked_test_script(unwrapped, depth=depth + 1) is not None
+    s = unwrapped
+    if not s or s.startswith("#"):
+        return True
+    s = _SHELL_ENV_ASSIGN_RE.sub("", s).strip()
+    while _SHELL_WRAPPER_WITH_FLAGS_RE.match(s):
+        s = _SHELL_WRAPPER_WITH_FLAGS_RE.sub("", s, count=1).strip()
+        s = _SHELL_ENV_ASSIGN_RE.sub("", s).strip()
+    if not s:
+        return True
+    parts = s.split(None, 1)
+    head = parts[0].strip("'\"")
+    head_base = head.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    if head_base in ("true", ":", "echo", "printf", "rem", "::"):
+        return True
+    if head_base == "exit":
+        return _is_exit_zero_cmd(s)
+    if head_base in ("sh", "bash", "dash", "zsh") and rest:
+        m_sh = re.match(r"^(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*c\s+(.+)$", rest)
+        if m_sh:
+            inner = _unquote_shell_arg(m_sh.group(1))
+            return _is_noop_or_masked_test_script(inner, depth=depth + 1) is not None
+    if head_base in ("cmd", "cmd.exe") and rest:
+        m_cmd = re.match(r"^(?:/[A-Za-z]\s+)*/[cC]\s+(.+)$", rest)
+        if m_cmd:
+            inner = _unquote_shell_arg(m_cmd.group(1))
+            return _is_noop_or_masked_test_script(inner, depth=depth + 1) is not None
+    if head_base in ("node", "nodejs") and rest:
+        m_node = re.match(r"^(?:-[A-Za-z0-9-]+\s+)*(?:-e|--eval|-p|--print)\s+(.+)$", rest)
+        if m_node:
+            return bool(_NOOP_INLINE_NODE_RE.match(_unquote_shell_arg(m_node.group(1))))
+    if re.match(r"^python(?:3(?:\.\d+)?)?$", head_base) and rest:
+        m_py = re.match(r"^(?:-[A-Za-z]+\s+)*-c\s+(.+)$", rest)
+        if m_py:
+            return bool(_NOOP_INLINE_PY_RE.match(_unquote_shell_arg(m_py.group(1))))
+    return False
+
+
+def _is_noop_or_masked_test_script(raw_cmd: Any, depth: int = 0) -> Optional[str]:
+    if depth > 6:
+        return None
+    if not isinstance(raw_cmd, str):
+        return "non-string test script"
+    stripped = raw_cmd.strip()
+    if not stripped:
+        return "empty test script"
+    unwrapped = _strip_outer_shell_group(stripped)
+    if not unwrapped:
+        return "empty test script"
+    m_if = _SHELL_IF_NO_ELSE_RE.match(unwrapped)
+    if m_if and not re.search(r"\b(?:else|elif)\b", unwrapped):
+        if_cond = m_if.group(1).strip().rstrip(";").strip()
+        if_body = m_if.group(2).strip().rstrip(";").strip()
+        if not if_cond.startswith("!") or _is_noop_or_masked_test_script(if_body, depth=depth + 1) is not None:
+            return "failure-masked `if ...; then ...; fi` test script without `else`"
+    segments = _split_shell_segments(unwrapped)
+    if not segments:
+        return "empty test script"
+    if segments[-1][1] == "fi":
+        for k in range(len(segments) - 1, -1, -1):
+            if re.match(r"^if\b", segments[k][1]):
+                if_block = "; ".join(c for _, c in segments[k:])
+                if if_block != unwrapped:
+                    if_reason = _is_noop_or_masked_test_script(if_block, depth=depth + 1)
+                    if if_reason and (k == 0 or segments[k][0] in (";", "||", "|")):
+                        return if_reason
+                break
+    has_pipefail = bool(_SHELL_PIPEFAIL_RE.search(unwrapped))
+    if _is_exit_zero_cmd(segments[0][1]):
+        return "short-circuit `exit 0` test script"
+    for idx, (conn, seg_cmd) in enumerate(segments):
+        if conn == "&":
+            return "failure-masked background (`&`) test script"
+        if conn == "|" and not has_pipefail and _is_single_noop_shell_cmd(seg_cmd, depth=depth):
+            return "failure-masked test script (`|` no-op)"
+        if conn == "||" and _is_single_noop_shell_cmd(seg_cmd, depth=depth):
+            return "failure-masked test script (`||` no-op)"
+        if idx > 0 and conn == "&&" and _is_exit_zero_cmd(seg_cmd) and all(
+            _is_single_noop_shell_cmd(c, depth=depth) for _, c in segments[:idx]
+        ):
+            return "no-op test script"
+    # Check if the tail after the last `;` is purely no-op (e.g. `pytest; true && true`)
+    last_semi = max((i for i, (c, _) in enumerate(segments) if c == ";"), default=-1)
+    if last_semi > 0 and all(_is_single_noop_shell_cmd(c, depth=depth) for _, c in segments[last_semi:]):
+        return "failure-masked test script (`;` no-op)"
+    if all(_is_single_noop_shell_cmd(seg_cmd, depth=depth) for _, seg_cmd in segments):
+        return "no-op test script"
+    return None
+
+
+def _diff_mapping_paths(old_val: Any, new_val: Any, prefix: str = "") -> List[str]:
+    changed: List[str] = []
+    stack: List[Tuple[Any, Any, str]] = [(old_val, new_val, prefix)]
+    while stack:
+        ov, nv, pref = stack.pop()
+        if isinstance(ov, dict) and isinstance(nv, dict):
+            for key in sorted(set(ov) | set(nv), reverse=True):
+                sub = f"{pref}.{key}" if pref else str(key)
+                if key not in ov or key not in nv:
+                    changed.append(sub)
+                else:
+                    stack.append((ov[key], nv[key], sub))
+        elif not _strict_equal(ov, nv):
+            changed.append(pref or "<root>")
+    return sorted(changed)
+
+
+@dataclass(frozen=True)
+class AuthorizedModificationScope:
+    path: str
+    symbols: Optional[frozenset[str]] = None
+    sections: Optional[frozenset[str]] = None
+
+    @property
+    def is_scoped(self) -> bool:
+        return self.symbols is not None or self.sections is not None
+
+
+def _merge_authorized_scope(
+    existing: Optional[AuthorizedModificationScope],
+    incoming: AuthorizedModificationScope,
+) -> AuthorizedModificationScope:
+    if existing is None:
+        return incoming
+    if not existing.is_scoped or not incoming.is_scoped:
+        return AuthorizedModificationScope(path=incoming.path)
+    merged_syms: Optional[frozenset[str]] = None
+    if existing.symbols is not None and incoming.symbols is not None:
+        merged_syms = existing.symbols | incoming.symbols
+    elif existing.symbols is not None:
+        merged_syms = existing.symbols
+    elif incoming.symbols is not None:
+        merged_syms = incoming.symbols
+    merged_secs: Optional[frozenset[str]] = None
+    if existing.sections is not None and incoming.sections is not None:
+        merged_secs = existing.sections | incoming.sections
+    elif existing.sections is not None:
+        merged_secs = existing.sections
+    elif incoming.sections is not None:
+        merged_secs = incoming.sections
+    return AuthorizedModificationScope(path=incoming.path, symbols=merged_syms, sections=merged_secs)
+
+
+_NON_PY_SYMBOL_DECL_RES = (
+    re.compile(r"^\s*(?:it|test|describe|context|specify)\s*(?:\.\w+)?\s*\(\s*['\"`]([^'\"`]+)['\"`]"),
+    re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\("),
+    re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)\b"),
+    re.compile(r"^\s*func\s+(?:\([^)]+\)\s+)?([A-Za-z_]\w*)\s*\("),
+    re.compile(r"^\s*(?:(?:public|private|protected|internal|override|open|final|static|suspend|async|@Test)\s+)*"
+               r"(?:fun|func|void|Future<[^>]+>|Task(?:<[^>]+>)?|int|bool|string|String)\s+([A-Za-z_]\w*)\s*\("),
+    re.compile(r"^\s*(?:test|testWidgets|group)\s*\(\s*['\"]([^'\"]+)['\"]"),
+    re.compile(r"^\s*def\s+([A-Za-z_]\w*[?!]?)\b"),
+    re.compile(r"^\s*(?:it|describe|context|scenario)\s+['\"]([^'\"]+)['\"]"),
+)
+
+
+def _strip_braced_code_literals_per_line(text: str) -> List[str]:
+    """Strips strings (`'...'`, `"..."`, `` `...` ``), `//` line comments, and `/* ... */` comments per line."""
+    lines = text.splitlines()
+    out: List[str] = []
+    in_block = False
+    in_template = False
+    for ln in lines:
+        buf: List[str] = []
+        i = 0
+        n = len(ln)
+        in_sq = False
+        in_dq = False
+        while i < n:
+            ch = ln[i]
+            if in_block:
+                if ln.startswith("*/", i):
+                    in_block = False
+                    i += 2
+                else:
+                    i += 1
+                continue
+            if in_template:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == "`":
+                    in_template = False
+                i += 1
+                continue
+            if in_sq:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == "'":
+                    in_sq = False
+                i += 1
+                continue
+            if in_dq:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == '"':
+                    in_dq = False
+                i += 1
+                continue
+            if ln.startswith("//", i):
+                break
+            if ln.startswith("/*", i):
+                in_block = True
+                i += 2
+                continue
+            if ch == "'":
+                in_sq = True
+                i += 1
+                continue
+            if ch == '"':
+                in_dq = True
+                i += 1
+                continue
+            if ch == "`":
+                in_template = True
+                i += 1
+                continue
+            buf.append(ch)
+            i += 1
+        out.append("".join(buf))
+    return out
+
+
+def _extract_non_py_line_symbols(text: str, rel_path: str = "") -> Dict[int, Set[str]]:
+    """Maps 1-based line numbers to enclosing symbol/test names for brace- or Ruby-block test files."""
+    lines = text.splitlines()
+    line_syms: Dict[int, Set[str]] = {}
+    if rel_path.lower().endswith(".rb"):
+        stack: List[Tuple[str, int]] = []
+        for idx, ln in enumerate(lines, start=1):
+            stripped = ln.strip()
+            indent = len(ln) - len(ln.lstrip(" \t"))
+            if stripped == "end" or stripped.startswith("end "):
+                if stack and indent <= stack[-1][1]:
+                    line_syms[idx] = {s for s, _ in stack}
+                    stack.pop()
+                    continue
+            matched_name = ""
+            for rx in _NON_PY_SYMBOL_DECL_RES:
+                m = rx.match(ln)
+                if m:
+                    matched_name = m.group(1).strip()
+                    break
+            if matched_name:
+                # Single-line Ruby block (`it "x" do ... end` or `def f; ...; end`) opens & closes on same line
+                if re.search(r"\bend\s*(?:#.*)?$", stripped):
+                    line_syms[idx] = {s for s, _ in stack} | {matched_name}
+                    continue
+                stack.append((matched_name, indent))
+            if stack:
+                line_syms[idx] = {s for s, _ in stack}
+        return line_syms
+
+    stripped_lines = _strip_braced_code_literals_per_line(text)
+    brace_depth = 0
+    active: List[Tuple[str, int, bool]] = []  # (name, entry_depth, seen_open_brace)
+    for idx, (ln, code) in enumerate(zip(lines, stripped_lines), start=1):
+        matched_name = ""
+        if code.strip():
+            for rx in _NON_PY_SYMBOL_DECL_RES:
+                m = rx.match(ln)
+                if m:
+                    matched_name = m.group(1).strip()
+                    break
+        if matched_name:
+            active.append((matched_name, brace_depth, False))
+        if active:
+            line_syms[idx] = {item[0] for item in active}
+        opens = code.count("{")
+        closes = code.count("}")
+        if opens > 0:
+            active = [(nm, d, True) if not seen else (nm, d, seen) for nm, d, seen in active]
+        brace_depth = max(0, brace_depth + opens - closes)
+        while active and active[-1][2] and brace_depth <= active[-1][1]:
+            active.pop()
+    return line_syms
+
+
+def _scan_rust_code_tokens(source: str) -> List[Tuple[int, str]]:
+    """Lexes Rust source ignoring comments/strings/raw-strings/char-literals; yields `(line_no, token)`."""
+    tokens: List[Tuple[int, str]] = []
+    n = len(source)
+    i = 0
+    line_no = 1
+    while i < n:
+        ch = source[i]
+        if ch == "\n":
+            line_no += 1
+            i += 1
+            continue
+        if ch in (" ", "\t", "\r"):
+            i += 1
+            continue
+        # Line comment
+        if source.startswith("//", i):
+            nl = source.find("\n", i + 2)
+            i = n if nl == -1 else nl
+            continue
+        # Nested block comment
+        if source.startswith("/*", i):
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if source.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif source.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                else:
+                    if source[i] == "\n":
+                        line_no += 1
+                    i += 1
+            continue
+        # Raw string r#"..."# / br#"..."#
+        if ch == "r" or (ch == "b" and i + 1 < n and source[i + 1] == "r"):
+            j = i + (2 if ch == "b" else 1)
+            hashes = 0
+            while j < n and source[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and source[j] == '"':
+                j += 1
+                closing = '"' + ("#" * hashes)
+                end = source.find(closing, j)
+                if end == -1:
+                    line_no += source.count("\n", j)
+                    break
+                line_no += source.count("\n", j, end + len(closing))
+                i = end + len(closing)
+                continue
+        # Regular string "..."
+        if ch == '"':
+            i += 1
+            while i < n:
+                c2 = source[i]
+                if c2 == "\\":
+                    if i + 1 < n and source[i + 1] == "\n":
+                        line_no += 1
+                    elif i + 2 < n and source[i + 1] == "\r" and source[i + 2] == "\n":
+                        line_no += 1
+                        i += 3
+                        continue
+                    i += 2
+                    continue
+                if c2 == "\n":
+                    line_no += 1
+                if c2 == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        # Char literal ('a', '\n', '\x7f', '\u{1234}') without misparsing lifetimes ('a, 'static)
+        if ch == "'":
+            if i + 2 < n and source[i + 1] == "\\":
+                k = i + 2
+                while k < n and k < i + 12 and source[k] not in ("'", "\n"):
+                    k += 1
+                if k < n and source[k] == "'":
+                    i = k + 1
+                    continue
+            elif i + 2 < n and source[i + 1] not in ("'", "\n") and source[i + 2] == "'":
+                i += 3
+                continue
+            i += 1
+            continue
+        if ch in ("#", "[", "]", "(", ")", "{", "}", ";", ",", "!"):
+            tokens.append((line_no, ch))
+            i += 1
+            continue
+        if ch.isalpha() or ch == "_":
+            start = i
+            while i < n and (source[i].isalnum() or source[i] == "_"):
+                i += 1
+            tokens.append((line_no, source[start:i]))
+            continue
+        i += 1
+    return tokens
+
+
+def _rust_cfg_attr_is_test_only(attr_tokens: Sequence[str]) -> bool:
+    """True strictly for `cfg(test)` or `cfg(all(..., test, ...))` with no enclosing `any(...)`/`not(...)`."""
+    if len(attr_tokens) < 4 or attr_tokens[0] != "cfg" or attr_tokens[1] != "(":
+        return False
+    inner = list(attr_tokens[2:-1])
+    if not inner:
+        return False
+    depth = 0
+    disallowed_depths: List[int] = []
+    found_pos_test = False
+    for idx, tok in enumerate(inner):
+        if tok in ("not", "any") and idx + 1 < len(inner) and inner[idx + 1] == "(":
+            disallowed_depths.append(depth + 1)
+            continue
+        if tok == "(":
+            depth += 1
+        elif tok == ")":
+            if disallowed_depths and disallowed_depths[-1] == depth:
+                disallowed_depths.pop()
+            depth = max(0, depth - 1)
+        elif tok == "test":
+            prev_tok = inner[idx - 1] if idx > 0 else ""
+            if prev_tok != "=" and not disallowed_depths:
+                found_pos_test = True
+    return found_pos_test
+
+
 @dataclass
 class TestBoundaryReport:
     __test__ = False
@@ -625,16 +1887,21 @@ class TestBoundaryGuard:
         ".eslintrc", ".eslintrc.json", ".eslintrc.js", ".eslintrc.yaml", ".eslintrc.yml",
         "vitest.config.ts", "vitest.config.js", "Cargo.toml", "go.mod", "pom.xml", "build.gradle",
     }
-    TEST_DIR_NAMES: Set[str] = {"tests", "test", "__tests__", "spec", "specs"}
+    TEST_DIR_NAMES: Set[str] = {
+        "tests", "test", "__tests__", "spec", "specs", "androidtest", "uitests",
+    }
     TEST_FILE_PATTERNS = [
-        re.compile(r"^test_.*\.py$"),
-        re.compile(r"^.*_test\.py$"),
-        re.compile(r"^conftest\.py$"),
-        re.compile(r"^.*_test\.go$"),
-        re.compile(r"^.*_test\.rs$"),
-        re.compile(r"^.*\.(test|spec)\.[cm]?[jt]sx?$"),
-        re.compile(r"^.*_spec\.rb$"),
-        re.compile(r"^.*Tests?\.(java|kt|cs)$"),
+        re.compile(r"^test_.*\.py$", re.IGNORECASE),
+        re.compile(r"^.*_test\.py$", re.IGNORECASE),
+        re.compile(r"^conftest\.py$", re.IGNORECASE),
+        re.compile(r"^.*_test\.go$", re.IGNORECASE),
+        re.compile(r"^.*_test\.rs$", re.IGNORECASE),
+        re.compile(r"^.*\.(?:test|spec|cy)\.[cm]?[jt]sx?$", re.IGNORECASE),
+        re.compile(r"^.*_test\.dart$", re.IGNORECASE),
+        re.compile(r"^.*_spec\.rb$", re.IGNORECASE),
+        re.compile(r"^.*_test\.rb$", re.IGNORECASE),
+        re.compile(r"^test_.*\.rb$", re.IGNORECASE),
+        re.compile(r"^.*Tests?\.(?i:java|kt|kts|cs|swift)$"),
     ]
     EXCLUDED_PATTERNS: Set[str] = {
         "__pycache__", ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules",
@@ -654,12 +1921,30 @@ class TestBoundaryGuard:
     # ------------------------------------------------------------------
     # Discovery
     # ------------------------------------------------------------------
-    def is_test_file(self, rel_path: str) -> bool:
-        parts = Path(rel_path).parts
-        name = parts[-1] if parts else rel_path
-        if any(part in self.TEST_DIR_NAMES for part in parts[:-1]):
+    @classmethod
+    def is_test_path(cls, rel_path: str) -> bool:
+        """Canonical case-insensitive multi-language test-path classifier (SSOT) with lexical `..` collapse."""
+        norm = str(rel_path or "").replace("\\", "/")
+        parts: List[str] = []
+        for seg in norm.split("/"):
+            if not seg or seg == ".":
+                continue
+            if seg == "..":
+                if parts and parts[-1] != "..":
+                    parts.pop()
+                else:
+                    parts.append(seg)
+            else:
+                parts.append(seg)
+        if not parts:
+            return False
+        name = parts[-1]
+        if any(part.lower() in cls.TEST_DIR_NAMES for part in parts[:-1]):
             return True
-        return any(p.match(name) for p in self.TEST_FILE_PATTERNS)
+        return any(p.match(name) for p in cls.TEST_FILE_PATTERNS)
+
+    def is_test_file(self, rel_path: str) -> bool:
+        return self.is_test_path(rel_path)
 
     def _tracked(self, rel_path: str) -> bool:
         parts = Path(rel_path).parts
@@ -697,9 +1982,21 @@ class TestBoundaryGuard:
         text = normalized if len(data) <= TEXT_SNAPSHOT_LIMIT else None
         return digest, text
 
-    def _discover(self) -> Tuple[Dict[str, str], Dict[str, str]]:
+    _HEX_OID_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+
+    @staticmethod
+    def _git_blob_oid(data: bytes, oid_len: int) -> str:
+        header = f"blob {len(data)}\x00".encode("ascii")
+        h = hashlib.sha256(header) if oid_len == 64 else hashlib.sha1(header)
+        h.update(data)
+        return h.hexdigest()
+
+    def _discover_with_oids(
+        self, *, git_oid_len: Optional[int] = None
+    ) -> Tuple[Dict[str, str], Dict[str, str], Dict[str, str]]:
         hashes: Dict[str, str] = {}
         contents: Dict[str, str] = {}
+        git_oids: Dict[str, str] = {}
         ws_root = self.workspace_dir.resolve()
         for root, dirs, files in os.walk(self.workspace_dir, followlinks=False):
             kept_dirs: List[str] = []
@@ -734,27 +2031,139 @@ class TestBoundaryGuard:
                 hashes[rel] = digest
                 if text is not None:
                     contents[rel] = text
+                if git_oid_len in (40, 64):
+                    git_oids[rel] = self._git_blob_oid(data, git_oid_len)
+        return hashes, contents, git_oids
+
+    def _discover(self) -> Tuple[Dict[str, str], Dict[str, str]]:
+        hashes, contents, _ = self._discover_with_oids()
         return hashes, contents
 
     def discover_files(self) -> Dict[str, str]:
         """Returns relative path -> SHA-256 for tests, fixtures and root runner configs."""
         return self._discover()[0]
 
-    def baseline_from_git_ref(self, ref: str) -> Tuple[Dict[str, str], Dict[str, str]]:
-        """Computes the boundary baseline directly from a git ref (e.g. origin/main) — no stored state."""
+    def _list_git_ref_tracked_blobs(self, ref: str) -> List[Tuple[str, str]]:
+        """Lists `(rel_path, blob_oid)` for all tracked regular blobs at `ref` in one NUL-safe `git ls-tree` call."""
+        clean_ref = (ref or "").strip()
+        if not clean_ref or clean_ref.startswith("-") or "\x00" in clean_ref:
+            raise subprocess.CalledProcessError(1, ["git", "ls-tree"], stderr=f"Invalid git ref: {ref!r}".encode())
         listing = subprocess.run(
-            ["git", "-C", str(self.workspace_dir), "ls-tree", "-r", "--name-only", ref],
-            capture_output=True, text=True, check=True, timeout=15,
+            ["git", "-C", str(self.workspace_dir), "ls-tree", "-r", "-z", clean_ref],
+            capture_output=True,
+            check=True,
+            timeout=15,
+            stdin=subprocess.DEVNULL,
         )
-        hashes: Dict[str, str] = {}
-        contents: Dict[str, str] = {}
-        for rel in listing.stdout.splitlines():
+        entries: List[Tuple[str, str]] = []
+        for record in listing.stdout.split(b"\x00"):
+            if not record:
+                continue
+            tab_idx = record.find(b"\t")
+            if tab_idx <= 0:
+                raise subprocess.CalledProcessError(
+                    1, ["git", "ls-tree"], stderr=f"Malformed ls-tree record: {record[:80]!r}".encode()
+                )
+            meta = record[:tab_idx].decode("ascii", errors="replace").split()
+            if len(meta) != 3:
+                raise subprocess.CalledProcessError(
+                    1, ["git", "ls-tree"], stderr=f"Malformed ls-tree metadata: {meta!r}".encode()
+                )
+            mode, obj_type, oid = meta[0], meta[1], meta[2]
+            if obj_type != "blob" or mode == "120000":
+                continue
+            if not self._HEX_OID_RE.match(oid):
+                raise subprocess.CalledProcessError(
+                    1, ["git", "ls-tree"], stderr=f"Invalid blob OID in ls-tree: {oid!r}".encode()
+                )
+            raw_rel = record[tab_idx + 1 :]
+            rel = raw_rel.decode("utf-8", errors="replace") if os.name == "nt" else os.fsdecode(raw_rel)
             if not self._tracked(rel):
                 continue
-            blob = subprocess.run(
-                ["git", "-C", str(self.workspace_dir), "show", f"{ref}:{rel}"],
-                capture_output=True, check=True, timeout=15,
-            ).stdout
+            entries.append((rel, oid))
+        return entries
+
+    def _read_git_blobs_batch(self, specs: Sequence[Tuple[str, str]]) -> Dict[str, bytes]:
+        """Reads requested `(rel_path, blob_oid)` entries in a single `git cat-file --batch` subprocess."""
+        if not specs:
+            return {}
+        for _, oid in specs:
+            if not self._HEX_OID_RE.match(oid):
+                raise subprocess.CalledProcessError(
+                    1, ["git", "cat-file", "--batch"], stderr=f"Invalid blob OID: {oid!r}".encode()
+                )
+        stdin_payload = ("\n".join(oid for _, oid in specs) + "\n").encode("ascii")
+        proc = subprocess.run(
+            ["git", "-C", str(self.workspace_dir), "cat-file", "--batch"],
+            input=stdin_payload,
+            capture_output=True,
+            check=True,
+            timeout=30,
+        )
+        raw = proc.stdout
+        raw_len = len(raw)
+        pos = 0
+        blobs: Dict[str, bytes] = {}
+        for rel, oid in specs:
+            nl = raw.find(b"\n", pos)
+            if nl == -1:
+                raise subprocess.CalledProcessError(1, ["git", "cat-file", "--batch"], output=raw[pos : pos + 120])
+            header = raw[pos:nl].decode("ascii", errors="replace")
+            pos = nl + 1
+            parts = header.split()
+            if len(parts) != 3 or parts[0] != oid or parts[1] != "blob":
+                raise subprocess.CalledProcessError(
+                    1, ["git", "cat-file", "--batch"], stderr=f"Unexpected cat-file header for {oid}: {header}".encode()
+                )
+            try:
+                size = int(parts[2])
+            except ValueError as exc:
+                raise subprocess.CalledProcessError(
+                    1, ["git", "cat-file", "--batch"], stderr=str(exc).encode()
+                ) from exc
+            if size < 0 or pos + size + 1 > raw_len or raw[pos + size : pos + size + 1] != b"\n":
+                raise subprocess.CalledProcessError(1, ["git", "cat-file", "--batch"], stderr=b"Truncated blob stream")
+            blobs[rel] = raw[pos : pos + size]
+            pos += size + 1
+        if pos != raw_len:
+            raise subprocess.CalledProcessError(
+                1, ["git", "cat-file", "--batch"], stderr=f"Trailing unconsumed bytes in cat-file stream ({raw_len - pos})".encode()
+            )
+        return blobs
+
+    def baseline_from_git_ref(
+        self,
+        ref: str,
+        *,
+        _entries: Optional[Sequence[Tuple[str, str]]] = None,
+        _current_hashes: Optional[Dict[str, str]] = None,
+        _current_contents: Optional[Dict[str, str]] = None,
+        _current_git_oids: Optional[Dict[str, str]] = None,
+    ) -> Tuple[Dict[str, str], Dict[str, str]]:
+        """
+        Computes the boundary baseline directly from a git ref (e.g. origin/main) — no stored state.
+        Uses one `git ls-tree -r -z` plus one `git cat-file --batch` call; when current disk git OIDs
+        are supplied by `verify()`, unchanged blobs are reused with zero git blob reads (`O(changed)`).
+        """
+        entries = list(_entries) if _entries is not None else self._list_git_ref_tracked_blobs(ref)
+        hashes: Dict[str, str] = {}
+        contents: Dict[str, str] = {}
+        to_fetch: List[Tuple[str, str]] = []
+        for rel, oid in entries:
+            if (
+                _current_hashes is not None
+                and _current_contents is not None
+                and _current_git_oids is not None
+                and _current_git_oids.get(rel) == oid
+            ):
+                hashes[rel] = _current_hashes[rel]
+                if rel in _current_contents:
+                    contents[rel] = _current_contents[rel]
+                continue
+            to_fetch.append((rel, oid))
+        blobs = self._read_git_blobs_batch(to_fetch)
+        for rel, _ in to_fetch:
+            blob = blobs[rel]
             digest, text = self._normalize_text_and_hash(blob)
             hashes[rel] = digest
             if text is not None:
@@ -770,15 +2179,26 @@ class TestBoundaryGuard:
 
         dest = Path(target_path).resolve() if target_path else self.state_file
         hashes, contents = self._discover()
-        payload = {
+        scopes = self.load_authorized_scopes_from_tasks_md(self.workspace_dir)
+        serialized_scopes = {
+            p: {
+                "symbols": sorted(sc.symbols) if sc.symbols is not None else None,
+                "sections": sorted(sc.sections) if sc.sections is not None else None,
+            }
+            for p, sc in sorted(scopes.items())
+            if sc.is_scoped
+        }
+        payload: Dict[str, Any] = {
             "version": __version__,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "workspace": str(self.workspace_dir),
             "total_files": len(hashes),
             "files": hashes,
             "contents": contents,
-            "authorized": sorted(self.load_authorized_from_tasks_md(self.workspace_dir)),
+            "authorized": sorted(scopes.keys()),
         }
+        if serialized_scopes:
+            payload["authorized_scopes"] = serialized_scopes
         atomic_write_json(dest, payload)
         return len(hashes), dest
 
@@ -880,6 +2300,20 @@ class TestBoundaryGuard:
             isinstance(k, str) and isinstance(v, str) for k, v in raw_contents.items()
         ):
             return None, "corrupt"
+        raw_auth = data.get("authorized")
+        if raw_auth is not None and (not isinstance(raw_auth, list) or not all(isinstance(x, str) for x in raw_auth)):
+            return None, "corrupt"
+        raw_scopes = data.get("authorized_scopes")
+        if raw_scopes is not None:
+            if not isinstance(raw_scopes, dict):
+                return None, "corrupt"
+            for sk, sv in raw_scopes.items():
+                if not isinstance(sk, str) or not isinstance(sv, dict):
+                    return None, "corrupt"
+                for fld in ("symbols", "sections"):
+                    fv = sv.get(fld)
+                    if fv is not None and (not isinstance(fv, list) or not all(isinstance(x, str) for x in fv)):
+                        return None, "corrupt"
         return data, "ok"
 
     def _load_payload(self, target_path: Optional[Path] = None) -> Optional[Dict]:
@@ -982,10 +2416,869 @@ class TestBoundaryGuard:
     _ANY_HEADING_RE = re.compile(r"^#{1,6}[\s\u00a0]+\S")
     _AUTH_ITEM_PATH_RE = re.compile(
         r"^[\s\u00a0]*(?:[-*•][\s\u00a0]+)?(?:\[[ xX]\][\s\u00a0]+)?\[?[\s\u00a0]*"
-        r"(?:`([^`]+)`|([\w./\\-]+(?:\.[\w]+)))[\s\u00a0]*(?:[:—\]-]|$)",
+        r"(?:`([^`]+)`|([\w./\\-]+(?:\.[\w]+)))[\s\u00a0]*(?:[:—\]\[]|-|$)",
         re.UNICODE,
     )
+    _AUTH_SCOPE_TAG_RE = re.compile(r"\[\s*(symbols|sections)\s*:\s*([^\]]*)\]", re.IGNORECASE)
     _DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+
+    @staticmethod
+    def parse_toml_text(text: str) -> Dict[str, Any]:
+        """Parses TOML using stdlib `tomllib` (3.11+) or the fail-closed Python 3.10 fallback."""
+        return _parse_toml_text(text)
+
+    @staticmethod
+    def _parse_toml_stdlib_fallback(text: str) -> Dict[str, Any]:
+        """Direct entrypoint to the Python 3.10 stdlib TOML fallback parser."""
+        return _parse_toml_stdlib_fallback(text)
+
+    @staticmethod
+    def _extract_manifest_test_scripts(rel_path: str, doc: Dict[str, Any]) -> Dict[str, Any]:
+        """Extracts test-script entries (`key -> cmd_or_marker`) from parsed `package.json` or `pyproject.toml`."""
+        name = Path(rel_path).name
+        out: Dict[str, Any] = {}
+        if name == "package.json":
+            scripts = doc.get("scripts")
+            if isinstance(scripts, dict):
+                for k, v in scripts.items():
+                    if isinstance(k, str) and _MANIFEST_TEST_SCRIPT_KEY_RE.match(k.strip()):
+                        out[f"scripts.{k}"] = v
+            return out
+        if name == "pyproject.toml":
+            tool = doc.get("tool")
+            if not isinstance(tool, dict):
+                return out
+
+            def _extract_task_val(val: Any) -> Any:
+                if isinstance(val, str):
+                    return val
+                if isinstance(val, list):
+                    parts = [_extract_task_val(item) for item in val]
+                    return " && ".join(str(p) for p in parts) if all(isinstance(p, str) for p in parts) else val
+                if isinstance(val, dict):
+                    for key in ("cmd", "shell", "script", "ref"):
+                        if key in val:
+                            return val[key]
+                    if "expr" in val:
+                        e_val = str(val["expr"]).strip()
+                        return f'python3 -c "{e_val}"'
+                    if "call" in val:
+                        c_val = str(val["call"]).strip()
+                        if re.match(r"^(?:sys:exit(?:\s*\(\s*0?\s*\))?|builtins:(?:print|None|True)|os:_exit)", c_val):
+                            return "exit 0"
+                        return f"python3 -c {c_val}"
+                    if "composite" in val:
+                        return _extract_task_val(val["composite"])
+                    if "sequence" in val:
+                        return _extract_task_val(val["sequence"])
+                    return {"__unrecognized_task_schema__": sorted(val.keys())}
+                return val
+
+            for mgr, sub_key in (("pdm", "scripts"), ("poe", "tasks"), ("taskipy", "tasks")):
+                mgr_tbl = tool.get(mgr)
+                if not isinstance(mgr_tbl, dict):
+                    continue
+                scripts = mgr_tbl.get(sub_key)
+                if not isinstance(scripts, dict):
+                    continue
+                for k, v in scripts.items():
+                    if isinstance(k, str) and _MANIFEST_TEST_SCRIPT_KEY_RE.match(k.strip()):
+                        out[f"tool.{mgr}.{sub_key}.{k}"] = _extract_task_val(v)
+            hatch = tool.get("hatch")
+            if isinstance(hatch, dict) and isinstance(hatch.get("envs"), dict):
+                for env_name, env_cfg in hatch["envs"].items():
+                    if not isinstance(env_cfg, dict) or not isinstance(env_cfg.get("scripts"), dict):
+                        continue
+                    for k, v in env_cfg["scripts"].items():
+                        if not isinstance(k, str) or not _MANIFEST_TEST_SCRIPT_KEY_RE.match(k.strip()):
+                            continue
+                        skey = f"tool.hatch.envs.{env_name}.scripts.{k}"
+                        if isinstance(v, list):
+                            if any(isinstance(x, str) and x.lstrip().startswith("- ") for x in v):
+                                out[skey] = "__HATCH_EXIT_SUPPRESSED__"
+                            elif all(isinstance(x, str) for x in v):
+                                out[skey] = " && ".join(v)
+                            else:
+                                out[skey] = v
+                        elif isinstance(v, str) and v.lstrip().startswith("- "):
+                            out[skey] = "__HATCH_EXIT_SUPPRESSED__"
+                        else:
+                            out[skey] = v
+        return out
+
+    @classmethod
+    def is_noop_test_script_command(cls, cmd: Any) -> Optional[str]:
+        """Returns violation reason when `cmd` is a no-op or failure-masked test script, else `None`."""
+        if cmd == "__HATCH_EXIT_SUPPRESSED__":
+            return "failure-masked Hatch `- ` exit-code suppression"
+        if isinstance(cmd, dict) and "__unrecognized_task_schema__" in cmd:
+            return "unrecognized/unverifiable test-task dict schema (failing closed)"
+        return _is_noop_or_masked_test_script(cmd)
+
+    @classmethod
+    def detect_manifest_noop_test_scripts(cls, rel_path: str, old: str, new: str) -> List[str]:
+        """Unconditionally flags manifest test scripts replaced with a no-op or failure-masked command."""
+        name = Path(rel_path).name
+        if name not in ("package.json", "pyproject.toml"):
+            return []
+        try:
+            new_doc = json.loads(new) if name == "package.json" else _parse_toml_text(new)
+        except (ValueError, TypeError, RecursionError):
+            return [f"{rel_path}: unparseable manifest syntax — cannot verify test scripts (failing closed)"]
+        if not isinstance(new_doc, dict):
+            return [f"{rel_path}: non-object manifest root — cannot verify test scripts (failing closed)"]
+        old_scripts: Dict[str, Any] = {}
+        if old:
+            try:
+                old_doc = json.loads(old) if name == "package.json" else _parse_toml_text(old)
+                if isinstance(old_doc, dict):
+                    old_scripts = cls._extract_manifest_test_scripts(rel_path, old_doc)
+            except (ValueError, TypeError, RecursionError):
+                old_scripts = {}
+        new_scripts = cls._extract_manifest_test_scripts(rel_path, new_doc)
+        issues: List[str] = []
+        for skey, new_val in sorted(new_scripts.items()):
+            if skey in old_scripts and _strict_equal(old_scripts[skey], new_val):
+                continue
+            reason = cls.is_noop_test_script_command(new_val)
+            if reason:
+                preview = str(new_val).strip()[:60]
+                issues.append(f"{rel_path} ({skey}): {reason} (`{preview}`)")
+        return issues
+
+    @classmethod
+    def is_pure_pinned_manifest_addition(cls, rel_path: str, old: str, new: str) -> bool:
+        """
+        True strictly when `old -> new` on `package.json`, `Cargo.toml`, or `pyproject.toml`
+        only appends pinned dependencies without removing/mutating/shadowing existing deps or
+        editing any build/lint/typecheck/test configuration sections. Fails closed on parse errors.
+        """
+        name = Path(rel_path).name
+        if name == "package.json":
+            try:
+                old_doc = json.loads(old)
+                new_doc = json.loads(new)
+            except (ValueError, TypeError, RecursionError):
+                return False
+            if not isinstance(old_doc, dict) or not isinstance(new_doc, dict):
+                return False
+            dep_keys = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+            if not _other_keys_unchanged(old_doc, new_doc, dep_keys):
+                return False
+            seen_npm: Set[str] = set()
+            for dk in dep_keys:
+                sec = old_doc.get(dk)
+                if isinstance(sec, dict):
+                    for k in sec:
+                        if isinstance(k, str) and k.strip():
+                            seen_npm.add(k.strip().lower())
+            total_added = 0
+            for dk in dep_keys:
+                in_old, in_new = dk in old_doc, dk in new_doc
+                if not in_old and not in_new:
+                    continue
+                if in_old and not in_new:
+                    return False
+                ok, added_n = _dict_pure_pinned_additions(
+                    old_doc.get(dk, {}),
+                    new_doc[dk],
+                    _is_pinned_npm_dep_version,
+                    normalizer=lambda s: s.strip().lower(),
+                    seen_pkgs=seen_npm,
+                )
+                if not ok:
+                    return False
+                total_added += added_n
+            return total_added >= 1
+
+        if name == "Cargo.toml":
+            try:
+                old_doc = _parse_toml_text(old)
+                new_doc = _parse_toml_text(new)
+            except (ValueError, TypeError, RecursionError):
+                return False
+            dep_keys = ("dependencies", "dev-dependencies")
+            if not _other_keys_unchanged(old_doc, new_doc, (*dep_keys, "workspace")):
+                return False
+            seen_crates: Set[str] = set()
+            for dk in (*dep_keys, "build-dependencies"):
+                sec = old_doc.get(dk)
+                if isinstance(sec, dict):
+                    for k, v in sec.items():
+                        if isinstance(k, str) and k.strip():
+                            seen_crates.add(_normalize_cargo_crate_name(k))
+                        if isinstance(v, dict) and isinstance(v.get("package"), str) and v["package"].strip():
+                            seen_crates.add(_normalize_cargo_crate_name(v["package"]))
+            old_ws_for_seen = old_doc.get("workspace")
+            if isinstance(old_ws_for_seen, dict) and isinstance(old_ws_for_seen.get("dependencies"), dict):
+                for k, v in old_ws_for_seen["dependencies"].items():
+                    if isinstance(k, str) and k.strip():
+                        seen_crates.add(_normalize_cargo_crate_name(k))
+                    if isinstance(v, dict) and isinstance(v.get("package"), str) and v["package"].strip():
+                        seen_crates.add(_normalize_cargo_crate_name(v["package"]))
+            total_added = 0
+            for dk in dep_keys:
+                in_old, in_new = dk in old_doc, dk in new_doc
+                if not in_old and not in_new:
+                    continue
+                if in_old and not in_new:
+                    return False
+                ok, added_n = _dict_pure_pinned_additions(
+                    old_doc.get(dk, {}),
+                    new_doc[dk],
+                    _is_pinned_cargo_dep_spec,
+                    normalizer=_normalize_cargo_crate_name,
+                    seen_pkgs=seen_crates,
+                    cargo_pkg_targets=True,
+                )
+                if not ok:
+                    return False
+                total_added += added_n
+            if "workspace" in old_doc or "workspace" in new_doc:
+                if "workspace" not in old_doc or "workspace" not in new_doc:
+                    return False
+                old_ws, new_ws = old_doc["workspace"], new_doc["workspace"]
+                if not isinstance(old_ws, dict) or not isinstance(new_ws, dict):
+                    return False
+                if not _other_keys_unchanged(old_ws, new_ws, ("dependencies",)):
+                    return False
+                if "dependencies" in old_ws or "dependencies" in new_ws:
+                    if "dependencies" in old_ws and "dependencies" not in new_ws:
+                        return False
+                    ok, added_n = _dict_pure_pinned_additions(
+                        old_ws.get("dependencies", {}),
+                        new_ws["dependencies"],
+                        _is_pinned_cargo_dep_spec,
+                        normalizer=_normalize_cargo_crate_name,
+                        seen_pkgs=seen_crates,
+                        cargo_pkg_targets=True,
+                    )
+                    if not ok:
+                        return False
+                    total_added += added_n
+            return total_added >= 1
+
+        if name == "pyproject.toml":
+            try:
+                old_doc = _parse_toml_text(old)
+                new_doc = _parse_toml_text(new)
+            except (ValueError, TypeError, RecursionError):
+                return False
+            if not _other_keys_unchanged(old_doc, new_doc, ("project", "dependency-groups", "tool")):
+                return False
+            seen_py: Set[str] = set()
+            old_proj_seen = old_doc.get("project")
+            if isinstance(old_proj_seen, dict):
+                if isinstance(old_proj_seen.get("dependencies"), list):
+                    for it in old_proj_seen["dependencies"]:
+                        if isinstance(it, str) and _extract_pep508_name(it):
+                            seen_py.add(_extract_pep508_name(it))
+                if isinstance(old_proj_seen.get("optional-dependencies"), dict):
+                    for gl in old_proj_seen["optional-dependencies"].values():
+                        if isinstance(gl, list):
+                            for it in gl:
+                                if isinstance(it, str) and _extract_pep508_name(it):
+                                    seen_py.add(_extract_pep508_name(it))
+            if isinstance(old_doc.get("dependency-groups"), dict):
+                for gl in old_doc["dependency-groups"].values():
+                    if isinstance(gl, list):
+                        for it in gl:
+                            if isinstance(it, str) and _extract_pep508_name(it):
+                                seen_py.add(_extract_pep508_name(it))
+            old_tool_seen = old_doc.get("tool")
+            if isinstance(old_tool_seen, dict) and isinstance(old_tool_seen.get("poetry"), dict):
+                po_s = old_tool_seen["poetry"]
+                for dk in ("dependencies", "dev-dependencies"):
+                    if isinstance(po_s.get(dk), dict):
+                        for k in po_s[dk]:
+                            if isinstance(k, str) and k.strip():
+                                seen_py.add(_normalize_pep503_name(k))
+                if isinstance(po_s.get("group"), dict):
+                    for gtbl in po_s["group"].values():
+                        if isinstance(gtbl, dict) and isinstance(gtbl.get("dependencies"), dict):
+                            for k in gtbl["dependencies"]:
+                                if isinstance(k, str) and k.strip():
+                                    seen_py.add(_normalize_pep503_name(k))
+
+            total_added = 0
+            if "project" in old_doc or "project" in new_doc:
+                if "project" not in old_doc or "project" not in new_doc:
+                    return False
+                old_p, new_p = old_doc["project"], new_doc["project"]
+                if not isinstance(old_p, dict) or not isinstance(new_p, dict):
+                    return False
+                if not _other_keys_unchanged(old_p, new_p, ("dependencies", "optional-dependencies")):
+                    return False
+                if "dependencies" in old_p or "dependencies" in new_p:
+                    if "dependencies" in old_p and "dependencies" not in new_p:
+                        return False
+                    ok, added_n = _pep508_list_pure_pinned_additions(
+                        old_p.get("dependencies", []), new_p["dependencies"], seen_pkgs=seen_py
+                    )
+                    if not ok:
+                        return False
+                    total_added += added_n
+                ok, added_n = _pep508_group_map_additions(old_p, new_p, "optional-dependencies", seen_py)
+                if not ok:
+                    return False
+                total_added += added_n
+            ok, added_n = _pep508_group_map_additions(old_doc, new_doc, "dependency-groups", seen_py)
+            if not ok:
+                return False
+            total_added += added_n
+            if "tool" in old_doc or "tool" in new_doc:
+                if not _strict_equal(old_doc.get("tool"), new_doc.get("tool")):
+                    if "tool" not in old_doc or "tool" not in new_doc:
+                        return False
+                    old_t, new_t = old_doc["tool"], new_doc["tool"]
+                    if not isinstance(old_t, dict) or not isinstance(new_t, dict):
+                        return False
+                    if not _other_keys_unchanged(old_t, new_t, ("poetry",)) or "poetry" not in old_t or "poetry" not in new_t:
+                        return False
+                    old_po, new_po = old_t["poetry"], new_t["poetry"]
+                    if not isinstance(old_po, dict) or not isinstance(new_po, dict):
+                        return False
+                    if not _other_keys_unchanged(old_po, new_po, ("dependencies", "dev-dependencies", "group")):
+                        return False
+                    for dk in ("dependencies", "dev-dependencies"):
+                        if dk in old_po or dk in new_po:
+                            if dk in old_po and dk not in new_po:
+                                return False
+                            ok, added_n = _dict_pure_pinned_additions(
+                                old_po.get(dk, {}),
+                                new_po[dk],
+                                _is_pinned_poetry_dep_spec,
+                                forbidden_new_keys=("python",),
+                                normalizer=_normalize_pep503_name,
+                                seen_pkgs=seen_py,
+                            )
+                            if not ok:
+                                return False
+                            total_added += added_n
+                    if "group" in old_po or "group" in new_po:
+                        if "group" in old_po and "group" not in new_po:
+                            return False
+                        old_g = old_po.get("group", {})
+                        new_g = new_po["group"]
+                        if not isinstance(old_g, dict) or not isinstance(new_g, dict):
+                            return False
+                        for gn in old_g:
+                            if gn not in new_g:
+                                return False
+                        for gn, ng_tbl in new_g.items():
+                            og_tbl = old_g.get(gn, {})
+                            if not isinstance(og_tbl, dict) or not isinstance(ng_tbl, dict):
+                                return False
+                            if not _other_keys_unchanged(og_tbl, ng_tbl, ("dependencies",)):
+                                return False
+                            if "dependencies" in og_tbl and "dependencies" not in ng_tbl:
+                                return False
+                            if "dependencies" in ng_tbl:
+                                ok, added_n = _dict_pure_pinned_additions(
+                                    og_tbl.get("dependencies", {}),
+                                    ng_tbl["dependencies"],
+                                    _is_pinned_poetry_dep_spec,
+                                    forbidden_new_keys=("python",),
+                                    normalizer=_normalize_pep503_name,
+                                    seen_pkgs=seen_py,
+                                )
+                                if not ok or (gn not in old_g and added_n == 0):
+                                    return False
+                                total_added += added_n
+            return total_added >= 1
+
+        return False
+
+    @staticmethod
+    def rust_cfg_test_spans_and_fns(source: str) -> Tuple[List[Tuple[int, int]], List[Tuple[int, int, str]]]:
+        """Returns `(cfg_test_line_spans, inline_fn_spans)` for Rust `#[cfg(test)]` / `#![cfg(test)]` blocks."""
+        if not source or "cfg" not in source or "test" not in source:
+            return [], []
+        tokens = _scan_rust_code_tokens(source)
+        n = len(tokens)
+        total_lines = max(1, len(source.splitlines()))
+        cfg_spans: List[Tuple[int, int]] = []
+        fn_spans: List[Tuple[int, int, str]] = []
+
+        def _scan_to_body_or_semi(start_idx: int, limit: int) -> int:
+            idx = start_idx
+            p_d = 0
+            b_d = 0
+            while idx < limit:
+                t = tokens[idx][1]
+                if t == "(":
+                    p_d += 1
+                elif t == ")" and p_d > 0:
+                    p_d -= 1
+                elif t == "[":
+                    b_d += 1
+                elif t == "]" and b_d > 0:
+                    b_d -= 1
+                elif p_d == 0 and b_d == 0 and t in ("{", ";"):
+                    return idx
+                idx += 1
+            return limit
+
+        def _collect_fns_in_slice(lo: int, hi: int) -> None:
+            k = lo
+            pending_attr_line: Optional[int] = None
+            while k < hi:
+                ln, tok = tokens[k]
+                if tok == "#" and k + 1 < hi and tokens[k + 1][1] == "[":
+                    if pending_attr_line is None:
+                        pending_attr_line = ln
+                    depth = 1
+                    k += 2
+                    while k < hi and depth > 0:
+                        if tokens[k][1] == "[":
+                            depth += 1
+                        elif tokens[k][1] == "]":
+                            depth -= 1
+                        k += 1
+                    continue
+                if tok == "fn" and k + 1 < hi and tokens[k + 1][1].isidentifier():
+                    fn_name = tokens[k + 1][1]
+                    start_ln = pending_attr_line if pending_attr_line is not None else ln
+                    pending_attr_line = None
+                    j = _scan_to_body_or_semi(k + 2, hi)
+                    if j < hi and tokens[j][1] == "{":
+                        b_depth = 1
+                        j += 1
+                        while j < hi and b_depth > 0:
+                            if tokens[j][1] == "{":
+                                b_depth += 1
+                            elif tokens[j][1] == "}":
+                                b_depth -= 1
+                            j += 1
+                        end_ln = tokens[j - 1][0] if j > 0 else ln
+                        fn_spans.append((start_ln, end_ln, fn_name))
+                        k = j
+                        continue
+                    end_ln = tokens[j][0] if j < hi else ln
+                    fn_spans.append((start_ln, end_ln, fn_name))
+                    k = j + 1
+                    continue
+                if tok not in ("pub", "async", "unsafe", "const", "extern", "(", ")", "crate", "super", "in"):
+                    pending_attr_line = None
+                k += 1
+
+        i = 0
+        brace_stack: List[int] = []  # line numbers of enclosing `{`
+        while i < n:
+            ln, tok = tokens[i]
+            if tok == "{":
+                brace_stack.append(ln)
+                i += 1
+                continue
+            if tok == "}":
+                if brace_stack:
+                    brace_stack.pop()
+                i += 1
+                continue
+            if tok != "#":
+                i += 1
+                continue
+            is_inner = i + 2 < n and tokens[i + 1][1] == "!" and tokens[i + 2][1] == "["
+            is_outer = i + 1 < n and tokens[i + 1][1] == "["
+            if not is_inner and not is_outer:
+                i += 1
+                continue
+            attr_start_line = ln
+            j = i + (3 if is_inner else 2)
+            bracket_depth = 1
+            attr_toks: List[str] = []
+            while j < n and bracket_depth > 0:
+                t_val = tokens[j][1]
+                if t_val == "[":
+                    bracket_depth += 1
+                    attr_toks.append(t_val)
+                elif t_val == "]":
+                    bracket_depth -= 1
+                    if bracket_depth > 0:
+                        attr_toks.append(t_val)
+                else:
+                    attr_toks.append(t_val)
+                j += 1
+            if not _rust_cfg_attr_is_test_only(attr_toks):
+                i = j
+                continue
+            if is_inner:
+                if not brace_stack:
+                    cfg_spans.append((attr_start_line, total_lines))
+                    _collect_fns_in_slice(j, n)
+                    return cfg_spans, fn_spans
+                # Nested `#![cfg(test)]` inside `mod tests { #![cfg(test)] ... }`: bound to enclosing block only!
+                block_open_line = brace_stack.pop()
+                scan = j
+                b_depth = 1
+                while scan < n and b_depth > 0:
+                    if tokens[scan][1] == "{":
+                        b_depth += 1
+                    elif tokens[scan][1] == "}":
+                        b_depth -= 1
+                    scan += 1
+                end_line = tokens[scan - 1][0] if scan > 0 else total_lines
+                cfg_spans.append((min(block_open_line, attr_start_line), end_line))
+                _collect_fns_in_slice(j, scan)
+                i = scan
+                continue
+            # Outer `#[cfg(test)]`: pass chained attributes then capture item up to matching `}` or `;`
+            scan = j
+            while scan < n and tokens[scan][1] == "#" and scan + 1 < n and tokens[scan + 1][1] == "[":
+                d2 = 1
+                scan += 2
+                while scan < n and d2 > 0:
+                    if tokens[scan][1] == "[":
+                        d2 += 1
+                    elif tokens[scan][1] == "]":
+                        d2 -= 1
+                    scan += 1
+            item_start = scan
+            scan = _scan_to_body_or_semi(scan, n)
+            if scan >= n:
+                cfg_spans.append((attr_start_line, total_lines))
+                _collect_fns_in_slice(item_start, n)
+                break
+            if tokens[scan][1] == ";":
+                cfg_spans.append((attr_start_line, tokens[scan][0]))
+                i = scan + 1
+                continue
+            brace_depth = 1
+            scan += 1
+            while scan < n and brace_depth > 0:
+                if tokens[scan][1] == "{":
+                    brace_depth += 1
+                elif tokens[scan][1] == "}":
+                    brace_depth -= 1
+                scan += 1
+            end_line = tokens[scan - 1][0] if scan > 0 else total_lines
+            cfg_spans.append((attr_start_line, end_line))
+            _collect_fns_in_slice(item_start, scan)
+            i = scan
+        return cfg_spans, fn_spans
+
+    @classmethod
+    def rust_cfg_test_line_spans(cls, source: str) -> List[Tuple[int, int]]:
+        return cls.rust_cfg_test_spans_and_fns(source)[0]
+
+    @staticmethod
+    def extract_python_doctests(source: str) -> Optional[Dict[str, List[Tuple[str, str, bool]]]]:
+        """
+        Extracts per-symbol Python doctest expectations as `{qualname: [(source, want, has_skip_opt), ...]}`
+        using stdlib `ast` + `doctest.DocTestParser` (including nested `if`/`try`/`with`/`for` defs and
+        module `__test__` dicts). Returns `None` on Python parse error so callers can fail closed.
+        """
+        if not source or (">>>" not in source and "doctest" not in source.lower()):
+            return {}
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError, RecursionError):
+            return None
+        parser = doctest.DocTestParser()
+        out: Dict[str, List[Tuple[str, str, bool]]] = {}
+
+        def _extract_doc_str(label: str, doc: str) -> None:
+            if not doc or (">>>" not in doc and "doctest" not in doc.lower()):
+                return
+            items: List[Tuple[str, str, bool]] = []
+            try:
+                for ex in parser.get_examples(doc):
+                    items.append((ex.source.strip(), ex.want, bool(ex.options.get(doctest.SKIP))))
+            except ValueError:
+                doc_lines = doc.splitlines()
+                idx_l = 0
+                while idx_l < len(doc_lines):
+                    s_ln = doc_lines[idx_l].strip()
+                    if s_ln.startswith(">>>"):
+                        src_lines = [s_ln[3:].strip()]
+                        has_sk = bool(_DOCTEST_SK_RE.search(s_ln))
+                        idx_l += 1
+                        while idx_l < len(doc_lines) and doc_lines[idx_l].strip().startswith("..."):
+                            c_ln = doc_lines[idx_l].strip()
+                            src_lines.append(c_ln[3:].strip())
+                            if _DOCTEST_SK_RE.search(c_ln):
+                                has_sk = True
+                            idx_l += 1
+                        want_lines: List[str] = []
+                        while idx_l < len(doc_lines):
+                            w_ln = doc_lines[idx_l].strip()
+                            if not w_ln or w_ln.startswith(">>>"):
+                                break
+                            want_lines.append(w_ln)
+                            idx_l += 1
+                        items.append(("\n".join(src_lines), "\n".join(want_lines), has_sk))
+                        continue
+                    idx_l += 1
+            if not items and _DOCTEST_SK_RE.search(doc):
+                items.append(("<doctest>", "", True))
+            if items:
+                out.setdefault(label, []).extend(items)
+
+        def _extract_doc(label: str, node: ast.AST) -> None:
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                doc = ast.get_docstring(node, clean=False)
+                if doc:
+                    _extract_doc_str(label, doc)
+
+        def _walk_body(stmts: Sequence[ast.stmt], prefix: str) -> None:
+            for stmt in stmts:
+                if isinstance(stmt, ast.ClassDef):
+                    q = f"{prefix}{stmt.name}"
+                    _extract_doc(q, stmt)
+                    _walk_body(stmt.body, f"{q}.")
+                elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    q = f"{prefix}{stmt.name}"
+                    _extract_doc(q, stmt)
+                elif not prefix and isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Dict):
+                    if any(isinstance(t, ast.Name) and t.id == "__test__" for t in stmt.targets):
+                        for k_node, v_node in zip(stmt.value.keys, stmt.value.values):
+                            if (
+                                isinstance(k_node, ast.Constant)
+                                and isinstance(k_node.value, str)
+                                and isinstance(v_node, ast.Constant)
+                                and isinstance(v_node.value, str)
+                            ):
+                                _extract_doc_str(f"__test__.{k_node.value}", v_node.value)
+                else:
+                    for block_name in ("body", "orelse", "finalbody"):
+                        blk = getattr(stmt, block_name, None)
+                        if isinstance(blk, list):
+                            _walk_body(blk, prefix)
+                    for h in getattr(stmt, "handlers", None) or []:
+                        _walk_body(h.body, prefix)
+                    for c in getattr(stmt, "cases", None) or []:
+                        _walk_body(c.body, prefix)
+
+        _extract_doc("<module>", tree)
+        _walk_body(tree.body, "")
+        return out
+
+    @classmethod
+    def check_scoped_authorization(
+        cls,
+        rel_path: str,
+        old: str,
+        new: str,
+        scope: AuthorizedModificationScope,
+        *,
+        mode: str = "tdd",
+    ) -> List[str]:
+        """Verifies every modification in `old -> new` stays strictly inside `scope` (`[symbols: ...]` / `[sections: ...]`)."""
+        if not scope.is_scoped:
+            return []
+        lower = rel_path.lower()
+
+        if scope.sections is not None:
+            if not scope.sections:
+                return ["empty `[sections: ]` scope authorizes no changes"]
+            if not lower.endswith((".json", ".toml")):
+                return ["`[sections: ...]` scope requires a `.json` or `.toml` config file"]
+            try:
+                old_obj = json.loads(old) if lower.endswith(".json") else _parse_toml_text(old)
+                new_obj = json.loads(new) if lower.endswith(".json") else _parse_toml_text(new)
+            except (ValueError, TypeError, RecursionError):
+                return ["failed to parse structured config to verify `[sections: ...]` scope"]
+            if not isinstance(old_obj, dict) or not isinstance(new_obj, dict):
+                return ["structured config root must be an object/table for `[sections: ...]` scope"]
+            changed_paths = _diff_mapping_paths(old_obj, new_obj)
+            out_of_scope = [
+                p
+                for p in changed_paths
+                if not any(p == sec or p.startswith(sec + ".") for sec in scope.sections)
+            ]
+            if out_of_scope:
+                return [f"modified section(s) outside authorized scope: {', '.join(out_of_scope[:5])}"]
+            return []
+
+        if scope.symbols is not None:
+            allowed = scope.symbols
+            if not allowed:
+                return ["empty `[symbols: ]` scope authorizes no changes"]
+            if lower.endswith((".json", ".toml")):
+                return ["`[symbols: ...]` scope is not supported for structured config files (use `[sections: ...]`)"]
+            if lower.endswith(".py"):
+                try:
+                    old_tree = ast.parse(old)
+                    new_tree = ast.parse(new)
+                except (SyntaxError, ValueError, RecursionError):
+                    return ["failed to parse Python file to verify `[symbols: ...]` scope"]
+
+                def _sym_ok(qual: str, short: str, parent_cls: str) -> bool:
+                    return qual in allowed or short in allowed or bool(parent_cls and parent_cls in allowed)
+
+                def _node_span(node: ast.AST) -> Tuple[int, int]:
+                    decs = getattr(node, "decorator_list", None) or []
+                    start = min(
+                        [getattr(node, "lineno", 1) or 1, *(getattr(d, "lineno", 1) or 1 for d in decs)]
+                    )
+                    end = getattr(node, "end_lineno", start) or start
+                    return start, end
+
+                out_syms: List[str] = []
+                auth_old_spans: List[Tuple[int, int]] = []
+                new_allowed_spans: List[Tuple[int, int]] = []
+
+                def _stmt_assign_names(stmt: ast.stmt) -> Optional[Set[str]]:
+                    if isinstance(stmt, ast.Assign):
+                        names: Set[str] = set()
+                        for t in _flatten_targets(stmt.targets):
+                            if not isinstance(t, ast.Name):
+                                return None
+                            names.add(t.id)
+                        return names if names else None
+                    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                        return {stmt.target.id}
+                    return None
+
+                def _cmp_block(
+                    old_body: Sequence[ast.stmt],
+                    new_body: Sequence[ast.stmt],
+                    prefix: str,
+                    parent_cls: str,
+                ) -> None:
+                    old_defs: Dict[str, List[ast.stmt]] = {}
+                    new_defs: Dict[str, List[ast.stmt]] = {}
+                    old_other: List[ast.stmt] = []
+                    new_other: List[ast.stmt] = []
+                    for st in old_body:
+                        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                            old_defs.setdefault(st.name, []).append(st)
+                        else:
+                            old_other.append(st)
+                    for st in new_body:
+                        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                            new_defs.setdefault(st.name, []).append(st)
+                        else:
+                            new_other.append(st)
+
+                    for nm in sorted(set(old_defs) | set(new_defs)):
+                        qual = f"{prefix}{nm}"
+                        o_list = old_defs.get(nm, [])
+                        n_list = new_defs.get(nm, [])
+                        for st in o_list:
+                            if _sym_ok(qual, nm, parent_cls):
+                                auth_old_spans.append(_node_span(st))
+                        for st in n_list:
+                            if _sym_ok(qual, nm, parent_cls):
+                                new_allowed_spans.append(_node_span(st))
+                        if len(o_list) == 1 and len(n_list) == 1:
+                            o_st, n_st = o_list[0], n_list[0]
+                            if isinstance(o_st, ast.ClassDef) and isinstance(n_st, ast.ClassDef):
+                                if _sym_ok(qual, nm, parent_cls):
+                                    continue
+                                o_hdr = (
+                                    [ast.dump(x, include_attributes=False) for x in o_st.bases],
+                                    [ast.dump(x, include_attributes=False) for x in o_st.keywords],
+                                    [ast.dump(x, include_attributes=False) for x in o_st.decorator_list],
+                                )
+                                n_hdr = (
+                                    [ast.dump(x, include_attributes=False) for x in n_st.bases],
+                                    [ast.dump(x, include_attributes=False) for x in n_st.keywords],
+                                    [ast.dump(x, include_attributes=False) for x in n_st.decorator_list],
+                                )
+                                if o_hdr != n_hdr:
+                                    out_syms.append(qual)
+                                _cmp_block(o_st.body, n_st.body, f"{qual}.", nm)
+                                continue
+                            if ast.dump(o_st, include_attributes=False) != ast.dump(n_st, include_attributes=False):
+                                if not _sym_ok(qual, nm, parent_cls):
+                                    out_syms.append(qual)
+                            continue
+                        if not o_list and n_list:
+                            is_new_test_def = nm.startswith("test") or _is_test_like_name(nm)
+                            if _sym_ok(qual, nm, parent_cls) or (mode == "tdd" and is_new_test_def):
+                                for st in n_list:
+                                    new_allowed_spans.append(_node_span(st))
+                            else:
+                                out_syms.append(qual)
+                            continue
+                        # Deleted or duplicated definition
+                        if not _sym_ok(qual, nm, parent_cls):
+                            out_syms.append(qual)
+
+                    old_other_dumps = [ast.dump(s, include_attributes=False) for s in old_other]
+                    new_other_dumps = [ast.dump(s, include_attributes=False) for s in new_other]
+                    for st in old_other:
+                        anames = _stmt_assign_names(st)
+                        if (parent_cls and parent_cls in allowed) or (anames and anames <= allowed):
+                            auth_old_spans.append(_node_span(st))
+                    for st in new_other:
+                        anames = _stmt_assign_names(st)
+                        if (parent_cls and parent_cls in allowed) or (anames and anames <= allowed):
+                            new_allowed_spans.append(_node_span(st))
+                    if old_other_dumps != new_other_dumps and not (parent_cls and parent_cls in allowed):
+                        o_set = set(old_other_dumps)
+                        n_set = set(new_other_dumps)
+                        diff_stmts = [
+                            s for s, d in zip(old_other, old_other_dumps) if d not in n_set
+                        ] + [
+                            s for s, d in zip(new_other, new_other_dumps) if d not in o_set
+                        ]
+                        for st in diff_stmts:
+                            anames = _stmt_assign_names(st)
+                            if not anames or not (anames <= allowed):
+                                out_syms.append(f"{prefix}<statements>" if prefix else "<module>")
+                                break
+
+                _cmp_block(old_tree.body, new_tree.body, "", "")
+                if out_syms:
+                    return [f"modified symbol(s) outside authorized scope: {', '.join(list(dict.fromkeys(out_syms))[:5])}"]
+
+                # Line-span verification catches comment/docstring edits inside unauthorized symbols
+                old_lines = old.splitlines()
+                new_lines = new.splitlines()
+
+                def _in_spans(ln_no: int, spans: Sequence[Tuple[int, int]]) -> bool:
+                    return any(lo <= ln_no <= hi for lo, hi in spans)
+
+                for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines).get_opcodes():
+                    if tag == "equal":
+                        continue
+                    if tag in ("replace", "delete"):
+                        for idx in range(i1, i2):
+                            if not old_lines[idx].strip():
+                                continue
+                            if not _in_spans(idx + 1, auth_old_spans):
+                                return [f"modified line {idx + 1} outside authorized symbol scope"]
+                    if tag in ("replace", "insert"):
+                        for idx in range(j1, j2):
+                            if not new_lines[idx].strip():
+                                continue
+                            if not _in_spans(idx + 1, new_allowed_spans):
+                                return [f"added line {idx + 1} outside authorized symbol scope"]
+                return []
+
+            # Non-Python symbol-scoped verification
+            old_lines = old.splitlines()
+            new_lines = new.splitlines()
+            old_map = _extract_non_py_line_symbols(old, rel_path)
+            new_map = _extract_non_py_line_symbols(new, rel_path)
+            old_all_syms = {s for syms in old_map.values() for s in syms}
+            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines).get_opcodes():
+                if tag == "equal":
+                    continue
+                if tag in ("replace", "delete"):
+                    for idx in range(i1, i2):
+                        if not old_lines[idx].strip():
+                            continue
+                        enclosing = old_map.get(idx + 1, set())
+                        if not (enclosing & allowed):
+                            lbl = sorted(enclosing)[-1] if enclosing else "<top-level>"
+                            return [f"modified `{lbl}` (line {idx + 1}) outside authorized symbol scope"]
+                if tag in ("replace", "insert"):
+                    for idx in range(j1, j2):
+                        if not new_lines[idx].strip():
+                            continue
+                        enclosing = new_map.get(idx + 1, set())
+                        if enclosing & allowed:
+                            continue
+                        if mode == "tdd" and tag == "insert" and enclosing and not (enclosing & old_all_syms):
+                            continue
+                        lbl = sorted(enclosing)[-1] if enclosing else "<top-level>"
+                        return [f"added code in `{lbl}` (line {idx + 1}) outside authorized symbol scope"]
+            return []
+
+        return []
 
     @classmethod
     def _normalize_rel_path(cls, raw: str) -> Optional[str]:
@@ -1010,33 +3303,150 @@ class TestBoundaryGuard:
             return None
         return cls._normalize_rel_path(m.group(1) or m.group(2) or "")
 
+    @staticmethod
+    def _split_auth_inline_items(inline_tail: str) -> List[str]:
+        """Splits comma-separated inline authorization items only at bracket depth 0 outside backticks."""
+        items: List[str] = []
+        buf: List[str] = []
+        depth = 0
+        in_bt = False
+        for ch in inline_tail:
+            if ch == "`":
+                in_bt = not in_bt
+            elif not in_bt:
+                if ch == "[":
+                    depth += 1
+                elif ch == "]" and depth > 0:
+                    depth -= 1
+                elif ch == "," and depth == 0:
+                    part = "".join(buf).strip(" \t\r\n\u00a0")
+                    if part:
+                        items.append(part)
+                    buf = []
+                    continue
+            buf.append(ch)
+        tail = "".join(buf).strip(" \t\r\n\u00a0")
+        if tail:
+            items.append(tail)
+        return items
+
     @classmethod
-    def parse_authorized_tasks_text(cls, text: str = "", content: Optional[str] = None) -> Set[str]:
+    def _extract_authorized_scope(cls, text: str) -> Optional[AuthorizedModificationScope]:
+        path = cls._extract_authorized_path(text)
+        if not path:
+            return None
+        sym_tokens: List[str] = []
+        sec_tokens: List[str] = []
+        saw_symbols = False
+        saw_sections = False
+        consumed_spans: List[Tuple[int, int]] = []
+        for m_tag in cls._AUTH_SCOPE_TAG_RE.finditer(text):
+            consumed_spans.append(m_tag.span())
+            kind = m_tag.group(1).lower()
+            body = m_tag.group(2) or ""
+            parsed_toks = [
+                tok.strip(" \t\r\n\u00a0`\"'")
+                for tok in body.split(",")
+                if tok.strip(" \t\r\n\u00a0`\"'")
+            ]
+            if kind == "symbols":
+                saw_symbols = True
+                sym_tokens.extend(parsed_toks)
+            else:
+                saw_sections = True
+                sec_tokens.extend(parsed_toks)
+        # Fail closed if a malformed/typoed/unclosed scope directive remains outside valid tags
+        rem_parts: List[str] = []
+        cursor = 0
+        for s_lo, s_hi in consumed_spans:
+            rem_parts.append(text[cursor:s_lo])
+            cursor = s_hi
+        rem_parts.append(text[cursor:])
+        remainder = "".join(rem_parts)
+        if re.search(r"\[\s*(?:symbols?|sections?)\b", remainder, re.IGNORECASE):
+            return AuthorizedModificationScope(path=path, symbols=frozenset())
+        return AuthorizedModificationScope(
+            path=path,
+            symbols=frozenset(sym_tokens) if saw_symbols else None,
+            sections=frozenset(sec_tokens) if saw_sections else None,
+        )
+
+    @classmethod
+    def parse_authorized_scopes_text(
+        cls,
+        text: str = "",
+        content: Optional[str] = None,
+    ) -> Dict[str, AuthorizedModificationScope]:
+        """
+        Parses `## Authorized Test Modifications` entries including optional backward-compatible
+        `[symbols: ...]` and `[sections: ...]` scope tags (ADR-0019 Option 2A), stripping HTML
+        comments and fenced code blocks so examples cannot grant authorization.
+        """
         source_text = content if content is not None else text
         normalized_text = source_text.replace("\r\n", "\n").replace("\r", "\n")
-        authorized: Set[str] = set()
+        normalized_text = re.sub(r"(?s)<!--.*?-->", "", normalized_text)
+        scopes: Dict[str, AuthorizedModificationScope] = {}
         in_section = False
+        fence_marker: Optional[Tuple[str, int]] = None
         for raw_line in normalized_text.splitlines():
             line = raw_line.strip(" \t\r\n\u00a0")
+            m_f = re.match(r"^(`{3,}|~{3,})", line)
+            if m_f:
+                tok_f = m_f.group(1)
+                if fence_marker is None:
+                    fence_marker = (tok_f[0], len(tok_f))
+                elif fence_marker[0] == tok_f[0] and len(tok_f) >= fence_marker[1]:
+                    fence_marker = None
+                continue
+            if fence_marker is not None:
+                continue
             heading_match = cls._AUTH_HEADING_RE.match(line)
             if heading_match:
                 in_section = True
                 inline_tail = (heading_match.group(1) or "").strip(" \t\r\n\u00a0")
                 if inline_tail:
-                    for part in inline_tail.split(","):
-                        extracted = cls._extract_authorized_path(part.strip(" \t\r\n\u00a0"))
-                        if extracted:
-                            authorized.add(extracted)
+                    for part in cls._split_auth_inline_items(inline_tail):
+                        sc = cls._extract_authorized_scope(part)
+                        if sc is not None:
+                            scopes[sc.path] = _merge_authorized_scope(scopes.get(sc.path), sc)
                 continue
             if in_section and cls._ANY_HEADING_RE.match(line):
                 in_section = False
                 continue
             if not in_section or not line.startswith(("-", "*", "•", "[")):
                 continue
-            extracted = cls._extract_authorized_path(raw_line)
-            if extracted:
-                authorized.add(extracted)
-        return authorized
+            sc = cls._extract_authorized_scope(raw_line)
+            if sc is not None:
+                scopes[sc.path] = _merge_authorized_scope(scopes.get(sc.path), sc)
+        return scopes
+
+    @classmethod
+    def parse_authorized_tasks_text(cls, text: str = "", content: Optional[str] = None) -> Set[str]:
+        return set(cls.parse_authorized_scopes_text(text=text, content=content).keys())
+
+    @classmethod
+    def load_authorized_scopes_from_tasks_md(cls, workspace_dir: Path) -> Dict[str, AuthorizedModificationScope]:
+        """
+        Loads scoped authorization entries from `<workspace_dir>/tasks.md` (with linked-worktree
+        fallback to the main repo root).
+        """
+        tasks_file = Path(workspace_dir) / "tasks.md"
+        found: Dict[str, AuthorizedModificationScope] = {}
+        if tasks_file.is_file():
+            try:
+                content = tasks_file.read_text(encoding="utf-8", errors="replace")
+                found = cls.parse_authorized_scopes_text(content)
+            except OSError:
+                pass
+        if not found:
+            main_root = cls.resolve_linked_worktree_root(Path(workspace_dir))
+            if main_root is not None and (main_root / "tasks.md").is_file():
+                try:
+                    content = (main_root / "tasks.md").read_text(encoding="utf-8", errors="replace")
+                    found = cls.parse_authorized_scopes_text(content)
+                except OSError:
+                    pass
+        return found
 
     @classmethod
     def load_authorized_from_tasks_md(cls, workspace_dir: Path) -> Set[str]:
@@ -1045,23 +3455,7 @@ class TestBoundaryGuard:
         in `<workspace_dir>/tasks.md` (supporting both inline `## Authorized Test Modifications: [file: reason]`
         and multi-line bullet lists per skills/harness/SKILL.md and GEMINI.md Rule 9).
         """
-        tasks_file = Path(workspace_dir) / "tasks.md"
-        found: Set[str] = set()
-        if tasks_file.is_file():
-            try:
-                content = tasks_file.read_text(encoding="utf-8", errors="replace")
-                found |= cls.parse_authorized_tasks_text(content)
-            except OSError:
-                pass
-        if not found:
-            main_root = cls.resolve_linked_worktree_root(Path(workspace_dir))
-            if main_root is not None and (main_root / "tasks.md").is_file():
-                try:
-                    content = (main_root / "tasks.md").read_text(encoding="utf-8", errors="replace")
-                    found |= cls.parse_authorized_tasks_text(content)
-                except OSError:
-                    pass
-        return found
+        return set(cls.load_authorized_scopes_from_tasks_md(workspace_dir).keys())
 
     def verify(
         self,
@@ -1069,35 +3463,48 @@ class TestBoundaryGuard:
         snapshot_path: Optional[Path] = None,
         authorized_modifications: Optional[Set[str]] = None,
         base_ref: Optional[str] = None,
+        *,
+        authorized_scopes: Optional[Mapping[str, AuthorizedModificationScope]] = None,
     ) -> TestBoundaryReport:
         """Verifies current test & config files against the stored snapshot or a git ref."""
         timestamp = datetime.now(timezone.utc).isoformat()
-        current, current_contents = self._discover()
-
+        auth_scopes: Dict[str, AuthorizedModificationScope] = {}
         if base_ref:
-            authorized: Set[str] = set()
             try:
-                baseline, baseline_contents = self.baseline_from_git_ref(base_ref)
+                entries = self._list_git_ref_tracked_blobs(base_ref)
+                oid_len = len(entries[0][1]) if entries else None
+                current, current_contents, current_git_oids = self._discover_with_oids(git_oid_len=oid_len)
+                baseline, baseline_contents = self.baseline_from_git_ref(
+                    base_ref,
+                    _entries=entries,
+                    _current_hashes=current,
+                    _current_contents=current_contents,
+                    _current_git_oids=current_git_oids,
+                )
                 source = f"git:{base_ref}"
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+                current_fallback, _ = self._discover()
                 return TestBoundaryReport(
                     timestamp=timestamp, workspace_dir=str(self.workspace_dir), mode=mode,
-                    total_files=len(current), is_intact=False,
+                    total_files=len(current_fallback), is_intact=False,
                     violations=[f"BASELINE UNAVAILABLE: could not read git ref '{base_ref}' ({e})."],
                 )
             try:
+                clean_ref = base_ref.strip()
                 tasks_blob = subprocess.run(
-                    ["git", "-C", str(self.workspace_dir), "show", f"{base_ref}:tasks.md"],
+                    ["git", "-C", str(self.workspace_dir), "show", f"{clean_ref}:tasks.md"],
                     capture_output=True,
                     check=True,
                     timeout=15,
+                    stdin=subprocess.DEVNULL,
                 ).stdout
                 tasks_text = self._as_text(tasks_blob)
                 if tasks_text:
-                    authorized = self.parse_authorized_tasks_text(tasks_text)
+                    auth_scopes = self.parse_authorized_scopes_text(tasks_text)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
                 pass
         else:
+            current, current_contents = self._discover()
             payload, payload_status = self._load_payload_status(snapshot_path)
             if payload_status == "missing":
                 return TestBoundaryReport(
@@ -1117,26 +3524,44 @@ class TestBoundaryGuard:
             baseline = payload.get("files", {})
             baseline_contents = payload.get("contents", {})
             snap_auth = payload.get("authorized")
+            snap_scopes = payload.get("authorized_scopes")
             if isinstance(snap_auth, list):
-                authorized = {
-                    norm
-                    for raw_p in snap_auth
-                    if isinstance(raw_p, str)
-                    for norm in [raw_p.strip().replace("\\", "/").lstrip("./")]
-                    if norm and ".." not in norm.split("/")
-                }
-            else:
-                authorized = set()
+                for raw_p in snap_auth:
+                    if not isinstance(raw_p, str):
+                        continue
+                    norm = self._normalize_rel_path(raw_p)
+                    if not norm:
+                        continue
+                    sc_raw = snap_scopes.get(norm) if isinstance(snap_scopes, dict) else None
+                    if isinstance(sc_raw, dict):
+                        syms_r = sc_raw.get("symbols")
+                        secs_r = sc_raw.get("sections")
+                        sc_obj = AuthorizedModificationScope(
+                            path=norm,
+                            symbols=frozenset(str(x) for x in syms_r) if isinstance(syms_r, list) else None,
+                            sections=frozenset(str(x) for x in secs_r) if isinstance(secs_r, list) else None,
+                        )
+                    else:
+                        sc_obj = AuthorizedModificationScope(path=norm)
+                    auth_scopes[norm] = _merge_authorized_scope(auth_scopes.get(norm), sc_obj)
             source = str(self._snapshot_source(snapshot_path))
+
+        if authorized_scopes:
+            for raw_k, sc_val in authorized_scopes.items():
+                norm = self._normalize_rel_path(raw_k)
+                if norm and isinstance(sc_val, AuthorizedModificationScope):
+                    norm_sc = AuthorizedModificationScope(
+                        path=norm, symbols=sc_val.symbols, sections=sc_val.sections
+                    )
+                    auth_scopes[norm] = _merge_authorized_scope(auth_scopes.get(norm), norm_sc)
 
         if authorized_modifications:
             for item in authorized_modifications:
-                norm = item.strip().replace("\\", "/")
-                while norm.startswith("./"):
-                    norm = norm[2:]
-                if norm and ".." not in norm.split("/"):
-                    authorized.add(norm)
+                norm = self._normalize_rel_path(str(item))
+                if norm:
+                    auth_scopes[norm] = AuthorizedModificationScope(path=norm)
 
+        unscoped_authorized: Set[str] = {p for p, sc in auth_scopes.items() if not sc.is_scoped}
         baseline_keys = set(baseline)
         current_keys = set(current)
         added = sorted(current_keys - baseline_keys)
@@ -1145,6 +3570,8 @@ class TestBoundaryGuard:
         extended: List[str] = []
         fixture_modifications: List[str] = []
         weakening_notes: List[str] = []
+        noop_script_notes: List[str] = []
+        scope_notes: List[str] = []
 
         for k in sorted(baseline_keys & current_keys):
             if baseline[k] == current[k]:
@@ -1152,8 +3579,29 @@ class TestBoundaryGuard:
             old, new = baseline_contents.get(k), current_contents.get(k)
             if isinstance(old, str) and self._normalize_text_and_hash(old.encode("utf-8"))[0] == current[k]:
                 continue
-            if k in authorized:
-                if old is not None and new is not None:
+            is_config = Path(k).name in self.KNOWN_CONFIG_NAMES and len(Path(k).parts) == 1
+            noop_issues: List[str] = []
+            if is_config and Path(k).name in ("package.json", "pyproject.toml"):
+                if new is None:
+                    noop_issues = [f"{k}: oversized or non-UTF8 manifest cannot be verified for no-op test scripts"]
+                else:
+                    noop_issues = self.detect_manifest_noop_test_scripts(k, old or "", new)
+            if noop_issues:
+                noop_script_notes.extend(noop_issues)
+            if k in auth_scopes:
+                scope = auth_scopes[k]
+                if scope.is_scoped:
+                    if old is None or new is None:
+                        scope_notes.append(f"{k}: cannot verify scoped authorization without text content")
+                        modified.append(k)
+                    else:
+                        s_errs = self.check_scoped_authorization(k, old, new, scope, mode=mode)
+                        if s_errs:
+                            scope_notes.append(f"{k}: {'; '.join(s_errs[:3])}")
+                            modified.append(k)
+                if new is None and (k.endswith(".py") or is_config):
+                    weakening_notes.append(f"{k}: oversized or non-UTF8 authorized file could not be verified")
+                elif old is not None and new is not None:
                     _, added_lines = self._line_changes(old, new)
                     weak = self.weakening_lines(added_lines)
                     if k.endswith(".py"):
@@ -1161,7 +3609,10 @@ class TestBoundaryGuard:
                     if weak:
                         weakening_notes.append(f"{k}: added weakening lines {weak[:3]}")
                 continue
-            is_config = Path(k).name in self.KNOWN_CONFIG_NAMES and len(Path(k).parts) == 1
+            if mode == "tdd" and is_config and old is not None and new is not None:
+                if not noop_issues and self.is_pure_pinned_manifest_addition(k, old, new):
+                    extended.append(k)
+                    continue
             if mode == "tdd" and not is_config and old is not None and new is not None:
                 removed, added_lines = self._line_changes(old, new)
                 weak = self.weakening_lines(added_lines)
@@ -1180,6 +3631,12 @@ class TestBoundaryGuard:
         if modified:
             label = "in TDD mode " if mode == "tdd" else ""
             violations.append(f"Existing tests/configs modified {label}without authorization: {modified}")
+        if scope_notes:
+            violations.append(f"Authorized modification exceeded declared scope: {scope_notes}")
+        if noop_script_notes:
+            violations.append(
+                f"Manifest test script replaced with no-op (unconditionally blocked): {noop_script_notes}"
+            )
         if deleted:
             unaccounted_deleted: List[str] = []
             matched_added: Set[str] = set()
@@ -1198,7 +3655,7 @@ class TestBoundaryGuard:
                         for add_k in added:
                             if add_k in matched_added or not add_k.endswith(".py"):
                                 continue
-                            if del_k not in authorized and add_k not in authorized:
+                            if del_k not in unscoped_authorized and add_k not in unscoped_authorized:
                                 continue
                             new_text = current_contents.get(add_k)
                             if new_text is None:
@@ -1229,7 +3686,7 @@ class TestBoundaryGuard:
                         for add_k in added:
                             if add_k in matched_added:
                                 continue
-                            if del_k not in authorized and add_k not in authorized:
+                            if del_k not in unscoped_authorized and add_k not in unscoped_authorized:
                                 continue
                             is_add_config = Path(add_k).name in self.KNOWN_CONFIG_NAMES and len(Path(add_k).parts) == 1
                             if is_add_config:

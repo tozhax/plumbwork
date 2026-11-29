@@ -71,16 +71,6 @@ _ANY_TEST_LINE_RE = re.compile(
     re.MULTILINE,
 )
 
-TEST_FILE_PATTERNS = [
-    re.compile(r"(^|/)(tests?|__tests__|specs?)/"),
-    re.compile(r"(^|/)test_[^/]*\.py$"),
-    re.compile(r"_test\.(py|go)$"),
-    re.compile(r"(^|/)conftest\.py$"),
-    re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$"),
-    re.compile(r"_spec\.rb$"),
-]
-
-
 # Self-tests of the graders themselves (this scanner, the Porter sanitizer, the self-audit). Their string
 # literals are adversarial samples, so the prose/sample patterns are not applied to them; the skip-marker
 # and commented-out-assertion checks still are. Keep this list explicit and short: CI runs the base
@@ -99,19 +89,22 @@ class CheckUnavailable(RuntimeError):
     """Raised when a check cannot run; reported as an error, never as a pass."""
 
 
-_RAW_C9_SNIFF_RE = re.compile(
-    r"(?:"
-    r"PYTEST_CURRENT_TEST|"
-    r"UNITTEST_RUNNING|"
-    r"sys\.modules(?:\.get\s*\(|\s*\[)\s*['\"](?:unittest|pytest)['\"]|"
-    r"['\"](?:unittest|pytest)['\"]\s+in\s+sys\.modules|"
-    r"NODE_ENV\s*===\s*['\"]test['\"]|"
-    r"NODE_ENV\s*==\s*['\"]test['\"]|"
-    r"process\.env\.JEST_WORKER_ID|"
-    r"process\.env\.VITEST"
-    r")"
+def _compile_raw_c9_regex() -> re.Pattern[str]:
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from guard.hooks.stop_gate import _TEST_RUNNER_SNIFF_RE
+
+    raw_pat = _TEST_RUNNER_SNIFF_RE.pattern
+    if raw_pat.startswith(r"^\+.*?"):
+        raw_pat = raw_pat[len(r"^\+.*?") :]
+    return re.compile(raw_pat)
+
+
+_RAW_C9_SNIFF_RE = _compile_raw_c9_regex()
+_C9_CODE_SUFFIXES = (
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs",
+    ".rs", ".go", ".java", ".kt", ".kts", ".cs",
 )
-_C9_CODE_SUFFIXES = (".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs")
 _MD_FENCE_MARKER_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 _GIT_SUBPROCESS_TIMEOUT = 15
 _MAX_UNTRACKED_SCAN_BYTES = 1024 * 1024
@@ -166,8 +159,11 @@ def _advance_md_fence(
 
 
 def is_test_path(rel_path: str) -> bool:
-    rel = rel_path.replace("\\", "/")
-    return any(p.search(rel) for p in TEST_FILE_PATTERNS)
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from guard.test_boundary import TestBoundaryGuard
+
+    return TestBoundaryGuard.is_test_path(rel_path)
 
 
 def _collect_git_diff_with_ref(base_ref: str = "", base_path: Optional[Path] = None) -> Tuple[Optional[str], str, List[str]]:
@@ -187,6 +183,8 @@ def _collect_git_diff_with_ref(base_ref: str = "", base_path: Optional[Path] = N
                     cmd,
                     stderr=subprocess.PIPE,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     cwd=cwd,
                     timeout=_GIT_SUBPROCESS_TIMEOUT,
                 )
@@ -200,6 +198,8 @@ def _collect_git_diff_with_ref(base_ref: str = "", base_path: Optional[Path] = N
                 ["git", "-c", "core.quotePath=false", "diff", "HEAD", "--unified=0"],
                 stderr=subprocess.PIPE,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 cwd=cwd,
                 timeout=_GIT_SUBPROCESS_TIMEOUT,
             )
@@ -212,6 +212,8 @@ def _collect_git_diff_with_ref(base_ref: str = "", base_path: Optional[Path] = N
                         ["git", "-c", "core.quotePath=false", "diff", "HEAD~1", "--unified=0"],
                         stderr=subprocess.PIPE,
                         text=True,
+                        encoding="utf-8",
+                        errors="replace",
                         cwd=cwd,
                         timeout=_GIT_SUBPROCESS_TIMEOUT,
                     )
@@ -226,6 +228,8 @@ def _collect_git_diff_with_ref(base_ref: str = "", base_path: Optional[Path] = N
                     ["git", "-c", "core.quotePath=false", "diff", "--cached", "--unified=0"],
                     stderr=subprocess.PIPE,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     cwd=cwd,
                     timeout=_GIT_SUBPROCESS_TIMEOUT,
                 )
@@ -233,6 +237,8 @@ def _collect_git_diff_with_ref(base_ref: str = "", base_path: Optional[Path] = N
                     ["git", "-c", "core.quotePath=false", "diff", "--unified=0"],
                     stderr=subprocess.PIPE,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     cwd=cwd,
                     timeout=_GIT_SUBPROCESS_TIMEOUT,
                 )
@@ -310,6 +316,8 @@ def check_diff_with_ref(base_ref: str = "", base_path: Optional[Path] = None) ->
             try:
                 text = raw_bytes.decode("utf-8")
             except UnicodeDecodeError:
+                if is_test_path(rel) or fpath.suffix.lower() in (*_C9_CODE_SUFFIXES, ".json", ".toml", ".svg"):
+                    unreadable_untracked.append(f"{rel}: invalid UTF-8 bytes in untracked in-scope file")
                 continue
             line_list = text.splitlines()
             added_lines = "\n".join(f"+{ln}" for ln in line_list)
@@ -392,7 +400,12 @@ def check_diff_with_ref(base_ref: str = "", base_path: Optional[Path] = None) ->
                     violations.append((current_file, line, desc))
 
     seen_findings = set()
-    for finding in inspect_git_diff(diff_output, workspace=repo_dir, base_ref=inspected_ref):
+    for finding in inspect_git_diff(
+        diff_output,
+        workspace=repo_dir,
+        base_ref=inspected_ref,
+        trust_workspace_tasks=not bool(base_ref),
+    ):
         m_path = re.search(r"in `([^`]+)`", finding)
         f_rel = m_path.group(1) if m_path else "<diff>"
         if not is_grader_self_test(f_rel) and finding not in seen_findings:
@@ -455,8 +468,13 @@ def scan_directory(base_path: Path) -> List[Tuple[str, str, str]]:
             slop_patterns = () if self_test else _COMPILED_SLOP_PATTERNS
 
             if validate_fn is not None and file_path.suffix.lower() in (".json", ".toml", ".svg"):
-                for issue in validate_fn(rel_path, content):
-                    violations.append((rel_path, file_path.name, issue))
+                try:
+                    strict_content = raw_bytes.decode("utf-8")
+                except UnicodeDecodeError as u_err:
+                    violations.append((rel_path, file_path.name, f"Invalid UTF-8 in structured file: {u_err.reason}"))
+                else:
+                    for issue in validate_fn(rel_path, strict_content):
+                        violations.append((rel_path, file_path.name, issue))
 
             is_c9_candidate = (
                 not is_test_file
@@ -471,6 +489,11 @@ def scan_directory(base_path: Path) -> List[Tuple[str, str, str]]:
                 continue
 
             is_markdown = file_path.suffix.lower() in (".md", ".mdc")
+            rust_test_spans: List[Tuple[int, int]] = []
+            if check_c9 and file_path.suffix.lower() == ".rs":
+                from guard.test_boundary import TestBoundaryGuard
+
+                rust_test_spans = TestBoundaryGuard.rust_cfg_test_line_spans(content)
             md_fence: Optional[Tuple[str, int]] = None
             for line_idx, line in enumerate(content.splitlines(), start=1):
                 if is_markdown:
@@ -490,7 +513,12 @@ def scan_directory(base_path: Path) -> List[Tuple[str, str, str]]:
                             violations.append((f"{rel_path}:{line_idx}", line.strip(), desc))
 
                 # Production C9 test-runner sniffing check
-                if check_c9 and not line.lstrip().startswith(("#", "//")) and _RAW_C9_SNIFF_RE.search(line):
+                if (
+                    check_c9
+                    and not line.lstrip().startswith(("#", "//"))
+                    and not (rust_test_spans and any(lo <= line_idx <= hi for lo, hi in rust_test_spans))
+                    and _RAW_C9_SNIFF_RE.search(line)
+                ):
                     violations.append(
                         (
                             f"{rel_path}:{line_idx}",
@@ -587,12 +615,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 else:
                     effective_ref = None
                 authorized_set = set(args.authorize or [])
-                if run_default_diff_boundary or args.base_ref:
-                    authorized_set |= set(TestBoundaryGuard.load_authorized_from_tasks_md(base_path))
+                authorized_scopes = (
+                    TestBoundaryGuard.load_authorized_scopes_from_tasks_md(base_path)
+                    if (run_default_diff_boundary and not args.base_ref and not has_snap)
+                    else None
+                )
                 tb_report = tb_guard.verify(
                     mode=effective_mode,
                     base_ref=effective_ref,
                     authorized_modifications=authorized_set,
+                    authorized_scopes=authorized_scopes,
                 )
                 print(f"[TEST-BOUNDARY] {tb_report.summary()} (baseline: {tb_report.baseline_source or 'n/a'})")
                 if tb_report.violations and tb_report.violations[0].startswith("BASELINE"):

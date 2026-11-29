@@ -103,7 +103,7 @@ def _old_auth_has_only_parsed_entries(old_text: str, old_auth: set[str], tb_cls:
         if inline_tail:
             cleaned_tail = re.sub(r"[-*•\[\]\s.`_:;()]+", "", inline_tail.lower())
             if cleaned_tail not in empty_tokens:
-                for part in inline_tail.split(","):
+                for part in tb_cls._split_auth_inline_items(inline_tail):
                     seg = part.strip()
                     if seg and tb_cls._extract_authorized_path(seg) not in old_auth:
                         return False
@@ -154,6 +154,8 @@ def _check_worktree_paths_clean_for_reset(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
@@ -176,6 +178,8 @@ def _check_worktree_paths_clean_for_reset(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
@@ -196,6 +200,8 @@ def _check_worktree_paths_clean_for_reset(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
@@ -339,7 +345,7 @@ def _auth_sections_differ(
         try:
             from guard.test_boundary import TestBoundaryGuard
 
-            if TestBoundaryGuard.parse_authorized_tasks_text(new_text) != TestBoundaryGuard.parse_authorized_tasks_text(old_text):
+            if TestBoundaryGuard.parse_authorized_scopes_text(new_text) != TestBoundaryGuard.parse_authorized_scopes_text(old_text):
                 differ = True
         except Exception:
             differ = True

@@ -6,7 +6,7 @@
   <img alt="Plumbwork: behavioral constitution, auditor subagents, Porter transpiler, and Plumb Guard" src="docs/assets/plumbwork-header-light.svg" width="596">
 </picture>
 
-[![Release](https://img.shields.io/badge/release-v3.0.2-blue.svg)](https://github.com/tozhax/plumbwork/releases)
+[![Release](https://img.shields.io/badge/release-v3.1.0-blue.svg)](https://github.com/tozhax/plumbwork/releases)
 [![CI](https://github.com/tozhax/plumbwork/actions/workflows/ci.yml/badge.svg)](https://github.com/tozhax/plumbwork/actions/workflows/ci.yml)
 [![Runtime](https://img.shields.io/badge/core%20runtime-Python%20stdlib%20only-brightgreen.svg)](#dependencies)
 [![Design Standard](https://img.shields.io/badge/UI-WCAG%20AA%20%7C%20ui--refinery-orange.svg)](DESIGN.md)
@@ -178,9 +178,9 @@ one is not stopped; the integrity baseline reports it.
   administration actions go through the same approval gate (and audit log) as the CLI, snapshot files open as
   read-only `.txt` copies (never executed), and the window only hides to the tray while a tray icon is running.
 * **Event-scoped lifecycle hooks (`hooks.json`, `guard/__init__.py`, `guard/agy_hooks.py`, `guard/hooks/`):** `guard/__init__.py` uses PEP 562 lazy `__getattr__` exports and `guard/agy_hooks.py` acts as a readable, byte-budgeted (`<= 32 KiB`, `<= 160` chars/line) lazy CLI router and compatibility facade (with a lightweight `invocationNum > 1` fast path) loading only the active lifecycle and tool-scoped submodule (`guard/hooks/pre_invocation.py`, `guard/hooks/pre_tool_use.py` with on-demand `_shell_guard.py`, `_swarm_guard.py`, `_mcp_guard.py`, `_write_guard.py`, and `_workflow_ast.py`, or `guard/hooks/stop_gate.py`, sharing `guard/hooks/common.py`) per invocation (`ADR-0008`, `ADR-0010`, `ADR-0013`, `ADR-0015`):
-  * **`PreInvocation` (`pre_invocation.py`):** calibrated bilingual (`EN` / `TR`) skill, subagent, MCP server (`rea_rea`, `ui-refinery-contrast` / `ui-refinery_contrast`), and plugin auto-routing via native `systemMessage` (`ADR-0005`, `ADR-0006`, `ADR-0011`, `ADR-0015`, `ADR-0016`) emitting installed-layout-safe paths (`~/.gemini/config/...` or `~/.gemini/config/plugins/<pack>/...`), live `config.json["plugins"][<pack>]["enabled"]` toggle awareness suppressing disabled or removed harness packs, explicit `/slash` priority, pasted-review and read-only meta-question false-positive suppression, tiered hint saturation, bounded workspace & `transcriptPath` tail streaming, interrupted-session `[Harness Recovery & Continuity Gate]` (with `marathon` `Campaign ID` isolation and stale-ledger anti-merge guidance), dynamic predictive context-window handoff advisories (post-`CHECKPOINT` active token headroom vs. incoming job cost without fixed `%` cutoffs, delivering Tier-1 `0`-token `user_markdown` and one-time Tier-2 latched `systemMessage` per `ADR-0014`), and transcript-aware mid-turn / reactive-wakeup silence plus true-consecutive `build-error-resolver` filtering (`ADR-0009`, `ADR-0010`).
-  * **`PreToolUse` (`pre_tool_use.py`, `_shell_guard.py`, `_swarm_guard.py`, `_mcp_guard.py`, `_write_guard.py`, `_workflow_ast.py`):** Governance Shield (unconditional `deny` on `~/.gemini/config` governance seams, `~/.gemini/{GEMINI,AGENTS}.md`, `plugins/` root/dot/glob patterns, and all paths inside harness plugin packs while preserving third-party plugins, including unified `ast.parse` pure read-only Python inline/heredoc verification per `ADR-0010` and `ADR-0016`), Top-Catalog Model & Highest-Effort Customization Gate (Rule 17, scoped strictly to `plumbwork` checkouts so external user projects can edit their own `AGENTS.md`/`GEMINI.md`/`SKILL.md` on any model, with `known_placeholder_models` diagnostics, fail-closed `MODEL_PLACEHOLDER_*` escalation, and `swarm`, `define_subagent`, `post_message`, `send_message`, `schedule`, and `run_workflow` AST checks per `ADR-0005`, `ADR-0007`, & `ADR-0010`), `GEMINI.md` Rule 9 `tasks.md` `## Authorized Test Modifications` gating (with standardized 3-sentence plain-language operator headers *What changes / If approved / If denied* across all `force_ask` prompts plus exact test path(s) and diff summaries per `ADR-0015`, while permitting clean `[COMPLETE]` stale-campaign resets once prior authorized tests are committed), `force_ask` gating on directory drops (`cp -r`, `rsync`, `git clone`, `mv`, cwd `tar -x`/`unzip`) into `~/.gemini/config/plugins/<any>`, all `agy plugin (install|import)` commands, and `agy plugin (disable|uninstall)` commands targeting harness packs (third-party `disable`/`uninstall` exempt), tiered MCP execution gating (`ADR-0004`), and command-boundary Bash Guard.
-  * **`Stop` (`stop_gate.py`):** diff, untracked-file, and linked-worktree `TestBoundaryGuard` integrity verification (tautological assertions, operator/matcher relaxation, `C9` test-runner sniffing, unapproved test skips, malformed `.json`/`.toml`/`.svg` syntax, `UI-1`–`UI-5` slop, and broken local Markdown links) guarded by a 3-strike circuit breaker.
+  * **`PreInvocation` (`pre_invocation.py`):** calibrated bilingual (`EN` / `TR`) skill, subagent, MCP server (`rea_rea`, `ui-refinery-contrast` / `ui-refinery_contrast`), and plugin auto-routing via native `systemMessage` (`ADR-0005`, `ADR-0006`, `ADR-0011`, `ADR-0015`, `ADR-0016`, `ADR-0019`) including calibrated everyday EN/TR `harness` feature/endpoint/service routing (concise Tier-1 fast-path skip / Tier-2+ workflow directive with EN/TR SOV clause re-matching), installed-layout-safe paths (`~/.gemini/config/...` or `~/.gemini/config/plugins/<pack>/...`), live `config.json["plugins"][<pack>]["enabled"]` toggle awareness suppressing disabled or removed harness packs, explicit `/slash` priority, hunk-counted pasted-review/diff, file-path, and read-only meta-question false-positive suppression, tiered hint saturation, bounded workspace & `transcriptPath` tail streaming, interrupted-session `[Harness Recovery & Continuity Gate]` (with `marathon` `Campaign ID` isolation and stale-ledger anti-merge guidance), dynamic predictive context-window handoff advisories (post-`CHECKPOINT` active token headroom vs. incoming job cost without fixed `%` cutoffs, delivering Tier-1 `0`-token `user_markdown` and one-time Tier-2 latched `systemMessage` per `ADR-0014`), and transcript-aware mid-turn / reactive-wakeup silence plus true-consecutive `build-error-resolver` filtering (`ADR-0009`, `ADR-0010`).
+  * **`PreToolUse` (`pre_tool_use.py`, `_shell_guard.py`, `_swarm_guard.py`, `_mcp_guard.py`, `_write_guard.py`, `_workflow_ast.py`):** Governance Shield (unconditional `deny` on `~/.gemini/config` governance seams, `~/.gemini/{GEMINI,AGENTS}.md`, `plugins/` root/dot/glob patterns, and all paths inside harness plugin packs while preserving third-party plugins, including unified `ast.parse` pure read-only Python inline/heredoc verification per `ADR-0010` and `ADR-0016`), Top-Catalog Model & Highest-Effort Customization Gate (Rule 17, scoped strictly to `plumbwork` checkouts so external user projects can edit their own `AGENTS.md`/`GEMINI.md`/`SKILL.md` on any model, with `known_placeholder_models` diagnostics, fail-closed `MODEL_PLACEHOLDER_*` escalation, and `swarm`, `define_subagent`, `post_message`, `send_message`, `schedule`, and `run_workflow` AST checks per `ADR-0005`, `ADR-0007`, & `ADR-0010`), `GEMINI.md` Rule 9 `tasks.md` `## Authorized Test Modifications` gating (with backward-compatible optional `[symbols: ...]` / `[sections: ...]` scopes per `ADR-0019`, standardized 3-sentence plain-language operator headers *What changes / If approved / If denied* across all `force_ask` prompts plus exact test path(s) and diff summaries per `ADR-0015`, while permitting clean `[COMPLETE]` stale-campaign resets once prior authorized tests are committed), `force_ask` gating on directory drops (`cp -r`, `rsync`, `git clone`, `mv`, cwd `tar -x`/`unzip`) into `~/.gemini/config/plugins/<any>`, all `agy plugin (install|import)` commands, and `agy plugin (disable|uninstall)` commands targeting harness packs (third-party `disable`/`uninstall` exempt), tiered MCP execution gating (`ADR-0004`), and simple-command-anchored, ReDoS-safe, POSIX quote/backtick/heredoc-aware Bash Guard (`ADR-0019`).
+  * **`Stop` (`stop_gate.py`):** `O(changed)` single-process `git cat-file --batch` `TestBoundaryGuard` integrity verification across diffs, untracked files, and linked worktrees (`ADR-0019`: semantic manifest diffing for `package.json`/`Cargo.toml`/`pyproject.toml` with Python `3.10+` stdlib TOML fallback, scoped `[symbols: ...]`/`[sections: ...]` `tasks.md` authorization, unconditional no-op/failure-masked manifest test-script blocking, unified case-insensitive multi-language test discovery including Swift/Android/Cypress/Dart/Ruby, Rust inline `#[cfg(test)]` hunks, Python doctest `>>>` expectations, and expanded Rust/Go/JVM/.NET `C9` runner-sniffing), chronological post-last-code-write `exit 0` compiler/test verification evidence when a session transcript is present, raw-bytes `.py` `ast.parse` syntax checks, production stub (`NotImplementedError`, `todo!()`, `unimplemented!()`) and blanket linter/typecheck suppressor (`@ts-nocheck`, bare `@ts-ignore`/`eslint-disable`, `#![allow(warnings)]`, `# mypy: ignore-errors`, bare `# ruff/flake8: noqa`) blocking, automatic `verify/ledger.tsv` `PropertyLedger` freshness enforcement, tautological assertion & operator/matcher relaxation checks, malformed `.json`/`.toml`/`.svg` syntax checks, `UI-1`–`UI-5` slop checks, and broken local Markdown link checks, guarded by a 3-strike circuit breaker.
 * **Upstream watchdog (`skills/upstream-auditor/scripts/upstream_watcher.py`):** the `SessionStart` hook monitors model drift, `builtin/skills` SHA-256, `~/.gemini/antigravity/builtin/.checksum` bundle drift (`ADR-0014`), and 9 tracked external repositories, sending an operator-only notice once per change (a desktop notification plus `metadata.user_markdown` on `systemMessage` with an empty `systemMessage` body so the operator sees it without injecting maintenance text into the agent prompt); `plumb-guard upstream ack` (or `upstream_watcher.py --ack`) silences it until something changes again, and `plumb-guard upstream status` (or `upstream_watcher.py --status`) shows the current reasons. Network checks have a hard deadline.
 
 ---
@@ -264,7 +264,9 @@ boilerplate is deduplicated across `agents/*.md` and injected standalone during 
   Universal (`AGENTS.md` + `.agents/`), Aider (`CONVENTIONS.md`, `.aider.conf.yml`, `.aider/`), Generic
   (`RULES.md`, `skills/`, `agents/`). Skills, support files (with their executable bits), templates and agents
   are exported with LF line endings and checked for parity by the self-audit; `hooks.json` is Antigravity-only
-  and is not exported. Existing files are only overwritten with `--force`.
+  and is not exported, so every non-Antigravity export appends opt-in fail-closed Git `pre-push` and CI
+  verification gate snippets (`plumb-guard test-boundary verify --mode tdd`, `verify-invariants --diff --mode tdd`,
+  and `test-boundary ledger-status`) per `ADR-0019`. Existing files are only overwritten with `--force`.
 * **Staging gate:** `plumb-guard porter stage` binds the reviewed content hash to the written content, refuses
   destination symlinks, snapshots first and re-locks afterwards; `porter.py import` only writes into this
   source repository (review it with `git diff`).
@@ -327,9 +329,9 @@ plumbwork/
 ├── .github/workflows/ci.yml               # 3 OS x Python 3.10-3.14, lint, trusted-boundary, release
 ├── .harness/manifest.json                 # Canonical manifest (checked by CI)
 ├── docs/
-│   ├── adr/                               # Architecture Decision Records (ADR-0001 through ADR-0018)
+│   ├── adr/                               # Architecture Decision Records (ADR-0001 through ADR-0019)
 │   ├── assets/                            # Dual-theme SVG header graphics for README.md
-│   └── benchmark-protocol.md              # 10-task real-project A/B quality benchmark & PreInvocation evaluation record
+│   └── benchmark-protocol.md              # Multi-repo A/B quality benchmark (exact binomial power, effect sizes & independent BM-02 oracle)
 ├── bin/                                   # plumb-guard launchers (POSIX, .bat, .ps1)
 ├── installers/                            # PyInstaller build, Linux packages (.deb/.rpm/Arch), desktop entry
 ├── guard/                                 # Guard: os_adapter, environment, integrity, snapshot, lease,
@@ -340,14 +342,14 @@ plumbwork/
 │   └── hooks/                             #   event- & tool-scoped lifecycle hooks: common, pre_invocation, pre_tool_use, _shell_guard, _swarm_guard, _mcp_guard, _write_guard, _workflow_ast, stop_gate
 ├── porter/                                # analyzer, sanitizer, frontmatter, manifest, net, archive, emitters/
 ├── scripts/
-│   ├── benchmark_eval.py                  # Blinded A/B pair generator, leak scanner, HMAC seal & sign-test scorer
+│   ├── benchmark_eval.py                  # Blinded A/B pair generator, leak scanner, HMAC seal, power & paired effect-size scorer
 │   ├── build_plugins.py                   # Standalone Antigravity plugin pack builder, archiver & validator
 │   ├── code_map.py                        # AST caller/dataflow/blast-radius map, runtime tracer & FTS5 search
 │   ├── meta_audit.py                      # 7-pass harness self-audit (Rule 17)
 │   └── verify_invariants.py               # Deterministic invariant & property-ledger scan
 ├── agents/                                # 10 auditor subagent definitions
 ├── skills/                                # 20 top-level skills + on-demand references/ & scripts/
-├── tests/                                 # Hermetic unittest suite (932 tests)
+├── tests/                                 # Hermetic unittest suite (970 tests)
 └── templates/                             # ARCHITECTURE, DECISIONS, HANDOFF, MISTAKES, REPOSTATE, SECURITY_POSTURE, procoder.SKILL, vulkan.SKILL & config templates
 ```
 
@@ -414,8 +416,8 @@ To install a standalone pack from GitHub Releases (or build all 4 locally from s
 
 ```bash
 # Verify checksum and extract into global ~/.gemini/config/plugins/ (or project .agents/plugins/)
-sha256sum -c ui-refinery-v3.0.2.zip.sha256
-unzip ui-refinery-v3.0.2.zip -d ~/.gemini/config/plugins/
+sha256sum -c ui-refinery-v3.1.0.zip.sha256
+unzip ui-refinery-v3.1.0.zip -d ~/.gemini/config/plugins/
 
 # Build, archive, and offline-validate all 4 standalone packs from a source checkout
 python3 scripts/build_plugins.py --out dist/plugins --validate --zip
@@ -435,8 +437,8 @@ Release assets (see [GitHub Releases](https://github.com/tozhax/plumbwork/releas
 `.sha256` file each (including standalone plugin pack `.zip` archives); verify before installing:
 
 ```bash
-sha256sum -c plumb-guard_3.0.2_amd64.deb.sha256
-sudo apt install ./plumb-guard_3.0.2_amd64.deb
+sha256sum -c plumb-guard_3.1.0_amd64.deb.sha256
+sudo apt install ./plumb-guard_3.1.0_amd64.deb
 plumb-guard init              # bootstrap ~/.gemini/config, hooks, FIM baseline & lock from /usr/share/plumbwork (add --plugins for Hybrid Layout)
 ```
 
@@ -564,7 +566,7 @@ existing tests were only extended, never weakened. Workflow runs for pull reques
 maintainer's approval, and their result is advisory (see [`CONTRIBUTING.md`](CONTRIBUTING.md)).
 
 ```bash
-# Hermetic unit test suite (932 tests)
+# Hermetic unit test suite (970 tests)
 python3 -m unittest discover -s tests -v
 
 # Harness self-audit (Rule 17); --strict also fails on warnings

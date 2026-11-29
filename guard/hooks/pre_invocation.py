@@ -25,20 +25,27 @@ from .common import (
     MAX_HINTS,
     MIN_PROMPT_CHARS,
     REHINT_TURN_GAP,
+    _BENIGN_STDERR_REDIR_RE,
+    _CLEAN_BUILD_PASS_RE,
     _EXPLICIT_CMD_TOKEN_RE,
     _FENCE_RE,
     _HARNESS_PLUGIN_NAMES,
     _INLINE_CODE_RE,
     _LazyRegex,
+    _NONZERO_EXIT_CODE_RE,
     _PATH_WORD_POST,
     _PATH_WORD_PRE,
     _PLUGIN_SKILL_TO_PACK,
+    _SHELL_EXEC_TOOL_NAMES,
     _SLASH_POST,
     _SLASH_PRE,
     _STALE_IN_FLIGHT_SECONDS,
     _USER_REQUEST_TAG_RE,
     _VIABLE_HINT_TOKEN_RE,
+    _VerificationCmdSpecs,
     _conversation_id,
+    _extract_cmd_from_args_obj,
+    _extract_entry_command_line,
     _extract_latest_user_prompt,
     _extract_user_request_prose,
     _extract_user_request_with_inline,
@@ -48,6 +55,7 @@ from .common import (
     _flight_recorder_file,
     _inspect_transcript_turn_state,
     _inspect_transcript_turn_state_ex,
+    _invokes_compiler_or_test_runner,
     _is_auxiliary_readonly_context,
     _is_git_repo_workspace,
     _is_harness_repo_root,
@@ -62,6 +70,7 @@ from .common import (
     _repo_root,
     _resolve_transcript_path,
     _safe_int,
+    _scrub_shell_quotes_and_substitutions,
     _strip_non_user_prose,
     _upstream_seed_candidates,
     _workspaces_from_payload,
@@ -517,10 +526,28 @@ _SKILL_HINTS_RAW: Tuple[Tuple[str, str, str, str], ...] = (
         "skills/harness/SKILL.md",
         (
             rf"(?:{_SLASH_PRE}/(?:harness|verify|gate|run-gate){_SLASH_POST}|{_PATH_WORD_PRE}(?:"
-            r"harness\s+verification\s+gate|run\s+verification\s+gate|doğrulama\s+kapıs\w*"
+            r"harness\s+verification\s+gate|run\s+verification\s+gate|doğrulama\s+kapıs\w*|"
+            r"(?:implement(?:ing)?|build(?:ing)?|add(?:ing)?|creat(?:e|ing)|develop(?:ing)?|wire(?:\s+up)?|introduc(?:e|ing))\s+"
+            r"(?:(?:a|an|the|this|our|my|new|rest(?:ful)?|http|graphql|grpc|rpc|webhook|backend|frontend|web|public|internal|async|background|multi[- ]module|cross[- ]module|end[- ]to[- ]end|full[- ]stack)\s+){0,4}"
+            r"(?:(?!(?:typo|spelling|comment|whitespace|flag|favicon|helper|crate|label|link|padding|prototype|sandbox)\b)/?[a-z0-9][a-z0-9_/-]{1,28}\s+){0,2}"
+            r"(?:features?(?!\s+flags?\b)|(?:api\s+|rest\s+|http\s+|graphql\s+|grpc\s+|webhook\s+)?endpoints?(?!\s+(?:url|uri|address|config|name|string)\b)|"
+            r"(?:micro)?services?(?!\s+(?:name|url|key|token|port|account|id)\b)|"
+            r"(?:api|rest|http|express|fastapi|flask|app|web|backend|new)\s+routes?|"
+            r"(?:request|event|webhook|api|route|http)\s+handlers?|"
+            r"controllers?|middlewares?|"
+            r"(?:background|queue|async|cron|job)\s+workers?|"
+            r"(?:rest(?:ful)?|http|graphql|grpc|webhook|public|internal|backend)\s+apis?(?!\s+keys?\b))|"
+            r"(?:endpoint(?:'?[a-zçğıöşü]{0,5})?(?!\s+(?:url|uri|adres|isim|ad[ıi]|değer|deger|ayar))|"
+            r"(?:mikro)?servis(?:'?[a-zçğıöşü]{0,5})?(?!\s+(?:ad[ıi]|isim|url|hesab|key|anahtar|port|token))|"
+            r"özelli[kğ](?:[a-zçğıöşü]{0,5})?(?!\s+(?:bayra[kğ]|flag))|ozelli[kg](?:[a-zçğıöşü]{0,5})?(?!\s+(?:bayra[kğ]|flag))|"
+            r"api\s+(?:uc\w*|uç\w*|rota\w*|katman\w*)|"
+            r"(?:middleware|webhook|handler|controller)(?:'?[a-zçğıöşü]{0,5})?)"
+            r"(?:\s+(?!nedir\b|nasıl\b|nasil\b|url\b|anahtar\w*|hesab\w*|token\w*)[a-z0-9çğıöşüÇĞİÖŞÜ'/-]+){0,2}\s+"
+            r"(?:ekle(?!n|m)|yaz(?!ıl|il|dır|dir)|oluştur(?!ul)|olustur(?!ul)|"
+            r"geliştir(?!il)|gelistir(?!il)|uygula(?!n)|entegre\s+et(?!il)|implemente?\s+et(?!il)|kodla(?!n))\w*"
             rf"){_PATH_WORD_POST})"
         ),
-        "strict computational verification gates, artifact-driven task lifecycle & auditor handoffs",
+        "skip on Tier 1 (<20 lines); for Tier 2+ features/endpoints/services follow SKILL.md §3.B verification gates, tasks.md & auditor handoffs",
     ),
     (
         "unlazy",
@@ -1642,13 +1669,15 @@ _QUESTION_ONLY_TR_CLITIC_RE = _LazyRegex(
 
 _QUESTION_ONLY_ACTION_VERB_RE = _LazyRegex(
     r"(?:"
-    r"\b(?:implement|build|create|write|edit|modify|update|fix|refactor|migrate|delete|remove|add|"
+    r"\b(?:implement|build|create|develop|introduce|write|edit|modify|update|fix|refactor|migrate|delete|remove|add|"
     r"rename|install|deploy|upgrade|reset|start|continue|proceed|resume|apply|run|execute|commit|"
     r"push|patch|harden|optimize|port|convert|scaffold|rewrite|replace|clean\s+up|wire)\b|"
-    r"\b(?:uygula|ekle|sil|kur|devam|yeniden\s+düzenle|yeniden\s+duzenle|optimize\s+et)\b|"
+    r"\b(?:uygula(?:r|yabilir|yalım|yalim|sana|yın|yin)?|ekle(?:r|yebilir|yelim|sene|yin)?|"
+    r"kodla(?:r|yabilir|yalım|yalim|sana|yın|yin)?|entegre\s+et\w*|implemente?\s+et\w*|"
+    r"sil|kur|devam|yeniden\s+düzenle|yeniden\s+duzenle|optimize\s+et)\b|"
     r"\b(?:yaz|düzelt|duzelt|güncelle|guncelle|değiştir|degistir|kaldır|kaldir|oluştur|olustur|"
-    r"taşı|tasi|çevir|cevir|başla|basla|hızlandır|hizlandir|temizle|uyarlayalım|yapalım|yapalim)"
-    r"(?:ır|ir|ur|ür|ar|er|alım|elim|sana|sene|in|ın|un|ün|iniz|ınız|mısın|misin|musun|müsün)?\b"
+    r"geliştir|gelistir|taşı|tasi|çevir|cevir|başla|basla|hızlandır|hizlandir|temizle|uyarlayalım|yapalım|yapalim)"
+    r"(?:abilir|ebilir|ır|ir|ur|ür|ar|er|alım|elim|sana|sene|in|ın|un|ün|iniz|ınız|mısın|misin|musun|müsün)?\b"
     r")",
     re.IGNORECASE,
 )
@@ -1682,7 +1711,9 @@ _READONLY_HINT_ALLOWLIST_ROUTES = frozenset({
 })
 _SHORT_ACTION_INTENT_RE = _LazyRegex(
     rf"{_PATH_WORD_PRE}(?:"
-    r"(?:migration|migrasyon|test|doküman|dokuman)\s+(?:yaz\w*|ekle\w*|oluştur\w*|olustur\w*)|"
+    r"(?:migration|migrasyon|test|doküman|dokuman|endpoint|servis|özellik|ozellik|middleware|webhook|handler|controller)\s+"
+    r"(?:yaz\w*|ekle\w*|oluştur\w*|olustur\w*|geliştir\w*|gelistir\w*|uygula\w*|kodla\w*)|"
+    r"(?:add|build|create)\s+(?:an?\s+)?(?:endpoint|service|route|handler|middleware)|"
     r"refactor\s+et\w*|alter\s+table"
     rf"){_PATH_WORD_POST}",
     re.IGNORECASE,
@@ -1703,14 +1734,61 @@ def _strip_pasted_review_and_quote_blocks(text: str) -> str:
                 if _PASTED_REPORT_SIGNAL_RE.search(tail):
                     lines = lines[:idx]
                     break
+    hunk_hdr_rx = getattr(_strip_pasted_review_and_quote_blocks, "_hunk_hdr_rx", None)
+    if hunk_hdr_rx is None:
+        hunk_hdr_rx = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+        setattr(_strip_pasted_review_and_quote_blocks, "_hunk_hdr_rx", hunk_hdr_rx)
     kept: List[str] = []
+    in_diff_hunk = False
+    hunk_old: Optional[int] = None
+    hunk_new: Optional[int] = None
     for line in lines:
+        if line and line[0] in "di-+@" and _PASTED_DIFF_LINE_RE.match(line):
+            in_diff_hunk = True
+            mh = hunk_hdr_rx.match(line)
+            if mh:
+                hunk_old = int(mh.group(2)) if mh.group(2) is not None else 1
+                hunk_new = int(mh.group(4)) if mh.group(4) is not None else 1
+            else:
+                hunk_old = None
+                hunk_new = None
+            continue
+        if in_diff_hunk:
+            if line == "":
+                in_diff_hunk = False
+                hunk_old = None
+                hunk_new = None
+                kept.append(line)
+                continue
+            if hunk_old is not None and hunk_new is not None:
+                if hunk_old == 0 and hunk_new == 0:
+                    in_diff_hunk = False
+                    hunk_old = None
+                    hunk_new = None
+                elif line[0] == " ":
+                    hunk_old = max(0, hunk_old - 1)
+                    hunk_new = max(0, hunk_new - 1)
+                    continue
+                elif line[0] == "-":
+                    hunk_old = max(0, hunk_old - 1)
+                    continue
+                elif line[0] == "+":
+                    hunk_new = max(0, hunk_new - 1)
+                    continue
+                elif line[0] == "\\":
+                    continue
+                else:
+                    in_diff_hunk = False
+                    hunk_old = None
+                    hunk_new = None
+            else:
+                if line[0] in "+- \\":
+                    continue
+                in_diff_hunk = False
         s = line.lstrip()
         if s:
             c0 = s[0]
             if c0 == ">" and _PASTED_BLOCKQUOTE_LINE_RE.match(line):
-                continue
-            if line[0] in "di-+@" and _PASTED_DIFF_LINE_RE.match(line):
                 continue
             if c0 == "|" and _PASTED_TABLE_LINE_RE.match(line):
                 continue
@@ -2452,89 +2530,11 @@ _COMPILER_TRACE_MARKER_RE = _LazyRegex(
     r")"
 )
 
-_NONZERO_EXIT_CODE_RE = _LazyRegex(r"\bCommand\s+exited\s+with\s+code\s+([1-9]\d*)\b")
-
 _TRACE_ERROR_MARKER_RE = _LazyRegex(
     rf"(?:{_COMPILER_TRACE_MARKER_RE.pattern}|{_NONZERO_EXIT_CODE_RE.pattern})"
 )
 
-_SHELL_EXEC_TOOL_NAMES = frozenset({"run_command", "bash", "execute_command", "shell"})
 _BENIGN_SEARCH_VERBS = frozenset({"grep", "egrep", "fgrep", "rg", "diff", "cmp", "test", "["})
-_BENIGN_STDERR_REDIR_RE = _LazyRegex(r"(?<!\w)(?:\d*>\s*&\d+|&>\s*/dev/null|\d*>\s*/dev/null)(?!\S)")
-
-
-def _extract_cmd_from_args_obj(args_obj: Any) -> str:
-    if isinstance(args_obj, str):
-        s = args_obj.strip()
-        if s.startswith("{"):
-            try:
-                args_obj = json.loads(s)
-            except ValueError:
-                return ""
-        else:
-            return ""
-    if isinstance(args_obj, dict):
-        for k in ("CommandLine", "command", "cmd", "command_line"):
-            v = args_obj.get(k)
-            if isinstance(v, str) and v.strip():
-                return v.strip()
-    return ""
-
-
-def _extract_entry_command_line(entry: Dict[str, Any]) -> str:
-    for k in ("CommandLine", "command", "cmd"):
-        v = entry.get(k)
-        if isinstance(v, str) and v.strip():
-            return v.strip()
-    for ak in ("args", "tool_args", "arguments", "input"):
-        c = _extract_cmd_from_args_obj(entry.get(ak))
-        if c:
-            return c
-    return ""
-
-
-def _scrub_shell_quotes_and_substitutions(cmd_line: str) -> Optional[str]:
-    """Scrubs quoted literals and escaped chars; returns None on command substitution or unclosed quotes."""
-    out: List[str] = []
-    n = len(cmd_line)
-    i = 0
-    mode = ""
-    while i < n:
-        ch = cmd_line[i]
-        if not mode:
-            if ch == "\\":
-                if i + 1 >= n:
-                    return None
-                out.append("_")
-                i += 2
-                continue
-            if ch == "`" or (ch == "$" and i + 1 < n and cmd_line[i + 1] == "("):
-                return None
-            if ch in ("'", '"'):
-                mode = ch
-                out.append("__Q__")
-                i += 1
-                continue
-            out.append(ch)
-            i += 1
-        elif mode == "'":
-            if ch == "'":
-                mode = ""
-            i += 1
-        else:
-            if ch == "\\":
-                if i + 1 >= n:
-                    return None
-                i += 2
-                continue
-            if ch == "`" or (ch == "$" and i + 1 < n and cmd_line[i + 1] == "("):
-                return None
-            if ch == '"':
-                mode = ""
-            i += 1
-    if mode:
-        return None
-    return "".join(out)
 
 
 def _is_pure_search_or_diff_command(cmd_line: str) -> bool:
@@ -2566,82 +2566,10 @@ def _is_pure_search_or_diff_command(cmd_line: str) -> bool:
             return False
     return True
 
-_CLEAN_BUILD_PASS_RE = _LazyRegex(
-    r"(?:Ran\s+\d+\s+tests?(?:\s+in\s+[^\n]+)?\s+\bOK\b|\b\d+\s+passed\b|\bFinished\s+`(?:dev|test|release)`|\b0\s+errors?\b|Found\s+0\s+errors?|\bok\s+\S+\s+[0-9.]+s\b|Success:\s+no\s+issues\s+found\b|All\s+checks?\s+passed\b)"
-)
-
-_COMPILER_OR_TEST_CMD_VERBS = frozenset({
-    "tsc", "tsgo", "mypy", "pyright", "basedpyright", "ruff", "flake8", "pylint", "pytest",
-    "py.test", "nosetests", "vitest", "jest", "mocha", "ava", "eslint", "biome", "oxlint",
-    "rustc", "gcc", "g++", "clang", "clang++", "cc", "c++", "cmake", "make", "gmake", "ninja",
-    "meson", "javac", "kotlinc", "scalac", "mvn", "mvnw", "gradle", "gradlew", "msbuild",
-    "csc", "fsc", "zig", "cabal", "stack", "ghc", "mix", "elixirc", "erlc", "phpunit",
-    "phpstan", "psalm", "rspec", "rubocop", "luacheck", "shellcheck", "golangci-lint", "staticcheck",
-})
-
-_SUBCMD_BUILD_RUNNERS: Dict[str, frozenset[str]] = {
-    "cargo": frozenset({"build", "b", "check", "c", "test", "t", "clippy", "bench", "doc"}),
-    "go": frozenset({"build", "test", "vet", "install"}),
-    "dotnet": frozenset({"build", "test", "publish", "pack"}),
-    "swift": frozenset({"build", "test"}),
-    "npm": frozenset({"test", "t", "tst", "build", "check", "typecheck", "lint", "compile"}),
-    "pnpm": frozenset({"test", "t", "build", "check", "typecheck", "lint", "compile"}),
-    "yarn": frozenset({"test", "build", "check", "typecheck", "lint", "compile"}),
-    "bun": frozenset({"test", "build", "check", "typecheck", "lint"}),
-    "deno": frozenset({"test", "check", "lint", "compile"}),
-}
-
-_PY_M_BUILD_MODULES = frozenset({
-    "unittest", "pytest", "mypy", "pyright", "ruff", "flake8", "pylint", "doctest", "compileall", "py_compile",
-})
-
 _SHORT_UNATTRIBUTED_BUILD_RE = _LazyRegex(
     r"(?:^\s*FAIL(?:\s|$)|\bFAIL\t|:\d+(?::\d+)?:\s*error:|^\s*FAILED\b)",
     re.MULTILINE,
 )
-
-
-def _invokes_compiler_or_test_runner(cmd_line: str) -> bool:
-    """Returns True when any shell segment in `cmd_line` invokes a compiler, typechecker, linter, or test runner."""
-    if not cmd_line or not cmd_line.strip():
-        return False
-    scrubbed = _scrub_shell_quotes_and_substitutions(cmd_line)
-    surface = _BENIGN_STDERR_REDIR_RE.sub(" ", scrubbed if scrubbed is not None else cmd_line)
-    segments = [seg.strip() for seg in re.split(r"(?:&&|\|\||&|;|\||\n)", surface) if seg.strip()]
-    for seg in segments:
-        tokens = [t.strip("()'\"") for t in seg.split() if t.strip("()'\"")]
-        idx = 0
-        while idx < len(tokens):
-            tok = tokens[idx]
-            low_tok = Path(tok).name.lower()
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) or low_tok in (
-                "command", "builtin", "env", "nice", "nohup", "time", "sudo", "!", "npx", "bunx", "uvx",
-            ):
-                idx += 1
-                continue
-            if low_tok == "timeout" and idx + 1 < len(tokens):
-                idx += 2
-                continue
-            if low_tok in ("poetry", "pipenv", "uv") and idx + 1 < len(tokens) and tokens[idx + 1].lower() == "run":
-                idx += 2
-                continue
-            break
-        if idx >= len(tokens):
-            continue
-        verb = Path(tokens[idx]).name.lower()
-        if verb in _COMPILER_OR_TEST_CMD_VERBS:
-            return True
-        if verb in _SUBCMD_BUILD_RUNNERS:
-            rest = [t.lower() for t in tokens[idx + 1 :] if not t.startswith("-")]
-            if rest:
-                sub = rest[1] if (rest[0] == "run" and len(rest) > 1 and verb in ("npm", "pnpm", "yarn", "bun")) else rest[0]
-                if sub in _SUBCMD_BUILD_RUNNERS[verb] or sub.startswith(("test:", "build:", "lint:", "typecheck:", "check:")):
-                    return True
-        if re.fullmatch(r"python(?:3(?:\.\d+)?)?|py", verb):
-            for j in range(idx + 1, len(tokens) - 1):
-                if tokens[j] == "-m" and tokens[j + 1].lower() in _PY_M_BUILD_MODULES:
-                    return True
-    return False
 
 _NON_EXEC_READ_TOOLS = frozenset(
     {"read_file", "view_file", "list_dir", "grep_search", "find_by_name", "search_web", "read_url_content"}
@@ -2868,7 +2796,7 @@ def _detect_transcript_tool_signals(payload: Dict[str, Any]) -> Optional[Tuple[s
         ):
             continue
         cmd_line = _extract_entry_command_line(entry) or queued_cmd
-        is_clean_exit_zero = bool(re.search(r"\bCommand\s+exited\s+with\s+code\s+0\b", content)) and not is_error_status
+        is_clean_exit_zero = bool(_VerificationCmdSpecs.CLEAN_EXIT_ZERO_INLINE_RE.search(content)) and not is_error_status
         has_compiler_marker = False if is_clean_exit_zero else bool(_COMPILER_TRACE_MARKER_RE.search(content))
         m_nonzero = None if is_clean_exit_zero else _NONZERO_EXIT_CODE_RE.search(content)
         exit_code = _safe_int(m_nonzero.group(1), default=0) if m_nonzero else 0
@@ -3078,10 +3006,65 @@ def _collect_invocation_skill_hints(
                     continue
             elif not pat_or_rx.search(scan_text):
                 continue
+            if skill_name == "harness":
+                h_guards = getattr(_collect_invocation_skill_hints, "_harness_guards", None)
+                if h_guards is None:
+                    h_guards = (
+                        re.compile(
+                            r"(?:harness\s+verification\s+gate|run\s+verification\s+gate|doğrulama\s+kapıs\w*)",
+                            re.IGNORECASE,
+                        ),
+                        re.compile(
+                            r"^\s*(?:"
+                            r"(?:what|why|where|when|which)\b|"
+                            r"should\s+(?:we|i)\b|do\s+we\b|does\s+\w+\b|is\s+it\b|"
+                            r"how\s+(?:does|do|did|is|are|can|could|should|might|would|to)\b|"
+                            r"(?:(?:can|could)\s+you\s+)?(?:explain|describe|summarize|review|compare)\b|"
+                            r"tell\s+me\s+(?:about|how|why)\b|"
+                            r"(?:nasıl|nasil|nedir|neden|açıkla|acikla|özetle|ozetle|anlat|düz\s+anlat|duz\s+anlat|karşılaştır|karsilastir)\b"
+                            r")",
+                            re.IGNORECASE,
+                        ),
+                        re.compile(r"(?:[.!?;]\s+|\b(?:and|then|ve|sonra)\b)", re.IGNORECASE),
+                        re.compile(
+                            r"\b(?:typo|spelling|one[- ]line|single[- ]line|rename\s+(?:this\s+|the\s+)?(?:variable|symbol|param\w*|field|label)|"
+                            r"fix\s+(?:a\s+|this\s+|the\s+)?(?:typo|spelling|comment|whitespace|formatting|indent\w*|label)|"
+                            r"yazım\s+hatas\w*|imla|tek\s+satır\w*|küçük\s+düzeltme\w*|ufak\s+düzeltme\w*)\b",
+                            re.IGNORECASE,
+                        ),
+                    )
+                    setattr(_collect_invocation_skill_hints, "_harness_guards", h_guards)
+                is_gate_phrase = bool(h_guards[0].search(scan_text))
+                if not is_gate_phrase:
+                    if h_guards[3].search(scan_text) and not _HEAVY_WORKFLOW_PROSE_RE.search(scan_text):
+                        continue
+                    if h_guards[1].search(scan_text):
+                        # Keep compound EN/TR prompts when a later clause after and/then/ve/sonra/sentence-break carries a harness build match
+                        has_action_clause = False
+                        for sep_m in h_guards[2].finditer(scan_text):
+                            clause = scan_text[sep_m.end() :].strip()
+                            if not clause:
+                                continue
+                            clause_norm = clause.replace("İ", "i").replace("ı", "i").casefold()
+                            matched_clause = (
+                                _match_hint_pattern(pat_or_rx, clause, clause_norm)
+                                if isinstance(pat_or_rx, str)
+                                else bool(pat_or_rx.search(clause))
+                            )
+                            if matched_clause:
+                                has_action_clause = True
+                                break
+                        if not has_action_clause:
+                            continue
         priority = 2 if explicit_slash else (1 if explicit_slug else 0)
         skill_candidates.append((-priority, table_idx, skill_name, rel_path, summary))
     if any(c[2] == "rustify" for c in skill_candidates):
         skill_candidates = [c for c in skill_candidates if not (c[2] == "rust-harden" and c[0] == 0)]
+    if any(c[2] == "vibecoder" for c in skill_candidates) and not _HEAVY_WORKFLOW_PROSE_RE.search(scan_text):
+        h_guards = getattr(_collect_invocation_skill_hints, "_harness_guards", None)
+        has_gate_phrase = bool(h_guards and h_guards[0].search(scan_text))
+        if not has_gate_phrase:
+            skill_candidates = [c for c in skill_candidates if not (c[2] == "harness" and c[0] == 0)]
     selected_skills = _select_tiered_hints(skill_candidates)
     matched = [(s, r, d) for _p, _i, s, r, d in selected_skills]
 

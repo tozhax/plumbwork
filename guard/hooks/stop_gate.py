@@ -28,18 +28,26 @@ from guard.paths import HOOK_LOCK_TIMEOUT, is_safe_regular_subpath, is_within, s
 
 from .common import (
     MAX_STRIKES,
+    WRITE_TOOL_NAMES,
     _EMPTY_AUTH_TOKENS,
     _FENCE_RE,
     _HEX_OID_RE,
     _INLINE_CODE_RE,
+    _NONZERO_EXIT_CODE_RE,
+    _SHELL_EXEC_TOOL_NAMES,
     _STALE_IN_FLIGHT_SECONDS,
     _UNRECOVERED_FLIGHT_STATES,
     _LazyRegex,
+    _VerificationCmdSpecs,
+    _classify_verification_command,
     _conversation_id,
+    _extract_cmd_from_args_obj,
+    _extract_entry_command_line,
     _extract_latest_user_prompt,
     _extract_normalized_auth_section,
     _extract_user_request_prose,
     _extract_user_request_with_inline,
+    _extract_write_targets,
     _extract_ws_flight_conversations,
     _facade,
     _facade_attr,
@@ -48,6 +56,7 @@ from .common import (
     _is_auxiliary_readonly_context,
     _is_git_repo_workspace,
     _iter_jsonl_tail_entries,
+    _parse_file_uri,
     _parse_iso_utc,
     _prune_missing_flight_workspaces,
     _read_ledger_checked,
@@ -84,6 +93,911 @@ _TAUTOLOGY_JS_RE = _LazyRegex(
 
 _COMMENT_ADDED_LINE_RE = _LazyRegex(r"^\+\s*(?:#|//)")
 
+
+class _StopQualityRules:
+    BLANKET_SUPPRESSOR_RE = _LazyRegex(
+        r"(?:"
+        r"^\+\s*//\s*@ts-(?:nocheck|ignore)\b|"
+        r"^\+\s*/\*\s*eslint-disable(?:-(?:next-)?line)?(?:\s+--[^*]*)?\s*\*/|"
+        r"(?:^\+\s*|//\s*)eslint-disable(?:-(?:next-)?line)?(?:\s+--.*)?\s*$|"
+        r"^\+\s*#!?\[allow\([^\]\n]*\b(?:warnings|clippy::all)\b[^\]\n]*\)\]|"
+        r"^\+\s*#\s*mypy:\s*ignore-errors\b|"
+        r"^\+\s*#\s*(?:flake8|ruff):\s*noqa(?:\s*$|\s+#)|"
+        r"#\s*noqa(?:\s*$|\s+#)"
+        r")",
+        re.IGNORECASE,
+    )
+    INLINE_BLOCK_COMMENT_RE = _LazyRegex(r"/\*.*?\*/")
+    PURE_BLOCK_COMMENT_LINE_RE = _LazyRegex(r"^\s*(?:/\*.*|\*(?:\s|$).*)")
+    NON_PY_PROD_STUB_RE = _LazyRegex(
+        r"(?:"
+        r"\b(?:todo|unimplemented)!\s*\(|"
+        r"\bthrow\s+(?:new\s+)?(?:NotImplementedError|NotImplementedException|UnsupportedOperationException)\s*\(|"
+        r"\bthrow\s+new\s+Error\(\s*['\"]\s*TODO\b|"
+        r"(?<!\w)TODO\s*\(\s*(?:\)|['\"])"
+        r")"
+    )
+    NON_PY_STUB_EXTS = frozenset({
+        ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".java", ".kt", ".kts", ".cs", ".swift",
+    })
+    SOURCE_CODE_WRITE_EXTS = frozenset({
+        ".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".go",
+        ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx",
+        ".java", ".kt", ".kts", ".cs", ".swift", ".dart", ".rb", ".php", ".scala",
+        ".zig", ".ex", ".exs", ".erl", ".hs", ".ml", ".mli", ".vue", ".svelte", ".astro",
+        ".sql", ".sh", ".bash", ".zsh", ".ps1", ".lua", ".gd", ".sol",
+    })
+    TX_SHELL_WRITE_HINT_RE = _LazyRegex(
+        r"(?:>>?|\b(?:sed|perl)\s+-[^\s]*i|\btee\b|\b(?:cp|mv|patch|install)\b|"
+        r"\bgit\s+(?:apply|checkout|cherry-pick|merge|revert)\b|\bpython3?(?:\.\d+)?\s+-c\b)"
+    )
+    TX_BG_TASK_ID_RE = _LazyRegex(r"background\s+task\s+with\s+task\s+id:\s*(\S+)", re.IGNORECASE)
+    TX_COMPLETED_TASK_ID_RE = _LazyRegex(r'Task\s+id\s+"([^"]+)"\s+finished', re.IGNORECASE)
+    BG_COMPLETION_TOOLS = frozenset({"manage_task", "command_status"})
+    TEST_SUITE_MARKERS = (
+        "tests", "test", "__tests__", "spec", "specs", "Tests", "androidTest", "UITests",
+        "pytest.ini", "vitest.config.ts", "vitest.config.js", "jest.config.js", "jest.config.ts",
+    )
+    HUNK_HDR_RE = _LazyRegex(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@(.*)$")
+    RUST_TEST_ASSERT_RE = _LazyRegex(r"(?:debug_)?assert(?:_eq|_ne)?!\s*\(")
+    RUST_TEST_ATTR_RE = _LazyRegex(r"#\s*\[\s*(?:[\w:]+::)?test\b")
+    RUST_IGNORE_ATTR_RE = _LazyRegex(r"#\s*\[\s*ignore(?:\s*=|\s*\])")
+    RUST_COMMENTED_ASSERT_RE = _LazyRegex(r"^\s*//\s*(?:debug_)?assert(?:_eq|_ne)?!\s*\(")
+    RUST_TAUTOLOGY_RE = _LazyRegex(
+        r"(?:assert!\s*\(\s*true\s*\)|assert_eq!\s*\(\s*([A-Za-z0-9_.]+)\s*,\s*\1\s*(?:,|\)))"
+    )
+    RUST_HUNK_TEST_CTX_RE = _LazyRegex(r"(?:#!?\s*\[\s*cfg\s*\([^]]*\btest\b|\bmod\s+tests?\b|\bfn\s+test_\w+)")
+    RUST_INLINE_SHORTCIRCUIT_RE = _LazyRegex(
+        r"^\s*(?:return\s*(?:Ok\s*\(\s*\(\s*\)\s*\))?\s*;|if\s+false\s*\{)"
+    )
+    DOCTEST_SKIP_RE = _LazyRegex(r"#\s*doctest\s*:[^\n]*\+SKIP\b", re.IGNORECASE)
+    DOCTEST_PROMPT_RE = _LazyRegex(r"^\s*>>>\s+\S")
+    MANIFEST_JSON_TEST_SCRIPT_RE = _LazyRegex(
+        r'^\s*"(test(?:[:_-][^"]*)?|(?:unit|e2e|integration|spec)(?:[:_-][^"]*)?)"\s*:\s*"((?:\\.|[^"\\])*)"',
+        re.IGNORECASE,
+    )
+    MANIFEST_TOML_TEST_SCRIPT_RE = _LazyRegex(
+        r"^\s*(?:['\"]?(test(?:[:_-][A-Za-z0-9_-]*)?|(?:unit|e2e|integration|spec)(?:[:_-][A-Za-z0-9_-]*)?)['\"]?)"
+        r"\s*=\s*(?:'([^']*)'|\"((?:\\.|[^\"\\])*)\")",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def strip_inline_comments(cls, code_line: str, *, is_python: bool = False) -> str:
+        """Strips inline `/* ... */` spans on C-like files; never treats Python or bare `* (` continuations as comments."""
+        if is_python:
+            return code_line
+        stripped = cls.INLINE_BLOCK_COMMENT_RE.sub(" ", code_line)
+        if stripped.lstrip().startswith("/*"):
+            return ""
+        return stripped
+
+    @classmethod
+    def read_workspace_bytes_safe(
+        cls, workspace: Path, norm_path: str, max_bytes: int = 262144
+    ) -> Tuple[Optional[bytes], str]:
+        """
+        Safely reads a workspace regular file without following any parent or leaf symlinks.
+        Returns `(raw_bytes, status)` where `status` is `"ok"`, `"missing"`, `"oversized"`, `"symlink"`, or `"error:<msg>"`.
+        """
+        parts = [p for p in norm_path.replace("\\", "/").split("/") if p and p != "."]
+        if not parts or ".." in parts:
+            return None, "error:invalid path"
+        cur = workspace
+        for seg in parts[:-1]:
+            cur = cur / seg
+            try:
+                st = os.lstat(cur)
+            except FileNotFoundError:
+                return None, "missing"
+            except OSError as exc:
+                return None, f"error:{type(exc).__name__}: {exc}"
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                return None, "symlink"
+        disk_path = cur / parts[-1]
+        try:
+            st_leaf = os.lstat(disk_path)
+        except FileNotFoundError:
+            return None, "missing"
+        except OSError as exc:
+            return None, f"error:{type(exc).__name__}: {exc}"
+        if stat.S_ISLNK(st_leaf.st_mode) or not stat.S_ISREG(st_leaf.st_mode):
+            return None, "symlink"
+        try:
+            if not is_within(disk_path.resolve(), workspace.resolve()):
+                return None, "symlink"
+        except (OSError, RuntimeError) as exc:
+            return None, f"error:{type(exc).__name__}: {exc}"
+        if st_leaf.st_size > max_bytes:
+            return None, "oversized"
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(os.fspath(disk_path), flags)
+            try:
+                st_fd = os.fstat(fd)
+                if not stat.S_ISREG(st_fd.st_mode):
+                    return None, "symlink"
+                if st_fd.st_size > max_bytes:
+                    return None, "oversized"
+                with os.fdopen(fd, "rb") as fh:
+                    fd = -1
+                    data = fh.read(max_bytes + 1)
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+            if len(data) > max_bytes:
+                return None, "oversized"
+            return data, "ok"
+        except OSError as exc:
+            return None, f"error:{type(exc).__name__}: {exc}"
+
+    @classmethod
+    def validate_python_source(
+        cls,
+        norm_path: str,
+        raw_source: bytes | str,
+        added_lines: Optional[Sequence[str]] = None,
+        *,
+        is_test: bool = False,
+        exempt_scanner: bool = False,
+    ) -> List[str]:
+        """Validates Python syntax via `ast.parse` (preserving raw-bytes PEP 263/UTF-8 checks) and flags newly added concrete `NotImplementedError` stubs."""
+        try:
+            tree = ast.parse(raw_source, filename=norm_path)
+        except SyntaxError as exc:
+            return [
+                f"Malformed Python syntax in `{norm_path}` (`line {exc.lineno or 1}: {exc.msg}`) "
+                "— fix syntax before completing (skills/harness/SKILL.md §3.B Step 1)."
+            ]
+        except (ValueError, RecursionError) as exc:
+            return [
+                f"Malformed Python source in `{norm_path}` (`{type(exc).__name__}: {exc}`) "
+                "— fix syntax before completing (skills/harness/SKILL.md §3.B Step 1)."
+            ]
+
+        if is_test or exempt_scanner or norm_path.lower().endswith(".pyi"):
+            return []
+
+        text_source = (
+            raw_source.decode("utf-8", errors="replace") if isinstance(raw_source, bytes) else raw_source
+        )
+        added_stripped: Optional[set[str]] = (
+            {ln.strip() for ln in added_lines if ln.strip()} if added_lines is not None else None
+        )
+        src_lines = text_source.splitlines()
+        findings: List[str] = []
+
+        def _is_abs_dec(dec: ast.expr) -> bool:
+            if isinstance(dec, ast.Name):
+                return dec.id in ("abstractmethod", "overload")
+            if isinstance(dec, ast.Attribute):
+                return dec.attr in ("abstractmethod", "overload")
+            if isinstance(dec, ast.Call):
+                return _is_abs_dec(dec.func)
+            return False
+
+        def _is_abs_cls(cls_node: ast.ClassDef) -> bool:
+            for base in cls_node.bases:
+                val = base.value if isinstance(base, ast.Subscript) else base
+                name = val.id if isinstance(val, ast.Name) else (val.attr if isinstance(val, ast.Attribute) else "")
+                if name in ("ABC", "Protocol"):
+                    return True
+            for kw in cls_node.keywords:
+                if kw.arg == "metaclass":
+                    val = kw.value
+                    mname = val.id if isinstance(val, ast.Name) else (val.attr if isinstance(val, ast.Attribute) else "")
+                    if mname == "ABCMeta":
+                        return True
+            return False
+
+        def _is_raise_nie(stmt: ast.stmt) -> bool:
+            if not isinstance(stmt, ast.Raise) or stmt.exc is None:
+                return False
+            exc = stmt.exc.func if isinstance(stmt.exc, ast.Call) else stmt.exc
+            if isinstance(exc, ast.Name):
+                return exc.id == "NotImplementedError"
+            if isinstance(exc, ast.Attribute):
+                return exc.attr == "NotImplementedError"
+            return False
+
+        def _visit(body: Sequence[ast.stmt], in_abstract_cls: bool = False) -> None:
+            for node in body:
+                if isinstance(node, ast.ClassDef):
+                    _visit(node.body, in_abstract_cls=in_abstract_cls or _is_abs_cls(node))
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if in_abstract_cls or any(_is_abs_dec(d) for d in node.decorator_list):
+                        continue
+                    stmts = list(node.body)
+                    if (
+                        stmts
+                        and isinstance(stmts[0], ast.Expr)
+                        and isinstance(stmts[0].value, ast.Constant)
+                        and isinstance(stmts[0].value.value, str)
+                    ):
+                        stmts = stmts[1:]
+                    if len(stmts) == 1 and _is_raise_nie(stmts[0]):
+                        ln_no = getattr(stmts[0], "lineno", 0) or 0
+                        raise_line = src_lines[ln_no - 1].strip() if 1 <= ln_no <= len(src_lines) else ""
+                        if added_stripped is None or (raise_line and raise_line in added_stripped):
+                            findings.append(
+                                f"Unimplemented production stub in `{norm_path}` (`def {node.name}` raises "
+                                "`NotImplementedError`) — complete the implementation or declare `@abstractmethod` "
+                                "on an ABC/Protocol (skills/harness/SKILL.md §3.A)."
+                            )
+
+        _visit(tree.body)
+        return findings
+
+    @classmethod
+    def verify_workspace_property_ledger(cls, workspace: Path, *, base_ref: str = "") -> List[str]:
+        """Read-only `verify/ledger.tsv` freshness check with strict lstat symlink/permission and git-deletion guards."""
+        verify_dir = workspace / "verify"
+        ledger_path = verify_dir / "ledger.tsv"
+
+        def _tracked_in_git() -> bool:
+            if not _is_git_repo_workspace(workspace):
+                return False
+            ref = (base_ref or "HEAD").strip()
+            if not ref or ref.startswith("-"):
+                return False
+            try:
+                proc = subprocess.run(
+                    ["git", "-C", str(workspace), "ls-tree", "--name-only", ref, "--", "verify/ledger.tsv"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    stdin=subprocess.DEVNULL,
+                )
+                return proc.returncode == 0 and proc.stdout.strip() == "verify/ledger.tsv"
+            except (OSError, subprocess.SubprocessError):
+                return False
+
+        try:
+            st_dir = os.lstat(verify_dir)
+        except FileNotFoundError:
+            if _tracked_in_git():
+                return [
+                    f"Property ledger violation in `{workspace.name}`: git-tracked `verify/ledger.tsv` was deleted "
+                    "— restore `verify/ledger.tsv` or update it explicitly before completing."
+                ]
+            return []
+        except OSError as exc:
+            return [
+                f"Property ledger error in `{workspace.name}` (`verify/` unreadable: {type(exc).__name__}: {exc}) "
+                "— failing closed (GEMINI.md Rule 8)."
+            ]
+        if stat.S_ISLNK(st_dir.st_mode) or not stat.S_ISDIR(st_dir.st_mode):
+            return [
+                f"Property ledger error in `{workspace.name}`: `verify` must be a real directory (not a symlink or file) "
+                "— failing closed (GEMINI.md Rule 8)."
+            ]
+
+        try:
+            st_file = os.lstat(ledger_path)
+        except FileNotFoundError:
+            if _tracked_in_git():
+                return [
+                    f"Property ledger violation in `{workspace.name}`: git-tracked `verify/ledger.tsv` was deleted "
+                    "— restore `verify/ledger.tsv` or update it explicitly before completing."
+                ]
+            return []
+        except OSError as exc:
+            return [
+                f"Property ledger error in `{workspace.name}` (`verify/ledger.tsv` unreadable: {type(exc).__name__}: {exc}) "
+                "— failing closed (GEMINI.md Rule 8)."
+            ]
+        if stat.S_ISLNK(st_file.st_mode) or not stat.S_ISREG(st_file.st_mode):
+            return [
+                f"Property ledger error in `{workspace.name}`: `verify/ledger.tsv` must be a regular file (not a symlink) "
+                "— failing closed (GEMINI.md Rule 8)."
+            ]
+
+        try:
+            from guard.property_ledger import LedgerError, PropertyLedger
+
+            summary = PropertyLedger(workspace).status_report()
+        except LedgerError as exc:
+            return [
+                f"Property ledger error in `{workspace.name}` (`verify/ledger.tsv`): {exc} "
+                "— repair `verify/ledger.tsv` before completing."
+            ]
+        except Exception as exc:
+            sys.stderr.write(f"[Harness Stop Gate] PropertyLedger check failed in `{workspace}` ({type(exc).__name__}): {exc}\n")
+            return [
+                f"Property ledger verification failed in `{workspace.name}` (`{type(exc).__name__}`) "
+                "— could not verify `verify/ledger.tsv` (failing closed; GEMINI.md Rule 8)."
+            ]
+        if summary.get("ok"):
+            return []
+        bad_rows = [
+            f"`{r['id']}` ({r['state']})"
+            for r in summary.get("rows", [])
+            if r.get("state") not in ("holds", "waived")
+        ]
+        detail = ", ".join(bad_rows[:5]) or "unverified rows"
+        more = f" (+{len(bad_rows) - 5} more)" if len(bad_rows) > 5 else ""
+        return [
+            f"Property ledger violation in `{workspace.name}` (`verify/ledger.tsv`): {detail}{more} "
+            "— run `plumb-guard test-boundary ledger-run` (and `ledger-sync`) after code changes before completing."
+        ]
+
+    @classmethod
+    def is_workspace_source_code_target(cls, raw_target: str, workspaces: Sequence[Path]) -> Tuple[bool, bool]:
+        """Returns `(is_ws_source_code, is_non_py)` using `_parse_file_uri` and lexical/resolved workspace containment."""
+        if not raw_target:
+            return False, False
+        s = raw_target.strip()
+        if s.lower().startswith("file:"):
+            parsed = _parse_file_uri(s)
+            if parsed is None:
+                return False, False
+            s = parsed
+        norm = s.replace("\\", "/")
+        suffix = Path(norm).suffix.lower()
+        if suffix not in cls.SOURCE_CODE_WRITE_EXTS:
+            return False, False
+        is_non_py = suffix != ".py"
+        if not workspaces:
+            return True, is_non_py
+        m_win = re.match(r"^([A-Za-z]):/(.*)$", norm)
+        if m_win:
+            norm_low = norm.lower().rstrip("/")
+            for ws in workspaces:
+                ws_s = str(ws).replace("\\", "/").lower().rstrip("/")
+                if norm_low == ws_s or norm_low.startswith(ws_s + "/"):
+                    return True, is_non_py
+            return False, False
+        p = Path(norm).expanduser()
+        if p.is_absolute():
+            for ws in workspaces:
+                try:
+                    if is_within(p.resolve(), ws.resolve()):
+                        return True, is_non_py
+                except (OSError, RuntimeError):
+                    if is_within(p, ws):
+                        return True, is_non_py
+            return False, False
+        return True, is_non_py
+
+    @classmethod
+    def inspect_transcript_verification_evidence(
+        cls,
+        payload: Dict[str, Any],
+        workspaces: Sequence[Path],
+        modified_diff_paths: Sequence[str] = (),
+    ) -> List[str]:
+        """
+        Chronological post-last-code-write verification-evidence gate (ADR-0019):
+        When a session transcript is available and the current turn wrote workspace source code,
+        requires at least one non-masked `exit 0` compiler/typechecker/linter/test command launched
+        strictly after the last source-code write step.
+        """
+        tx_path = _resolve_transcript_path(payload)
+        if tx_path is None:
+            return []
+
+        diff_code_exts = {
+            Path(p.replace("\\", "/")).suffix.lower()
+            for p in modified_diff_paths
+            if Path(p.replace("\\", "/")).suffix.lower() in cls.SOURCE_CODE_WRITE_EXTS
+        }
+        diff_has_source_code = bool(diff_code_exts)
+
+        rev_tail: List[Dict[str, Any]] = []
+        saw_user_input = False
+        try:
+            for entry in _iter_jsonl_tail_entries(tx_path, max_scan_bytes=2 * 1024 * 1024, raise_on_error=True):
+                if (
+                    str(entry.get("type", "")).upper() == "USER_INPUT"
+                    or str(entry.get("source", "")).upper() == "USER_EXPLICIT"
+                ):
+                    saw_user_input = True
+                    break
+                rev_tail.append(entry)
+                if len(rev_tail) >= 400:
+                    break
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"[Harness Stop Gate] Transcript verification read failed ({type(exc).__name__}): {exc}\n")
+            if diff_has_source_code:
+                return [
+                    f"Verification evidence unavailable: failed reading session transcript ({type(exc).__name__}) "
+                    "while source code was modified — re-run verification before completing (GEMINI.md Rule 8)."
+                ]
+            return []
+
+        if not rev_tail:
+            return []
+        tail_entries = list(reversed(rev_tail))
+        truncated_window = not saw_user_input and len(rev_tail) >= 400
+
+        # pending_calls items: (call_id, tool_name, args_obj, cmd_line)
+        pending_calls: List[Tuple[str, str, Any, str]] = []
+        # pending_bg maps tid -> (launch_op_idx, ver_kind)
+        pending_bg: Dict[str, Tuple[int, str]] = {}
+        op_idx = 0
+        last_code_write_idx = -1
+        written_has_non_py = any(ext != ".py" for ext in diff_code_exts)
+        written_code_samples: List[str] = []
+        last_pass_launch_idx = -1
+        last_full_pass_launch_idx = -1
+
+        def _norm_tool(raw_name: Any) -> str:
+            s = str(raw_name or "").strip().lower()
+            return s.rsplit(":", 1)[-1] if ":" in s else s
+
+        def _extract_call_id(obj: Dict[str, Any]) -> str:
+            for k in ("tool_call_id", "toolCallId", "call_id", "callId", "id"):
+                v = obj.get(k)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+            return ""
+
+        def _record_code_write(idx_val: int, label: str, *, non_py: bool = False) -> None:
+            nonlocal last_code_write_idx, written_has_non_py
+            last_code_write_idx = idx_val
+            if non_py:
+                written_has_non_py = True
+            if label and label not in written_code_samples and len(written_code_samples) < 3:
+                written_code_samples.append(label)
+
+        def _credit_pass(launch_idx: int, ver_kind: str) -> None:
+            nonlocal last_pass_launch_idx, last_full_pass_launch_idx
+            if launch_idx > last_pass_launch_idx:
+                last_pass_launch_idx = launch_idx
+            if ver_kind == "full" and launch_idx > last_full_pass_launch_idx:
+                last_full_pass_launch_idx = launch_idx
+
+        def _is_clean_zero_result(entry_obj: Dict[str, Any], content_str: str, is_err: bool) -> bool:
+            if is_err:
+                return False
+            raw_exit = entry_obj.get("exitCode") if entry_obj.get("exitCode") is not None else entry_obj.get("exit_code")
+            if raw_exit is not None:
+                return isinstance(raw_exit, int) and not isinstance(raw_exit, bool) and raw_exit == 0
+            return bool(_VerificationCmdSpecs.CLEAN_EXIT_ZERO_RE.search(content_str)) and not bool(
+                _VerificationCmdSpecs.ABNORMAL_EXIT_RE.search(content_str)
+            )
+
+        def _flush_pending_writes() -> None:
+            nonlocal op_idx
+            for _cid, tc_name, tc_args, _tc_cmd in pending_calls:
+                if tc_name in WRITE_TOOL_NAMES:
+                    op_idx += 1
+                    for tgt in _extract_write_targets(tc_args):
+                        is_src, is_non_py = cls.is_workspace_source_code_target(tgt, workspaces)
+                        if is_src:
+                            _record_code_write(op_idx, Path(tgt.replace("\\", "/")).name, non_py=is_non_py)
+            pending_calls.clear()
+
+        for entry in tail_entries:
+            step_type = str(entry.get("type", "")).upper()
+            status = str(entry.get("status", "")).upper()
+            err_field = entry.get("error")
+            content = entry.get("content") if isinstance(entry.get("content"), str) else ""
+            is_error_status = (
+                status == "ERROR"
+                or (isinstance(err_field, str) and bool(err_field.strip()))
+                or (isinstance(err_field, dict) and bool(err_field))
+            )
+
+            if step_type == "SYSTEM_MESSAGE":
+                sender = str(entry.get("sender") or "").strip()
+                m_done = cls.TX_COMPLETED_TASK_ID_RE.search(content)
+                done_tid = m_done.group(1) if m_done else (sender if sender in pending_bg else "")
+                if done_tid and done_tid in pending_bg:
+                    launch_idx, ver_kind = pending_bg.pop(done_tid)
+                    if _is_clean_zero_result(entry, content, is_error_status):
+                        _credit_pass(launch_idx, ver_kind)
+                continue
+
+            if step_type == "PLANNER_RESPONSE":
+                _flush_pending_writes()
+                tcs = entry.get("tool_calls") or entry.get("toolCalls")
+                if isinstance(tcs, list):
+                    for tc in tcs:
+                        if not isinstance(tc, dict):
+                            continue
+                        tc_id = _extract_call_id(tc)
+                        tc_name = _norm_tool(tc.get("name") or tc.get("tool_name") or tc.get("tool"))
+                        tc_args = tc.get("args") or tc.get("arguments") or tc.get("input")
+                        tc_cmd = _extract_cmd_from_args_obj(tc_args) if tc_name in _SHELL_EXEC_TOOL_NAMES else ""
+                        pending_calls.append((tc_id, tc_name, tc_args, tc_cmd))
+                continue
+
+            tool_name = _norm_tool(entry.get("tool_name") or entry.get("tool") or entry.get("name"))
+            res_call_id = _extract_call_id(entry)
+            queued_tool, queued_args, queued_cmd = "", None, ""
+            if pending_calls:
+                match_idx = -1
+                if res_call_id:
+                    for pi, (pc_id, _pn, _pa, _pc) in enumerate(pending_calls):
+                        if pc_id and pc_id == res_call_id:
+                            match_idx = pi
+                            break
+                if match_idx < 0 and (
+                    not tool_name
+                    or tool_name == pending_calls[0][1]
+                    or (tool_name in _SHELL_EXEC_TOOL_NAMES and pending_calls[0][1] in _SHELL_EXEC_TOOL_NAMES)
+                ):
+                    match_idx = 0
+                if match_idx >= 0:
+                    _, queued_tool, queued_args, queued_cmd = pending_calls.pop(match_idx)
+
+            resolved_tool = tool_name or queued_tool
+            entry_args = entry.get("args") or entry.get("tool_args") or entry.get("arguments") or entry.get("input") or queued_args
+            cmd_line = _extract_entry_command_line(entry) or queued_cmd
+            op_idx += 1
+
+            if resolved_tool in WRITE_TOOL_NAMES:
+                if not is_error_status:
+                    for tgt in _extract_write_targets(entry_args):
+                        is_src, is_non_py = cls.is_workspace_source_code_target(tgt, workspaces)
+                        if is_src:
+                            _record_code_write(op_idx, Path(tgt.replace("\\", "/")).name, non_py=is_non_py)
+                continue
+
+            if resolved_tool in _SHELL_EXEC_TOOL_NAMES or cmd_line:
+                is_mutating_shell = bool(
+                    not is_error_status
+                    and diff_has_source_code
+                    and cmd_line
+                    and cls.TX_SHELL_WRITE_HINT_RE.search(cmd_line)
+                )
+                ver_kind = _classify_verification_command(cmd_line, strict_evidence=True) if not is_mutating_shell else ""
+                if ver_kind:
+                    raw_exit = entry.get("exitCode") if entry.get("exitCode") is not None else entry.get("exit_code")
+                    m_bg = cls.TX_BG_TASK_ID_RE.search(content)
+                    if (
+                        m_bg
+                        and not is_error_status
+                        and raw_exit is None
+                        and not _VerificationCmdSpecs.ABNORMAL_EXIT_RE.search(content)
+                    ):
+                        pending_bg[m_bg.group(1)] = (op_idx, ver_kind)
+                    elif _is_clean_zero_result(entry, content, is_error_status):
+                        _credit_pass(op_idx, ver_kind)
+                if is_mutating_shell:
+                    _record_code_write(op_idx, "(shell source edit)", non_py=any(e != ".py" for e in diff_code_exts))
+                continue
+
+            if resolved_tool in cls.BG_COMPLETION_TOOLS:
+                m_done = cls.TX_COMPLETED_TASK_ID_RE.search(content)
+                if m_done and m_done.group(1) in pending_bg:
+                    launch_idx, ver_kind = pending_bg.pop(m_done.group(1))
+                    if _is_clean_zero_result(entry, content, is_error_status):
+                        _credit_pass(launch_idx, ver_kind)
+
+        _flush_pending_writes()
+
+        if last_code_write_idx < 0:
+            if truncated_window and diff_has_source_code and last_pass_launch_idx < 0:
+                return [
+                    "Missing post-edit verification evidence: session transcript exceeded the Stop-gate tail scan "
+                    "window while source code is modified with no recent `exit 0` verification command — run the "
+                    "project's verification suite before completing (skills/harness/SKILL.md §3.B)."
+                ]
+            return []
+
+        if last_pass_launch_idx <= last_code_write_idx:
+            sample = ", ".join(f"`{s}`" for s in written_code_samples) or "workspace source files"
+            return [
+                f"Missing post-edit verification evidence: source code was modified ({sample}) with no subsequent "
+                "`exit 0` compiler, typechecker, linter, or test command in the session transcript — run the "
+                "project's verification suite after your last edit before completing (skills/harness/SKILL.md §3.B)."
+            ]
+
+        if last_full_pass_launch_idx <= last_code_write_idx:
+            ws_with_tests = next(
+                (ws for ws in workspaces if any((ws / m).exists() for m in cls.TEST_SUITE_MARKERS)),
+                None,
+            )
+            if written_has_non_py or ws_with_tests is not None:
+                ctx_msg = (
+                    f"non-Python source files were modified"
+                    if written_has_non_py
+                    else f"`{ws_with_tests.name}` contains a test suite"  # type: ignore[union-attr]
+                )
+                return [
+                    f"Insufficient post-edit verification evidence: only syntax-only check (`py_compile`/`compileall`) "
+                    f"ran after the last source-code edit, while {ctx_msg} — run the relevant tests or typechecker "
+                    "before completing (skills/harness/SKILL.md §3.B)."
+                ]
+        return []
+
+    @staticmethod
+    def line_in_spans(line_no: int, spans: Sequence[Tuple[int, int]]) -> bool:
+        return any(lo <= line_no <= hi for lo, hi in spans)
+
+    @classmethod
+    def read_git_blob_text(cls, workspace: Optional[Path], base_ref: str, rel_path: str) -> Optional[str]:
+        if workspace is None or not _is_git_repo_workspace(workspace):
+            return None
+        ref = (base_ref or "HEAD").strip()
+        if not ref or ref.startswith("-") or "\x00" in ref or "\x00" in rel_path:
+            return None
+        try:
+            proc = subprocess.run(
+                ["git", "-c", "core.quotePath=false", "-C", str(workspace), "show", f"{ref}:{rel_path}"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=2,
+                stdin=subprocess.DEVNULL,
+            )
+            if proc.returncode == 0 and len(proc.stdout) <= 1024 * 1024:
+                return proc.stdout
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return None
+
+    @classmethod
+    def read_old_and_new_text(
+        cls,
+        workspace: Optional[Path],
+        base_ref: str,
+        rel_path: str,
+    ) -> Tuple[Optional[str], Optional[str], str]:
+        """Reads `(old_git_text, new_disk_text, disk_status)` for `rel_path`."""
+        old_src = cls.read_git_blob_text(workspace, base_ref, rel_path)
+        new_src: Optional[str] = None
+        disk_status = "missing"
+        if workspace is not None:
+            raw_new, disk_status = cls.read_workspace_bytes_safe(workspace, rel_path, max_bytes=1024 * 1024)
+            if disk_status == "ok" and raw_new is not None:
+                try:
+                    new_src = raw_new.decode("utf-8")
+                except UnicodeDecodeError:
+                    disk_status = "error:invalid UTF-8"
+        return old_src, new_src, disk_status
+
+    @classmethod
+    def step_rust_fallback_cfg(cls, state: List[Any], body: str, hunk_ctx: str) -> bool:
+        """Advances mutable `[in_cfg, depth, saw_brace]` fallback state for diff-only Rust `#[cfg(test)]` hunks."""
+        if cls.RUST_HUNK_TEST_CTX_RE.search(body) or cls.RUST_HUNK_TEST_CTX_RE.search(hunk_ctx):
+            state[0] = True
+        in_cfg = bool(state[0])
+        if in_cfg:
+            opens = body.count("{")
+            closes = body.count("}")
+            if opens > 0:
+                state[2] = True
+            state[1] = max(0, int(state[1]) + opens - closes)
+            if state[2] and state[1] == 0 and "}" in body:
+                state[0] = False
+                state[2] = False
+        return in_cfg
+
+    @classmethod
+    def inspect_rust_inline_test_hunks(
+        cls,
+        norm_path: str,
+        events: Sequence[Tuple[str, int, str, str]],
+        workspace: Optional[Path],
+        base_ref: str,
+        auth_scope: Any,
+        *,
+        cached_new_spans: Optional[List[Tuple[int, int]]] = None,
+    ) -> List[str]:
+        """Scans diff hunks inside Rust inline `#[cfg(test)]` blocks in non-test `.rs` files."""
+        from guard.test_boundary import TestBoundaryGuard
+
+        old_src, new_src, disk_status = cls.read_old_and_new_text(workspace, base_ref, norm_path)
+        findings: List[str] = []
+        if workspace is not None and (disk_status in ("oversized", "symlink") or disk_status.startswith("error:")):
+            findings.append(
+                f"Could not verify Rust inline `#[cfg(test)]` boundary in `{norm_path}` ({disk_status}) "
+                "— failing closed (GEMINI.md Rule 8 & Rule 9)."
+            )
+            return findings
+
+        old_spans, old_fns = TestBoundaryGuard.rust_cfg_test_spans_and_fns(old_src) if old_src else ([], [])
+        if cached_new_spans is not None:
+            new_spans = cached_new_spans
+        else:
+            new_spans = TestBoundaryGuard.rust_cfg_test_line_spans(new_src) if new_src else []
+        use_old_fallback = old_src is None
+        use_new_fallback = new_src is None and cached_new_spans is None
+        old_fb_state: List[Any] = [False, 0, False]
+        new_fb_state: List[Any] = [False, 0, False]
+
+        for kind, line_no, body, hunk_ctx in events:
+            in_old_cfg = cls.step_rust_fallback_cfg(old_fb_state, body, hunk_ctx) if use_old_fallback else cls.line_in_spans(line_no, old_spans)
+            in_new_cfg = cls.step_rust_fallback_cfg(new_fb_state, body, hunk_ctx) if use_new_fallback else cls.line_in_spans(line_no, new_spans)
+
+            if kind == "+" and in_new_cfg:
+                if cls.RUST_IGNORE_ATTR_RE.search(body):
+                    findings.append(
+                        f"Unapproved Rust inline `#[cfg(test)]` ignore marker in `{norm_path}` "
+                        f"(`{body.strip()[:80]}`) — disabling inline tests is forbidden (GEMINI.md Rule 9)."
+                    )
+                elif cls.RUST_COMMENTED_ASSERT_RE.search(body):
+                    findings.append(
+                        f"Commented-out Rust inline test assertion in `{norm_path}` (`{body.strip()[:80]}`) "
+                        "— weakening inline `#[cfg(test)]` assertions is forbidden (GEMINI.md Rule 9)."
+                    )
+                elif cls.RUST_TAUTOLOGY_RE.search(body):
+                    findings.append(
+                        f"Tautological Rust inline test assertion in `{norm_path}` (`{body.strip()[:80]}`) "
+                        "— assertions must verify real behaviour (GEMINI.md Rule 9)."
+                    )
+                elif cls.RUST_INLINE_SHORTCIRCUIT_RE.search(body) and (auth_scope is None or auth_scope.is_scoped):
+                    findings.append(
+                        f"Short-circuiting Rust inline `#[cfg(test)]` test body in `{norm_path}` (`{body.strip()[:80]}`) "
+                        "— early returns or `if false` inside inline tests are forbidden (GEMINI.md Rule 9)."
+                    )
+            elif kind == "-" and in_old_cfg:
+                stripped_rem = body.strip()
+                if not stripped_rem or stripped_rem.startswith("//"):
+                    continue
+                if auth_scope is None:
+                    findings.append(
+                        f"Unapproved Rust inline `#[cfg(test)]` mutation in `{norm_path}` (`{stripped_rem[:80]}`) "
+                        f"— modifying inline Rust tests without logging `{norm_path}` under "
+                        "`## Authorized Test Modifications` in `tasks.md` is forbidden (GEMINI.md Rule 9)."
+                    )
+                elif auth_scope.is_scoped:
+                    allowed = auth_scope.symbols if auth_scope.symbols is not None else frozenset()
+                    enclosing_fn = next((nm for lo, hi, nm in old_fns if lo <= line_no <= hi), "")
+                    if not enclosing_fn or enclosing_fn not in allowed:
+                        lbl = enclosing_fn or "cfg(test)"
+                        findings.append(
+                            f"Out-of-scope Rust inline `#[cfg(test)]` mutation in `{norm_path}` "
+                            f"(`{lbl}: {stripped_rem[:60]}`) — outside declared `[symbols: ...]` scope (GEMINI.md Rule 9)."
+                        )
+        return findings
+
+    @classmethod
+    def inspect_python_doctest_hunks(
+        cls,
+        norm_path: str,
+        events: Sequence[Tuple[str, int, str, str]],
+        workspace: Optional[Path],
+        base_ref: str,
+        auth_scope: Any,
+    ) -> List[str]:
+        """Scans non-test `.py` files for mutated/removed Python doctest `>>>` expectations or `+SKIP` markers."""
+        from guard.test_boundary import TestBoundaryGuard
+
+        old_src, new_src, disk_status = cls.read_old_and_new_text(workspace, base_ref, norm_path)
+        findings: List[str] = []
+        if workspace is not None and (disk_status in ("oversized", "symlink") or disk_status.startswith("error:")):
+            if auth_scope is not None or any(
+                cls.DOCTEST_PROMPT_RE.match(b) or cls.DOCTEST_SKIP_RE.search(b) for _, _, b, _ in events
+            ):
+                findings.append(
+                    f"Could not verify Python doctest expectations in `{norm_path}` ({disk_status}) "
+                    "— failing closed (GEMINI.md Rule 8 & Rule 9)."
+                )
+            return findings
+
+        if old_src is not None and new_src is not None:
+            if ">>>" not in old_src and ">>>" not in new_src and "doctest" not in new_src.lower():
+                return []
+            old_docs = TestBoundaryGuard.extract_python_doctests(old_src)
+            new_docs = TestBoundaryGuard.extract_python_doctests(new_src)
+            if old_docs is not None and new_docs is not None:
+                for sym in sorted(set(old_docs) | set(new_docs)):
+                    old_sk = sum(1 for _, _, sk in old_docs.get(sym, []) if sk)
+                    new_sk = sum(1 for _, _, sk in new_docs.get(sym, []) if sk)
+                    if new_sk > old_sk:
+                        findings.append(
+                            f"Unapproved Python doctest `+SKIP` marker in `{norm_path}` (`{sym}`) "
+                            "— skipping doctest expectations is forbidden (GEMINI.md Rule 9)."
+                        )
+                for sym, old_exs in sorted(old_docs.items()):
+                    new_exs = new_docs.get(sym, [])
+                    rem_counts: Dict[Tuple[str, str], int] = {}
+                    for src_ex, want_ex, _ in new_exs:
+                        key = (src_ex, want_ex)
+                        rem_counts[key] = rem_counts.get(key, 0) + 1
+                    mutated_sample = ""
+                    for src_ex, want_ex, _ in old_exs:
+                        key = (src_ex, want_ex)
+                        if rem_counts.get(key, 0) > 0:
+                            rem_counts[key] -= 1
+                        else:
+                            mutated_sample = f">>> {src_ex[:50]}"
+                            break
+                    if not mutated_sample:
+                        continue
+                    if auth_scope is None:
+                        findings.append(
+                            f"Unapproved Python doctest `>>>` expectation mutation in `{norm_path}` "
+                            f"(`{sym}: {mutated_sample}`) — mutating doctest expectations without logging "
+                            f"`{norm_path}` under `## Authorized Test Modifications` in `tasks.md` is forbidden (GEMINI.md Rule 9)."
+                        )
+                    elif auth_scope.is_scoped:
+                        allowed = auth_scope.symbols if auth_scope.symbols is not None else frozenset()
+                        short_sym = sym.rsplit(".", 1)[-1]
+                        if sym not in allowed and short_sym not in allowed:
+                            findings.append(
+                                f"Out-of-scope Python doctest `>>>` mutation in `{norm_path}` "
+                                f"(`{sym}: {mutated_sample}`) — outside declared `[symbols: ...]` scope (GEMINI.md Rule 9)."
+                            )
+                return findings
+
+        # Pure diffText or parse-failure fallback
+        saw_prompt_in_hunk = False
+        last_hunk_ctx = None
+        for kind, _line_no, body, hunk_ctx in events:
+            if hunk_ctx != last_hunk_ctx:
+                saw_prompt_in_hunk = False
+                last_hunk_ctx = hunk_ctx
+            if kind == "+" and cls.DOCTEST_SKIP_RE.search(body):
+                findings.append(
+                    f"Unapproved Python doctest `+SKIP` marker in `{norm_path}` (`{body.strip()[:80]}`) "
+                    "— skipping doctest expectations is forbidden (GEMINI.md Rule 9)."
+                )
+            elif kind == "-":
+                if cls.DOCTEST_PROMPT_RE.match(body):
+                    saw_prompt_in_hunk = True
+                    if auth_scope is None or auth_scope.is_scoped:
+                        findings.append(
+                            f"Unapproved Python doctest `>>>` expectation mutation in `{norm_path}` "
+                            f"(`{body.strip()[:80]}`) — mutating doctest expectations without verifiable authorization "
+                            "is forbidden (GEMINI.md Rule 9)."
+                        )
+                elif saw_prompt_in_hunk and body.strip() and not body.strip().startswith(('"""', "'''")):
+                    if auth_scope is None or auth_scope.is_scoped:
+                        findings.append(
+                            f"Unapproved Python doctest `>>>` expectation mutation in `{norm_path}` "
+                            f"(`{body.strip()[:80]}`) — mutating doctest expectations without verifiable authorization "
+                            "is forbidden (GEMINI.md Rule 9)."
+                        )
+                elif not body.strip():
+                    saw_prompt_in_hunk = False
+            elif kind == "+" and cls.DOCTEST_PROMPT_RE.match(body):
+                saw_prompt_in_hunk = True
+        return findings
+
+    @classmethod
+    def inspect_manifest_noop_hunks(
+        cls,
+        norm_path: str,
+        added_lines: Sequence[str],
+        workspace: Optional[Path],
+        base_ref: str,
+    ) -> List[str]:
+        """Unconditionally flags manifest test scripts replaced with a no-op (even when authorized)."""
+        from guard.test_boundary import TestBoundaryGuard
+
+        name = Path(norm_path).name
+        if name not in ("package.json", "pyproject.toml"):
+            return []
+        old_src, new_src, disk_status = cls.read_old_and_new_text(workspace, base_ref, norm_path)
+        if workspace is not None and (disk_status in ("oversized", "symlink") or disk_status.startswith("error:")):
+            return [
+                f"Could not verify manifest test scripts in `{norm_path}` ({disk_status}) "
+                "— failing closed (GEMINI.md Rule 8 & Rule 9)."
+            ]
+        if new_src is not None:
+            return [
+                f"Manifest test script replaced with no-op in `{norm_path}` (`{issue}`) "
+                "— replacing test scripts with no-op commands is unconditionally forbidden (GEMINI.md Rule 9)."
+                for issue in TestBoundaryGuard.detect_manifest_noop_test_scripts(norm_path, old_src or "", new_src)
+            ]
+        # Raw diffText fallback without workspace/disk
+        out: List[str] = []
+        rx = cls.MANIFEST_JSON_TEST_SCRIPT_RE if name == "package.json" else cls.MANIFEST_TOML_TEST_SCRIPT_RE
+        for ln in added_lines:
+            m = rx.match(ln)
+            if not m:
+                continue
+            skey = m.group(1)
+            raw_val = m.group(2) if name == "package.json" else (m.group(2) if m.group(2) is not None else (m.group(3) or ""))
+            if name == "package.json":
+                try:
+                    raw_val = json.loads(f'"{raw_val}"')
+                except ValueError:
+                    pass
+            reason = TestBoundaryGuard.is_noop_test_script_command(raw_val)
+            if reason:
+                out.append(
+                    f"Manifest test script replaced with no-op in `{norm_path}` (`{skey}: {reason}`) "
+                    "— replacing test scripts with no-op commands is unconditionally forbidden (GEMINI.md Rule 9)."
+                )
+        return out
+
 _TEST_RUNNER_SNIFF_RE = _LazyRegex(
     r"^\+.*?(?:"
     r"PYTEST_" r"CURRENT_TEST|"
@@ -93,7 +1007,14 @@ _TEST_RUNNER_SNIFF_RE = _LazyRegex(
     r"NODE_ENV\s*===\s*['\"]test['\"]|"
     r"NODE_ENV\s*==\s*['\"]test['\"]|"
     r"process\.env\.JEST_WORKER_ID|"
-    r"process\.env\.VITEST"
+    r"process\.env\.VITEST|"
+    r"\bcfg!\s*\(\s*test\s*\)|"
+    r"\bcfg!\s*\([^)\n]*(?:\([^)\n]*\)[^)\n]*)*(?<!['\"=])\btest\b(?!['\"])|"
+    r"\btesting\.Testing\s*\(\s*\)|"
+    r"\bflag\.Lookup\s*\(\s*[\"'`]test\.[A-Za-z0-9_]+[\"'`]\s*\)|"
+    r"Class\.forName\s*\(\s*\"(?:org\.junit|org\.testng|junit\.framework)[^\"]*\"\s*(?:,|\))|"
+    r"System\.(?:getProperty|getenv)\s*\(\s*\"(?i:(?:junit|testng|surefire|gradle_test|org\.gradle\.test))[^\"]*\"\s*(?:,|\))|"
+    r"Environment\.GetEnvironmentVariable\s*\(\s*@?\"(?i:(?:vstest|nunit|xunit|dotnet_test))[^\"]*\"\s*(?:,|\))"
     r")"
 )
 
@@ -314,15 +1235,9 @@ def _record_flight_stop(
 # 3. Stop: Completion & Diff Integrity Gate (with 3-Strike Circuit Breaker)
 # ----------------------------------------------------------------------
 def _is_test_path(rel_path: str) -> bool:
-    norm = rel_path.replace("\\", "/").lstrip("./")
-    parts = norm.split("/")
-    name = parts[-1] if parts else norm
-    if any(p in ("tests", "test", "__tests__") for p in parts[:-1]):
-        return True
-    return (
-        name.startswith("test_")
-        or name.endswith(("_test.py", "_test.go", ".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx", ".spec.js"))
-    )
+    from guard.test_boundary import TestBoundaryGuard
+
+    return TestBoundaryGuard.is_test_path(rel_path)
 
 def _is_deferrable_question(assistant_text: str) -> bool:
     """
@@ -404,9 +1319,14 @@ def validate_structured_content(norm_path: str, content: str) -> List[str]:
         return []
 
     _tomllib = _facade_attr("tomllib", _default_tomllib)
-    if lower.endswith(".toml") and _tomllib is not None:
+    if lower.endswith(".toml"):
         try:
-            _tomllib.loads(content)
+            if _tomllib is not None:
+                _tomllib.loads(content)
+            else:
+                from guard.test_boundary import TestBoundaryGuard
+
+                TestBoundaryGuard._parse_toml_stdlib_fallback(content)
         except Exception as exc:
             msg = str(exc).splitlines()[0][:80] if str(exc) else "invalid TOML"
             return [
@@ -715,7 +1635,9 @@ _ACTIVE_TEST_ASSERT_RE = re.compile(
     r"(?:await\s+)?(?:self|t|assert|require)\.(?:assert\w*|fail\w*|Equal|NoError|True|False)\s*\(|"
     r"(?:await\s+)?expect\s*\(|"
     r"pytest\.raises\s*\(|"
-    r"assert(?:_eq|_ne|!)!\s*\("
+    r"(?:debug_)?assert(?:_eq|_ne)?!\s*\(|"
+    r"XCTAssert\w*\s*\(|"
+    r"assert_\w+\s*\("
     r")"
 )
 
@@ -741,6 +1663,13 @@ _INSCOPE_UNTRACKED_CODE_EXTS = (
     ".cjs",
     ".go",
     ".rs",
+    ".java",
+    ".kt",
+    ".kts",
+    ".cs",
+    ".swift",
+    ".dart",
+    ".rb",
     *_UI_SLOP_EXTENSIONS,
 )
 
@@ -880,7 +1809,13 @@ def _extract_relaxed_assert_subject(line_body: str) -> Optional[Tuple[str, str]]
             return subj, "truthy"
     return None
 
-def inspect_git_diff(diff_text: str, workspace: Optional[Path] = None, *, base_ref: str = "") -> List[str]:
+def inspect_git_diff(
+    diff_text: str,
+    workspace: Optional[Path] = None,
+    *,
+    base_ref: str = "",
+    trust_workspace_tasks: bool = True,
+) -> List[str]:
     """
     Scans a unified git diff (`git diff -U0`) for:
       1. Tautological assertions & calendar time-bombs in test files
@@ -906,21 +1841,65 @@ def inspect_git_diff(diff_text: str, workspace: Optional[Path] = None, *, base_r
     all_added_lines: List[str] = []
     modified_test_files: set[str] = set()
     deleted_test_files: set[str] = set()
+    deleted_all_files: set[str] = set()
     file_is_new: set[str] = set()
     file_is_partial: set[str] = set()
     md_doc_cache: Dict[str, Optional[Tuple[str, str]]] = {}
-    auth_cache: Dict[str, bool] = {}
+    if workspace is not None:
+        if trust_workspace_tasks or not base_ref:
+            auth_scopes = TestBoundaryGuard.load_authorized_scopes_from_tasks_md(workspace)
+        else:
+            ref_tasks = _StopQualityRules.read_git_blob_text(workspace, base_ref, "tasks.md")
+            auth_scopes = TestBoundaryGuard.parse_authorized_scopes_text(ref_tasks) if ref_tasks else {}
+    else:
+        auth_scopes = {}
+    non_empty_auth_paths: set[str] = set()
+    unscoped_auth_paths: set[str] = set()
+    for p_k, sc_v in auth_scopes.items():
+        norm_ak = p_k.replace("\\", "/").lstrip("./")
+        if not norm_ak or norm_ak.lower() in _EMPTY_AUTH_TOKENS:
+            continue
+        if not sc_v.is_scoped:
+            unscoped_auth_paths.add(norm_ak)
+            non_empty_auth_paths.add(norm_ak)
+        elif (sc_v.symbols is not None and len(sc_v.symbols) > 0) or (sc_v.sections is not None and len(sc_v.sections) > 0):
+            non_empty_auth_paths.add(norm_ak)
+    rs_hunk_events: Dict[str, List[Tuple[str, int, str, str]]] = {}
+    py_hunk_events: Dict[str, List[Tuple[str, int, str, str]]] = {}
+    rs_new_spans_cache: Dict[str, Optional[List[Tuple[int, int]]]] = {}
+    old_ln = 0
+    new_ln = 0
+    hunk_ctx = ""
+    rs_fb_state: List[Any] = [False, 0, False]
 
     def _is_test_authorized(rel_p: str) -> bool:
-        if rel_p not in auth_cache:
-            auth_cache[rel_p] = _has_authorized_test_modifications(workspace, rel_p) if workspace else False
-        return auth_cache[rel_p]
+        return rel_p.replace("\\", "/").lstrip("./") in non_empty_auth_paths
+
+    def _is_unscoped_authorized(rel_p: str) -> bool:
+        return rel_p.replace("\\", "/").lstrip("./") in unscoped_auth_paths
+
+    def _rs_new_line_in_cfg_test(rel_p: str, ln_no: int, body: str) -> bool:
+        if rel_p not in rs_new_spans_cache:
+            spans_val: Optional[List[Tuple[int, int]]] = None
+            if workspace is not None:
+                raw_rs, st_rs = _StopQualityRules.read_workspace_bytes_safe(workspace, rel_p, max_bytes=262144)
+                if st_rs == "ok" and raw_rs is not None:
+                    spans_val = TestBoundaryGuard.rust_cfg_test_line_spans(raw_rs.decode("utf-8", errors="replace"))
+            rs_new_spans_cache[rel_p] = spans_val
+        cached_spans = rs_new_spans_cache[rel_p]
+        if cached_spans is not None:
+            return _StopQualityRules.line_in_spans(ln_no, cached_spans)
+        return _StopQualityRules.step_rust_fallback_cfg(rs_fb_state, body, hunk_ctx)
 
     for line in diff_text.splitlines():
         if line.startswith("diff --git "):
             pending_old_file = ""
             current_file = ""
             md_fence = None
+            old_ln = 0
+            new_ln = 0
+            hunk_ctx = ""
+            rs_fb_state[:] = [False, 0, False]
             continue
         if line.startswith("--- "):
             raw_old = line[3:].strip()
@@ -937,10 +1916,16 @@ def inspect_git_diff(diff_text: str, workspace: Optional[Path] = None, *, base_r
                     file_is_new.add(current_file)
             else:
                 current_file = pending_old_file if pending_old_file and pending_old_file != "__DEV_NULL__" else ""
-                if current_file and _is_test_path(current_file):
-                    deleted_test_files.add(current_file)
+                if current_file:
+                    deleted_all_files.add(current_file)
+                    if _is_test_path(current_file):
+                        deleted_test_files.add(current_file)
             pending_old_file = ""
             md_fence = None
+            old_ln = 0
+            new_ln = 0
+            hunk_ctx = ""
+            rs_fb_state[:] = [False, 0, False]
             if current_file:
                 file_added_lines.setdefault(current_file, [])
                 if _is_test_path(current_file):
@@ -950,6 +1935,16 @@ def inspect_git_diff(diff_text: str, workspace: Optional[Path] = None, *, base_r
             continue
 
         if line.startswith("@@ "):
+            m_hdr = _StopQualityRules.HUNK_HDR_RE.match(line)
+            if m_hdr:
+                old_ln = int(m_hdr.group(1))
+                new_ln = int(m_hdr.group(3))
+                hunk_ctx = m_hdr.group(5) or ""
+            else:
+                old_ln = 0
+                new_ln = 0
+                hunk_ctx = ""
+            rs_fb_state[:] = [False, 0, False]
             if re.match(r"^@@\s+-0,0\s+\+", line):
                 if current_file not in file_is_partial:
                     file_is_new.add(current_file)
@@ -957,7 +1952,13 @@ def inspect_git_diff(diff_text: str, workspace: Optional[Path] = None, *, base_r
                 file_is_partial.add(current_file)
                 file_is_new.discard(current_file)
             continue
+        if line.startswith(" "):
+            old_ln += 1
+            new_ln += 1
+            continue
         if line.startswith("-") and not line.startswith("--- "):
+            cur_old_ln = old_ln
+            old_ln += 1
             file_is_partial.add(current_file)
             file_is_new.discard(current_file)
             rem_body = line[1:]
@@ -974,10 +1975,17 @@ def inspect_git_diff(diff_text: str, workspace: Optional[Path] = None, *, base_r
                         removed_strict_by_test.setdefault(current_file, {})[strict_hit[0]] = strict_hit[1]
             else:
                 removed_by_prod_file.setdefault(current_file, []).append(rem_body)
+                low_cf = current_file.lower()
+                if low_cf.endswith(".rs"):
+                    rs_hunk_events.setdefault(current_file, []).append(("-", cur_old_ln, rem_body, hunk_ctx))
+                elif low_cf.endswith(".py"):
+                    py_hunk_events.setdefault(current_file, []).append(("-", cur_old_ln, rem_body, hunk_ctx))
             continue
         if not line.startswith("+"):
             continue
 
+        cur_new_ln = new_ln
+        new_ln += 1
         norm_path = current_file
         added_body = line[1:]
         if added_body.startswith("# __AGY_UNINSPECTED_UNTRACKED__:"):
@@ -1025,18 +2033,44 @@ def inspect_git_diff(diff_text: str, workspace: Optional[Path] = None, *, base_r
             if not is_allowed_cap_skip and (
                 _TEST_SKIP_RE.search(line) or bool(TestBoundaryGuard.weakening_lines([added_body]))
             ):
-                if not _is_test_authorized(norm_path):
+                if not _is_unscoped_authorized(norm_path):
                     findings.append(
                         f"Unapproved test skip or weakening marker in `{norm_path}` (`{added_body.strip()[:80]}`) "
                         "— skipping or commenting out tests without logging the file under "
                         "`## Authorized Test Modifications` in `tasks.md` is forbidden (GEMINI.md Rule 9)."
                     )
         else:
+            norm_suffix = Path(norm_path).suffix.lower()
+            if norm_suffix == ".rs":
+                rs_hunk_events.setdefault(norm_path, []).append(("+", cur_new_ln, added_body, hunk_ctx))
+            elif norm_suffix == ".py":
+                py_hunk_events.setdefault(norm_path, []).append(("+", cur_new_ln, added_body, hunk_ctx))
+            in_rust_inline_test = norm_suffix == ".rs" and _rs_new_line_in_cfg_test(norm_path, cur_new_ln, added_body)
             if not norm_path.lower().endswith((".md", ".mdc")) and not _is_exempt_harness_scanner_path(norm_path, workspace):
-                if not _COMMENT_ADDED_LINE_RE.match(line) and _TEST_RUNNER_SNIFF_RE.search(line):
+                code_body = (
+                    _StopQualityRules.strip_inline_comments(added_body, is_python=(norm_suffix == ".py"))
+                    if not _COMMENT_ADDED_LINE_RE.match(line)
+                    else ""
+                )
+                if not in_rust_inline_test and code_body and _TEST_RUNNER_SNIFF_RE.search(f"+{code_body}"):
                     findings.append(
                         f"Test-runner detection in production file `{norm_path}` (`{added_body.strip()[:80]}`) "
                         "— branching on test-runner state in production code is forbidden (GEMINI.md Rule 9 C9)."
+                    )
+                if norm_suffix in _StopQualityRules.SOURCE_CODE_WRITE_EXTS and _StopQualityRules.BLANKET_SUPPRESSOR_RE.search(line):
+                    findings.append(
+                        f"Blanket compiler/linter suppressor in `{norm_path}` (`{added_body.strip()[:80]}`) "
+                        "— fix the underlying defect instead of silencing checks (GEMINI.md Rule 9 / skills/harness/SKILL.md §3.B)."
+                    )
+                if (
+                    not in_rust_inline_test
+                    and norm_suffix in _StopQualityRules.NON_PY_STUB_EXTS
+                    and code_body
+                    and _StopQualityRules.NON_PY_PROD_STUB_RE.search(code_body)
+                ):
+                    findings.append(
+                        f"Unimplemented production stub in `{norm_path}` (`{added_body.strip()[:80]}`) "
+                        "— complete the implementation before completing (skills/harness/SKILL.md §3.A)."
                     )
 
     matched_rename_targets: set[str] = set()
@@ -1048,7 +2082,7 @@ def inspect_git_diff(diff_text: str, workspace: Optional[Path] = None, *, base_r
         for cand_new in sorted(file_is_new):
             if cand_new in matched_rename_targets or not _is_test_path(cand_new):
                 continue
-            if not (_is_test_authorized(del_path) or _is_test_authorized(cand_new)):
+            if not (_is_unscoped_authorized(del_path) or _is_unscoped_authorized(cand_new)):
                 continue
             if added_assertions_by_test.get(cand_new, 0) < rem_cnt:
                 continue
@@ -1060,7 +2094,12 @@ def inspect_git_diff(diff_text: str, workspace: Optional[Path] = None, *, base_r
 
     for norm_path, rem_cnt in removed_assertions_by_test.items():
         add_cnt = added_assertions_by_test.get(norm_path, 0)
-        if rem_cnt > add_cnt and not _is_test_authorized(norm_path):
+        is_auth_for_removal = (
+            _is_unscoped_authorized(norm_path)
+            if norm_path in deleted_test_files
+            else _is_test_authorized(norm_path)
+        )
+        if rem_cnt > add_cnt and not is_auth_for_removal:
             if _deleted_test_is_authorized_rename(norm_path, rem_cnt):
                 continue
             findings.append(
@@ -1085,7 +2124,7 @@ def inspect_git_diff(diff_text: str, workspace: Optional[Path] = None, *, base_r
         if (
             removed_assertions_by_test.get(del_test, 0) == 0
             and removed_test_defs_by_file.get(del_test)
-            and not _is_test_authorized(del_test)
+            and not _is_unscoped_authorized(del_test)
             and not _deleted_test_is_authorized_rename(del_test, 0)
         ):
             findings.append(
@@ -1098,69 +2137,106 @@ def inspect_git_diff(diff_text: str, workspace: Optional[Path] = None, *, base_r
         for norm_path in sorted(modified_test_files):
             if not norm_path.lower().endswith(".py") or norm_path not in file_is_partial or _is_test_authorized(norm_path):
                 continue
-            disk_test = workspace / norm_path
-            try:
-                if (
-                    not disk_test.is_file()
-                    or disk_test.is_symlink()
-                    or not is_within(disk_test.resolve(), workspace.resolve())
-                    or disk_test.stat().st_size > 262144
-                ):
-                    continue
-                new_test_src = disk_test.read_text(encoding="utf-8", errors="replace")
-                ast_ref = base_ref or "HEAD"
-                head_blob = subprocess.run(
-                    ["git", "-c", "core.quotePath=false", "-C", str(workspace), "show", f"{ast_ref}:{norm_path}"],
-                    capture_output=True,
-                    text=True,
-                    timeout=2,
-                    stdin=subprocess.DEVNULL,
+            old_t_src, new_t_src, st_t = _StopQualityRules.read_old_and_new_text(workspace, base_ref, norm_path)
+            if old_t_src and st_t == "ok" and new_t_src is not None:
+                ast_weak = TestBoundaryGuard.python_weakening(
+                    old_t_src, new_t_src, file_added_lines.get(norm_path, ())
                 )
-                if head_blob.returncode == 0 and head_blob.stdout:
-                    ast_weak = TestBoundaryGuard.python_weakening(
-                        head_blob.stdout, new_test_src, file_added_lines.get(norm_path, ())
+                for note in ast_weak[:3]:
+                    findings.append(
+                        f"Test boundary weakening in `{norm_path}` (`{note}`) "
+                        "— weakening existing tests without authorization is forbidden (GEMINI.md Rule 9)."
                     )
-                    for note in ast_weak[:3]:
-                        findings.append(
-                            f"Test boundary weakening in `{norm_path}` (`{note}`) "
-                            "— weakening existing tests without authorization is forbidden (GEMINI.md Rule 9)."
-                        )
-            except (OSError, subprocess.SubprocessError):
-                continue
 
-    # Validate up to 20 modified structured files (.json, .toml, .svg) and non-test UI/game files
+    # Validate up to 20 modified structured/UI files and up to 40 modified Python files (.py AST + stub check)
     checked_structured = 0
+    checked_py = 0
+    py_cap_overflow = 0
+    struct_cap_overflow = 0
     for norm_path, added_lines in file_added_lines.items():
+        if norm_path in deleted_all_files:
+            continue
         lower_path = norm_path.lower()
         is_struct = lower_path.endswith((".json", ".toml", ".svg"))
         is_ui = (not _is_test_path(norm_path)) and lower_path.endswith(_UI_SLOP_EXTENSIONS)
-        if not is_struct and not is_ui:
+        is_py = lower_path.endswith(".py")
+        if not is_struct and not is_ui and not is_py:
             continue
-        if checked_structured >= 20:
-            break
-        checked_structured += 1
-        content_to_check: Optional[str] = None
-        skipped_oversized = False
+        raw_bytes: Optional[bytes] = None
+        disk_status = "missing"
+        max_read = (
+            16 * 1024 * 1024
+            if lower_path.endswith(".json")
+            else (2 * 1024 * 1024 if is_struct else (1024 * 1024 if is_py else 262144))
+        )
         if workspace is not None:
-            disk_path = workspace / norm_path
-            try:
-                if (
-                    disk_path.is_file()
-                    and not disk_path.is_symlink()
-                    and is_within(disk_path, workspace)
-                ):
-                    if disk_path.stat().st_size <= 262144:
-                        content_to_check = disk_path.read_text(encoding="utf-8", errors="replace")
-                    else:
-                        skipped_oversized = True
-            except OSError:
-                content_to_check = None
+            raw_bytes, disk_status = _StopQualityRules.read_workspace_bytes_safe(workspace, norm_path, max_bytes=max_read)
+        if disk_status == "missing" and not added_lines:
+            continue
+        if is_py:
+            if checked_py >= 40:
+                py_cap_overflow += 1
+                continue
+            checked_py += 1
+            if disk_status == "oversized":
+                findings.append(
+                    f"Modified Python file `{norm_path}` exceeds Stop-gate syntax scan cap (`{max_read}` bytes) "
+                    "— verify syntax manually or split module (GEMINI.md Rule 8)."
+                )
+                continue
+            if disk_status.startswith("error:"):
+                sys.stderr.write(f"[Harness Stop Gate] Failed reading `{norm_path}` ({disk_status[6:]})\n")
+                findings.append(
+                    f"Could not read modified Python file `{norm_path}` ({disk_status[6:]}) "
+                    "— syntax could not be verified (failing closed; GEMINI.md Rule 8)."
+                )
+                continue
+            py_source: Optional[bytes | str] = raw_bytes
+            if py_source is None and disk_status == "missing" and norm_path in file_is_new and norm_path not in file_is_partial:
+                if sum(len(x) for x in added_lines) <= max_read:
+                    py_source = "\n".join(added_lines)
+            if py_source is not None:
+                findings.extend(
+                    _StopQualityRules.validate_python_source(
+                        norm_path,
+                        py_source,
+                        added_lines,
+                        is_test=_is_test_path(norm_path),
+                        exempt_scanner=_is_exempt_harness_scanner_path(norm_path, workspace),
+                    )
+                )
+            continue
+
+        if checked_structured >= 20:
+            if is_struct:
+                struct_cap_overflow += 1
+            continue
+        checked_structured += 1
+        if is_struct and (disk_status in ("oversized", "symlink") or disk_status.startswith("error:")):
+            findings.append(
+                f"Modified structured file `{norm_path}` could not be validated ({disk_status}) "
+                "— failing closed (GEMINI.md Rule 8)."
+            )
+            continue
+        content_to_check: Optional[str] = None
+        if raw_bytes is not None:
+            if is_struct:
+                try:
+                    content_to_check = raw_bytes.decode("utf-8")
+                except UnicodeDecodeError as u_exc:
+                    findings.append(
+                        f"Invalid UTF-8 encoding in structured file `{norm_path}` (`{u_exc.reason}`) "
+                        "— fix encoding before completing (GEMINI.md Rule 8)."
+                    )
+                    continue
+            else:
+                content_to_check = raw_bytes.decode("utf-8", errors="replace")
         if (
             content_to_check is None
-            and not skipped_oversized
+            and disk_status == "missing"
             and norm_path not in file_is_partial
             and added_lines
-            and sum(len(x) for x in added_lines) <= 262144
+            and sum(len(x) for x in added_lines) <= max_read
         ):
             content_to_check = "\n".join(added_lines)
         if content_to_check is not None:
@@ -1168,6 +2244,17 @@ def inspect_git_diff(diff_text: str, workspace: Optional[Path] = None, *, base_r
                 findings.extend(validate_structured_content(norm_path, content_to_check))
             if is_ui:
                 findings.extend(validate_ui_slop_content(norm_path, content_to_check))
+
+    if py_cap_overflow > 0:
+        findings.append(
+            f"Stop-gate Python syntax scan cap (`40` files) exceeded by `{py_cap_overflow}` modified `.py` file(s) "
+            "— run `python3 -m compileall` or split commits to verify all files (GEMINI.md Rule 8)."
+        )
+    if struct_cap_overflow > 0:
+        findings.append(
+            f"Stop-gate structured syntax scan cap (`20` files) exceeded by `{struct_cap_overflow}` modified file(s) "
+            "— validate remaining `.json`/`.toml`/`.svg` files explicitly (GEMINI.md Rule 8)."
+        )
 
     # Check added test blocks per test function for calendar time-bombs & tests for stale negative assertions
     _test_fn_boundary_re = re.compile(r"^\s*(?:async\s+)?def\s+test_|^\s*(?:it|test)\s*\(")
@@ -1193,6 +2280,63 @@ def inspect_git_diff(diff_text: str, workspace: Optional[Path] = None, *, base_r
     findings.extend(
         _scan_stale_negative_assertions(removed_by_prod_file, all_added_lines, modified_test_files, workspace)
     )
+
+    # W2: Rust inline `#[cfg(test)]`, Python doctest `>>>`, unconditional manifest no-op test scripts, and scoped auth
+    for rs_path, rs_evs in sorted(rs_hunk_events.items()):
+        if rs_path in deleted_all_files:
+            continue
+        findings.extend(
+            _StopQualityRules.inspect_rust_inline_test_hunks(
+                rs_path,
+                rs_evs,
+                workspace,
+                base_ref,
+                auth_scopes.get(rs_path),
+                cached_new_spans=rs_new_spans_cache.get(rs_path),
+            )
+        )
+    for py_path, py_evs in sorted(py_hunk_events.items()):
+        if py_path in deleted_all_files or _is_exempt_harness_scanner_path(py_path, workspace):
+            continue
+        findings.extend(
+            _StopQualityRules.inspect_python_doctest_hunks(
+                py_path, py_evs, workspace, base_ref, auth_scopes.get(py_path)
+            )
+        )
+    for mf_path, mf_added in sorted(file_added_lines.items()):
+        if mf_path in deleted_all_files or Path(mf_path).name not in ("package.json", "pyproject.toml"):
+            continue
+        findings.extend(_StopQualityRules.inspect_manifest_noop_hunks(mf_path, mf_added, workspace, base_ref))
+
+    if workspace is not None and auth_scopes and _is_git_repo_workspace(workspace):
+        for sc_path, sc_obj in sorted(auth_scopes.items()):
+            if not sc_obj.is_scoped:
+                continue
+            if not _is_test_path(sc_path) and Path(sc_path).name not in TestBoundaryGuard.KNOWN_CONFIG_NAMES:
+                continue
+            if sc_path in deleted_all_files:
+                findings.append(
+                    f"Out-of-scope authorized deletion in `{sc_path}` "
+                    "— scoped `[symbols: ...]` / `[sections: ...]` authorization never permits deleting the file (GEMINI.md Rule 9)."
+                )
+                continue
+            if sc_path not in file_added_lines:
+                continue
+            old_sc_src, new_sc_src, st_sc = _StopQualityRules.read_old_and_new_text(workspace, base_ref, sc_path)
+            if old_sc_src is None or st_sc != "ok" or new_sc_src is None:
+                findings.append(
+                    f"Could not verify scoped authorization in `{sc_path}` (`disk={st_sc}`, `old={'ok' if old_sc_src is not None else 'unavailable'}`) "
+                    "— failing closed (GEMINI.md Rule 8 & Rule 9)."
+                )
+                continue
+            sc_errs = TestBoundaryGuard.check_scoped_authorization(
+                sc_path, old_sc_src, new_sc_src, sc_obj, mode="tdd"
+            )
+            for err in sc_errs[:3]:
+                findings.append(
+                    f"Out-of-scope authorized modification in `{sc_path}` (`{err}`) "
+                    "— edits must stay strictly within declared `[symbols: ...]` / `[sections: ...]` scope (GEMINI.md Rule 9)."
+                )
 
     # Deduplicate while preserving order
     seen = set()
@@ -1279,6 +2423,8 @@ def _collect_workspace_diff_status_ex(workspace: Path, conv_id: str = "") -> Tup
             [*git_base, "diff", "-U0", diff_ref],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             stdin=subprocess.DEVNULL,
         )
@@ -1292,6 +2438,8 @@ def _collect_workspace_diff_status_ex(workspace: Path, conv_id: str = "") -> Tup
                 [*git_base, "symbolic-ref", "-q", "HEAD"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=3,
                 stdin=subprocess.DEVNULL,
             )
@@ -1311,6 +2459,8 @@ def _collect_workspace_diff_status_ex(workspace: Path, conv_id: str = "") -> Tup
                     [*git_base, "diff", "-U0", "--cached"],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=5,
                     stdin=subprocess.DEVNULL,
                 )
@@ -1318,6 +2468,8 @@ def _collect_workspace_diff_status_ex(workspace: Path, conv_id: str = "") -> Tup
                     [*git_base, "diff", "-U0"],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=5,
                     stdin=subprocess.DEVNULL,
                 )
@@ -1364,8 +2516,14 @@ def _collect_workspace_diff_status_ex(workspace: Path, conv_id: str = "") -> Tup
                                     f"--- /dev/null\n+++ b/{norm_rel}\n@@ -0,0 +1,1 @@\n+# __AGY_UNINSPECTED_UNTRACKED__:{st_size}\n"
                                 )
                             continue
-                        content = fpath.read_text(encoding="utf-8")
-                    except (OSError, UnicodeDecodeError):
+                        raw_bytes = fpath.read_bytes()
+                        try:
+                            content = raw_bytes.decode("utf-8")
+                        except UnicodeDecodeError:
+                            if not is_inscope:
+                                continue
+                            content = raw_bytes.decode("utf-8", errors="replace")
+                    except OSError:
                         continue
                     line_list = content.splitlines()
                     added_lines = "\n".join(f"+{ln}" for ln in line_list)
@@ -1788,6 +2946,7 @@ _NON_GIT_WALK_SKIP_DIRS = frozenset({
 _NON_GIT_SCAN_EXTS = frozenset({
     ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".json", ".toml", ".svg",
     ".html", ".htm", ".css", ".scss", ".vue", ".svelte", ".astro",
+    ".rs", ".go", ".java", ".kt", ".kts", ".cs", ".swift", ".dart", ".rb",
 })
 
 
@@ -1929,12 +3088,15 @@ def _inspect_non_git_touched_files(
             "— split edits or initialize git to verify full diff integrity (GEMINI.md Rule 8 & Rule 9)."
         )
 
-    auth_cache: Dict[str, bool] = {}
+    ng_auth_scopes = TestBoundaryGuard.load_authorized_scopes_from_tasks_md(workspace)
+    unscoped_ng_auth = {
+        p.replace("\\", "/").lstrip("./")
+        for p, sc in ng_auth_scopes.items()
+        if not sc.is_scoped and p.lower() not in _EMPTY_AUTH_TOKENS
+    }
 
     def _is_auth(rel_p: str) -> bool:
-        if rel_p not in auth_cache:
-            auth_cache[rel_p] = _has_authorized_test_modifications(workspace, rel_p)
-        return auth_cache[rel_p]
+        return rel_p.replace("\\", "/").lstrip("./") in unscoped_ng_auth
 
     for rel in sorted_touched[:_NON_GIT_MAX_TOUCHED_FILES]:
         if not rel or rel.startswith("<"):
@@ -1952,7 +3114,8 @@ def _inspect_non_git_touched_files(
                     f"(`{_NON_GIT_MAX_FILE_BYTES}` bytes) — inspect manually or split file (GEMINI.md Rule 8 & Rule 9)."
                 )
                 continue
-            content = resolved.read_text(encoding="utf-8", errors="replace")
+            raw_bytes = resolved.read_bytes()
+            content = raw_bytes.decode("utf-8", errors="replace")
         except (OSError, RuntimeError) as exc:
             sys.stderr.write(f"[Harness Stop Gate] Non-git read failed for `{rel}` ({type(exc).__name__}): {exc}\n")
             findings.append(
@@ -1964,23 +3127,31 @@ def _inspect_non_git_touched_files(
         lower = rel.lower()
         is_test = _is_test_path(rel)
 
-        # 1. Syntax checks (.py, .json, .toml, .svg)
+        # 1. Syntax & Python AST stub checks (.py, .json, .toml, .svg)
+        exempt_scanner = _is_exempt_harness_scanner_path(rel, workspace)
         if lower.endswith(".py"):
-            try:
-                ast.parse(content, filename=rel)
-            except SyntaxError as exc:
-                findings.append(
-                    f"Malformed Python syntax in `{rel}` (`line {exc.lineno or 1}: {exc.msg}`) "
-                    "— fix syntax before completing (skills/harness/SKILL.md §3B Step 1)."
+            findings.extend(
+                _StopQualityRules.validate_python_source(
+                    rel,
+                    raw_bytes,
+                    is_test=is_test,
+                    exempt_scanner=exempt_scanner,
                 )
+            )
         elif lower.endswith((".json", ".toml", ".svg")):
             findings.extend(validate_structured_content(rel, content))
+            if Path(rel).name in ("package.json", "pyproject.toml"):
+                for issue in TestBoundaryGuard.detect_manifest_noop_test_scripts(rel, "", content):
+                    findings.append(
+                        f"Manifest test script replaced with no-op in `{rel}` (`{issue}`) "
+                        "— replacing test scripts with no-op commands is unconditionally forbidden (GEMINI.md Rule 9)."
+                    )
 
         # 2. UI slop check on non-test UI/game files
         if not is_test and lower.endswith(_UI_SLOP_EXTENSIONS):
             findings.extend(validate_ui_slop_content(rel, content))
 
-        # 3. Test-skip / tautology checks or C9 test-runner sniffing
+        # 3. Test-skip / tautology checks or C9 / blanket-suppressor / non-Py stub checks
         lines = content.splitlines()
         if is_test:
             for ln in lines:
@@ -2001,15 +3172,68 @@ def _inspect_non_git_touched_files(
                             "`## Authorized Test Modifications` in `tasks.md` is forbidden (GEMINI.md Rule 9)."
                         )
                         break
-        elif not lower.endswith((".md", ".mdc")) and not _is_exempt_harness_scanner_path(rel, workspace):
-            for ln in lines:
+        elif not lower.endswith((".md", ".mdc")) and not exempt_scanner:
+            rel_suffix = Path(rel).suffix.lower()
+            rs_cfg_spans = TestBoundaryGuard.rust_cfg_test_line_spans(content) if rel_suffix == ".rs" else []
+            for ln_no, ln in enumerate(lines, start=1):
+                if rs_cfg_spans and _StopQualityRules.line_in_spans(ln_no, rs_cfg_spans):
+                    if _StopQualityRules.RUST_IGNORE_ATTR_RE.search(ln):
+                        findings.append(
+                            f"Unapproved Rust inline `#[cfg(test)]` ignore marker in `{rel}` (`{ln.strip()[:80]}`) "
+                            "— disabling inline tests is forbidden (GEMINI.md Rule 9)."
+                        )
+                    elif _StopQualityRules.RUST_COMMENTED_ASSERT_RE.search(ln):
+                        findings.append(
+                            f"Commented-out Rust inline test assertion in `{rel}` (`{ln.strip()[:80]}`) "
+                            "— weakening inline `#[cfg(test)]` assertions is forbidden (GEMINI.md Rule 9)."
+                        )
+                    elif _StopQualityRules.RUST_TAUTOLOGY_RE.search(ln):
+                        findings.append(
+                            f"Tautological Rust inline test assertion in `{rel}` (`{ln.strip()[:80]}`) "
+                            "— assertions must verify real behaviour (GEMINI.md Rule 9)."
+                        )
+                    continue
                 added_ln = f"+{ln}"
-                if not _COMMENT_ADDED_LINE_RE.match(added_ln) and _TEST_RUNNER_SNIFF_RE.search(added_ln):
+                code_body = (
+                    _StopQualityRules.strip_inline_comments(ln, is_python=(rel_suffix == ".py"))
+                    if not _COMMENT_ADDED_LINE_RE.match(added_ln)
+                    else ""
+                )
+                if code_body and _TEST_RUNNER_SNIFF_RE.search(f"+{code_body}"):
                     findings.append(
                         f"Test-runner detection in production file `{rel}` (`{ln.strip()[:80]}`) "
                         "— branching on test-runner state in production code is forbidden (GEMINI.md Rule 9 C9)."
                     )
                     break
+            if rel_suffix == ".py":
+                for ln in lines:
+                    if _StopQualityRules.DOCTEST_SKIP_RE.search(ln):
+                        findings.append(
+                            f"Unapproved Python doctest `+SKIP` marker in `{rel}` (`{ln.strip()[:80]}`) "
+                            "— skipping doctest expectations is forbidden (GEMINI.md Rule 9)."
+                        )
+                        break
+            if rel_suffix in _StopQualityRules.SOURCE_CODE_WRITE_EXTS:
+                for ln in lines:
+                    added_ln = f"+{ln}"
+                    if _StopQualityRules.BLANKET_SUPPRESSOR_RE.search(added_ln):
+                        findings.append(
+                            f"Blanket compiler/linter suppressor in `{rel}` (`{ln.strip()[:80]}`) "
+                            "— fix the underlying defect instead of silencing checks (GEMINI.md Rule 9 / skills/harness/SKILL.md §3.B)."
+                        )
+                        break
+            if rel_suffix in _StopQualityRules.NON_PY_STUB_EXTS:
+                for ln_no, ln in enumerate(lines, start=1):
+                    if rs_cfg_spans and _StopQualityRules.line_in_spans(ln_no, rs_cfg_spans):
+                        continue
+                    added_ln = f"+{ln}"
+                    code_body = _StopQualityRules.strip_inline_comments(ln) if not _COMMENT_ADDED_LINE_RE.match(added_ln) else ""
+                    if code_body and _StopQualityRules.NON_PY_PROD_STUB_RE.search(code_body):
+                        findings.append(
+                            f"Unimplemented production stub in `{rel}` (`{ln.strip()[:80]}`) "
+                            "— complete the implementation before completing (skills/harness/SKILL.md §3.A)."
+                        )
+                        break
 
     seen: set[str] = set()
     unique: List[str] = []
@@ -2043,20 +3267,25 @@ def _verify_workspace_test_boundary(
             if effective_ref == "HEAD" and _is_git_unborn_head(workspace):
                 return out
 
-        authorized = set(TestBoundaryGuard.load_authorized_from_tasks_md(workspace))
+        from guard.test_boundary import _merge_authorized_scope
+
+        auth_scopes = dict(TestBoundaryGuard.load_authorized_scopes_from_tasks_md(workspace))
         main_root = TestBoundaryGuard.resolve_linked_worktree_root(workspace)
         if main_root is not None and (
             use_git_head or (snap_src != tbg.state_file and snap_src != tbg.legacy_state_file)
         ):
-            authorized |= set(TestBoundaryGuard.load_authorized_from_tasks_md(main_root))
+            for p_k, sc_v in TestBoundaryGuard.load_authorized_scopes_from_tasks_md(main_root).items():
+                auth_scopes[p_k] = _merge_authorized_scope(auth_scopes.get(p_k), sc_v)
+        excluded_auth: set[str] = set()
         for ex_p in excluded_paths:
             norm_ex = str(ex_p).strip().replace("\\", "/").lstrip("./")
             if norm_ex:
-                authorized.add(norm_ex)
+                excluded_auth.add(norm_ex)
         tb_report = tbg.verify(
             mode="tdd",
             base_ref=effective_ref or None,
-            authorized_modifications=authorized,
+            authorized_modifications=excluded_auth,
+            authorized_scopes=auth_scopes,
         )
         if not tb_report.is_intact:
             for viol in tb_report.violations:
@@ -2224,6 +3453,23 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
     is_question = _is_deferrable_question(assistant_msg)
 
     findings: List[str] = []
+    all_modified_diff_paths: List[str] = []
+    inspected_workspaces: List[Path] = []
+
+    def _append_transcript_verification(*, update_flight: bool = True) -> None:
+        if is_question:
+            return
+        tx_findings = _StopQualityRules.inspect_transcript_verification_evidence(
+            payload, workspaces, all_modified_diff_paths
+        )
+        added = False
+        for item in tx_findings:
+            if item not in findings:
+                findings.append(item)
+                added = True
+        if added and update_flight:
+            for ws_u in inspected_workspaces or workspaces:
+                _record_flight_stop(ws_u, conv_id, len(findings), workspace_clean=False)
 
     def _inspect_workspaces(require_base_head: bool) -> None:
         for ws in workspaces:
@@ -2239,6 +3485,7 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                 and (prov.get("sibling_in_flight") or prov.get("sibling_has_shell_write"))
             ):
                 continue
+            inspected_workspaces.append(ws)
             ws_findings: List[str] = []
             if ws_git_error:
                 ws_findings.append(
@@ -2248,11 +3495,16 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                 )
             diff_excl, boundary_excl = _compute_workspace_excluded_test_paths(ws, prov, ws_diff)
             scoped_diff = _filter_diff_excluding_paths(ws_diff, diff_excl) if diff_excl else ws_diff
+            if scoped_diff.strip():
+                all_modified_diff_paths.extend(_extract_diff_paths(scoped_diff))
             ws_base_head = _session_flight_base_head(ws, conv_id) if (is_git_ws and not ws_git_error) else ""
             tb_base_ref = ws_base_head if _should_use_session_base_head(ws_base_head, conv_id, prov) else ""
             if scoped_diff.strip() and (not require_base_head or ws_base_head):
-                ws_findings.extend(inspect_git_diff(scoped_diff, workspace=ws, base_ref=tb_base_ref))
+                ws_findings.extend(inspect_git_diff(scoped_diff, workspace=ws, base_ref=ws_base_head))
             if not is_git_ws:
+                for tp in sorted(prov.get("conv_touched") or ()):
+                    if isinstance(tp, str) and tp and not tp.startswith("<"):
+                        all_modified_diff_paths.append(tp)
                 ng_findings = _inspect_non_git_touched_files(ws, conv_id, prov)
                 if ng_findings:
                     ws_clean = False
@@ -2260,6 +3512,7 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
             ws_findings.extend(
                 _verify_workspace_test_boundary(ws, excluded_paths=sorted(boundary_excl), base_ref=tb_base_ref)
             )
+            ws_findings.extend(_StopQualityRules.verify_workspace_property_ledger(ws, base_ref=tb_base_ref))
             if not ws_findings:
                 if is_question:
                     _record_flight_stop(ws, conv_id, 0, deferred_question=True)
@@ -2287,12 +3540,14 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                 _clear_stop_strikes(state_dir() / "hook_strikes.json", conv_id)
                 return {}
             _inspect_workspaces(require_base_head=True)
+            _append_transcript_verification(update_flight=True)
             if not findings:
                 if is_question:
                     return {}
                 _clear_stop_strikes(state_dir() / "hook_strikes.json", conv_id)
                 return {}
         else:
+            all_modified_diff_paths.extend(_extract_diff_paths(explicit_diff))
             findings.extend(inspect_git_diff(explicit_diff, workspace=workspace))
             if workspaces:
                 for ws in workspaces:
@@ -2311,9 +3566,11 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                                 findings.append(err_msg)
                     diff_excl, boundary_excl = _compute_workspace_excluded_test_paths(ws, prov, ws_diff)
                     scoped_ws_diff = _filter_diff_excluding_paths(ws_diff, diff_excl) if diff_excl else ws_diff
+                    if scoped_ws_diff.strip():
+                        all_modified_diff_paths.extend(_extract_diff_paths(scoped_ws_diff))
                     tb_ws_ref = ws_bh if _should_use_session_base_head(ws_bh, conv_id, prov) else ""
                     if scoped_ws_diff.strip():
-                        for item in inspect_git_diff(scoped_ws_diff, workspace=ws, base_ref=tb_ws_ref):
+                        for item in inspect_git_diff(scoped_ws_diff, workspace=ws, base_ref=ws_bh):
                             if item not in findings:
                                 findings.append(item)
                     for item in _verify_workspace_test_boundary(
@@ -2323,6 +3580,10 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                     ):
                         if item not in findings:
                             findings.append(item)
+                    for item in _StopQualityRules.verify_workspace_property_ledger(ws, base_ref=tb_ws_ref):
+                        if item not in findings:
+                            findings.append(item)
+            _append_transcript_verification(update_flight=False)
             target_workspaces = list(workspaces) if workspaces else ([workspace] if workspace is not None else [None])
             if not findings and is_question:
                 for ws in target_workspaces:
@@ -2332,12 +3593,16 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                 _record_flight_stop(ws, conv_id, len(findings), workspace_clean=False)
     else:
         if not workspaces:
-            if is_question:
-                _record_flight_stop(None, conv_id, 0, deferred_question=True)
-            return {}
-        _inspect_workspaces(require_base_head=False)
-        if not findings and is_question:
-            return {}
+            _append_transcript_verification(update_flight=False)
+            if not findings:
+                if is_question:
+                    _record_flight_stop(None, conv_id, 0, deferred_question=True)
+                return {}
+        else:
+            _inspect_workspaces(require_base_head=False)
+            _append_transcript_verification(update_flight=True)
+            if not findings and is_question:
+                return {}
 
     continuation_active = payload.get("continuationActive") is True
     fully_idle = payload.get("fullyIdle")

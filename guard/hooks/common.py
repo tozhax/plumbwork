@@ -1044,3 +1044,450 @@ def _maybe_record_host_fixture(event: str, payload: Dict[str, Any]) -> None:
         atomic_write_json(out_file, {"hookEventName": event, "payload": sanitized})
     except Exception:
         pass
+
+
+# ----------------------------------------------------------------------
+# Shared write-tool, file-URI & shell/build/test helpers (ADR-0019)
+# ----------------------------------------------------------------------
+WRITE_TOOL_NAMES = frozenset({
+    "write_to_file",
+    "write_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "edit_file",
+    "create_file",
+    "write",
+    "edit",
+    "multiedit",
+    "notebookedit",
+})
+
+_WRITE_TARGET_ARG_KEYS = (
+    "TargetFile",
+    "targetFile",
+    "target_file",
+    "Path",
+    "file_path",
+    "filePath",
+    "path",
+    "AbsolutePath",
+    "absolute_path",
+    "absolutePath",
+    "notebook_path",
+    "notebookPath",
+    "filename",
+    "CodeFile",
+)
+
+
+def _extract_write_targets(args: Any) -> List[str]:
+    if isinstance(args, str):
+        s = args.strip()
+        if s.startswith("{"):
+            try:
+                args = json.loads(s)
+            except ValueError:
+                return []
+        else:
+            return []
+    if not isinstance(args, dict):
+        return []
+    targets: List[str] = []
+    for key in _WRITE_TARGET_ARG_KEYS:
+        val = args.get(key)
+        if isinstance(val, str) and val.strip() and val not in targets:
+            targets.append(val)
+    edits = args.get("edits")
+    if isinstance(edits, list):
+        for item in edits:
+            if isinstance(item, dict):
+                for key in _WRITE_TARGET_ARG_KEYS:
+                    val = item.get(key)
+                    if isinstance(val, str) and val.strip() and val not in targets:
+                        targets.append(val)
+    return targets
+
+
+def _parse_file_uri(raw_uri: str) -> Optional[str]:
+    """Parses a local `file:` / `file://` URI (RFC 8089, POSIX, WSL, or Windows drive) into a filesystem path, or `None` if remote/malformed."""
+    s = raw_uri.strip()
+    if not s.lower().startswith("file:"):
+        return None
+    if "\x00" in s or "%00" in s.lower():
+        return None
+    import urllib.parse
+    if s.lower().startswith("file://"):
+        rest = s[7:].replace("\\", "/")
+        raw_netloc, sep, raw_path = rest.partition("/")
+        netloc = urllib.parse.unquote(raw_netloc).replace("\\", "/").strip()
+        uri_path = ("/" + urllib.parse.unquote(raw_path).replace("\\", "/")) if sep else ""
+        if "\x00" in netloc or "\x00" in uri_path:
+            return None
+        m_drive_auth = re.match(r"^([A-Za-z])[:|$](?:/(.*))?$", netloc)
+        if m_drive_auth:
+            drv = m_drive_auth.group(1)
+            rem_auth = m_drive_auth.group(2)
+            uri_path = f"{drv}:/{rem_auth}{uri_path}" if rem_auth is not None else f"{drv}:{uri_path}"
+        elif netloc == "" or netloc.lower() in ("localhost", "localhost.", ".", "?", "[::1]") or bool(
+            re.match(r"^127(?:\.\d{1,3}){3}$", netloc)
+        ):
+            pass
+        elif netloc.lower() in ("wsl.localhost", "wsl$"):
+            m_wsl = re.match(r"^/[^/]+(/.*)$", uri_path)
+            if not m_wsl:
+                return None
+            uri_path = m_wsl.group(1)
+        else:
+            return None
+        uri_path = re.sub(r"^/+([A-Za-z])[:|$](?=/|$)", r"\1:", uri_path)
+        cleaned = uri_path.strip()
+        return cleaned or None
+    rest_single = urllib.parse.unquote(s[5:]).replace("\\", "/")
+    if "\x00" in rest_single:
+        return None
+    rest_single = re.sub(r"^/+([A-Za-z])[:|$](?=/|$)", r"\1:", rest_single)
+    rest_single = re.sub(r"^([A-Za-z])[|$](?=/|$)", r"\1:", rest_single)
+    cleaned_single = rest_single.strip()
+    return cleaned_single or None
+
+
+_SHELL_EXEC_TOOL_NAMES = frozenset({"run_command", "bash", "execute_command", "shell"})
+_BENIGN_STDERR_REDIR_RE = _LazyRegex(r"(?<!\w)(?:\d*>\s*&\d+|&>\s*/dev/null|\d*>\s*/dev/null)(?!\S)")
+_NONZERO_EXIT_CODE_RE = _LazyRegex(r"\bCommand\s+exited\s+with\s+code\s+([1-9]\d*)\b")
+_CLEAN_BUILD_PASS_RE = _LazyRegex(
+    r"(?:Ran\s+\d+\s+tests?(?:\s+in\s+[^\n]+)?\s+\bOK\b|\b\d+\s+passed\b|\bFinished\s+`(?:dev|test|release)`|"
+    r"\b0\s+errors?\b|Found\s+0\s+errors?|\bok\s+\S+\s+[0-9.]+s\b|Success:\s+no\s+issues\s+found\b|"
+    r"All\s+checks?\s+passed\b)"
+)
+
+_COMPILER_OR_TEST_CMD_VERBS = frozenset({
+    "tsc", "tsgo", "mypy", "pyright", "basedpyright", "pyre", "ty", "ruff", "flake8", "pylint", "pytest",
+    "pytest-3", "py.test", "nosetests", "vitest", "jest", "mocha", "ava", "tap", "karma", "playwright",
+    "cypress", "eslint", "biome", "oxlint", "rustc", "clippy-driver", "cargo-nextest", "nextest", "gcc",
+    "g++", "clang", "clang++", "cc", "c++", "cmake", "ctest", "make", "gmake", "ninja", "meson", "javac",
+    "kotlinc", "kotlinc-jvm", "scalac", "mvn", "mvnw", "gradle", "gradlew", "sbt", "ant", "msbuild", "csc",
+    "fsc", "zig", "cabal", "stack", "ghc", "mix", "elixirc", "erlc", "phpunit", "pest", "behat", "codecept",
+    "phpstan", "psalm", "rspec", "minitest", "rubocop", "luacheck", "shellcheck", "golangci-lint",
+    "staticcheck", "tox", "nox", "swiftc", "nunit3-console", "vstest.console", "xunit.console", "pants",
+    "buck", "buck2",
+})
+
+_SUBCMD_BUILD_RUNNERS: Dict[str, frozenset[str]] = {
+    "cargo": frozenset({"build", "b", "check", "c", "test", "t", "clippy", "bench", "doc", "nextest"}),
+    "go": frozenset({"build", "test", "vet", "install"}),
+    "dotnet": frozenset({"build", "test", "publish", "pack"}),
+    "swift": frozenset({"build", "test"}),
+    "flutter": frozenset({"test", "analyze", "build", "drive"}),
+    "dart": frozenset({"test", "analyze", "compile"}),
+    "bazel": frozenset({"test", "build", "check"}),
+    "bazelisk": frozenset({"test", "build", "check"}),
+    "xcodebuild": frozenset({"build", "test", "analyze", "build-for-testing", "test-without-building"}),
+    "composer": frozenset({"test", "check", "lint", "analyse", "analyze", "stan", "psalm"}),
+    "just": frozenset({"test", "check", "lint", "build", "ci", "verify", "typecheck", "fmt-check"}),
+    "npm": frozenset({"test", "t", "tst", "build", "check", "typecheck", "lint", "compile", "verify"}),
+    "pnpm": frozenset({"test", "t", "build", "check", "typecheck", "lint", "compile", "verify"}),
+    "yarn": frozenset({"test", "build", "check", "typecheck", "lint", "compile", "verify"}),
+    "bun": frozenset({"test", "build", "check", "typecheck", "lint", "verify"}),
+    "deno": frozenset({"test", "check", "lint", "compile"}),
+}
+
+_PY_M_BUILD_MODULES = frozenset({
+    "unittest", "pytest", "mypy", "pyright", "ruff", "flake8", "pylint", "doctest", "compileall", "py_compile",
+})
+
+
+class _VerificationCmdSpecs:
+    CLEAN_EXIT_ZERO_RE = _LazyRegex(r"(?m)^\s*Command\s+exited\s+with\s+code\s+0\.?\s*$")
+    CLEAN_EXIT_ZERO_INLINE_RE = _LazyRegex(r"\bCommand\s+exited\s+with\s+code\s+0\b")
+    ABNORMAL_EXIT_RE = _LazyRegex(
+        r"(?im)(?:^\s*(?:Exit\s+code:\s*[1-9]\d*|Terminated\s+by\s+signal|Killed|Timed\s+out)\b|"
+        r"\bCommand\s+(?:exited\s+with\s+code\s+[1-9]\d*|timed\s+out|killed|terminated)\b)"
+    )
+    SYNTAX_ONLY_PY_MODULES = frozenset({"py_compile", "compileall"})
+    CUSTOM_VERIFY_SCRIPT_RE = _LazyRegex(
+        r"^(?:run[-_]?)?(?:tests?|verify(?:[-_]invariants)?|check|ci[-_]?check|meta[-_]audit|lint)"
+        r"(?:[-_][A-Za-z0-9._-]+)?(?:\.(?:sh|bash|py|mjs|js|cjs|ps1|bat|cmd))?$",
+        re.IGNORECASE,
+    )
+    SCRIPT_INTERP_VERBS = frozenset(
+        {"sh", "bash", "zsh", "dash", "ksh", "node", "nodejs", "deno", "bun", "pwsh", "powershell"}
+    )
+    NOOP_FLAGS = frozenset({
+        "--version", "-v", "--help", "-h", "--collect-only", "--co", "--no-run", "--allow-missing",
+        "--dry-run", "--list-tests", "--show-config",
+    })
+    CONTROL_FLOW_KEYWORDS = frozenset({"if", "then", "elif", "else", "fi", "case", "esac", "while", "until"})
+    SHELL_SEP_SPLIT_RE = _LazyRegex(r"(&&|\|\||&|;|\||\n)")
+    PIPEFAIL_RE = _LazyRegex(r"\bset\s+(?:-[A-Za-z]*o\s+pipefail|-[A-Za-z]*e[A-Za-z]*o\s+pipefail)\b")
+    WIN_EXEC_SUFFIXES = (".exe", ".cmd", ".bat")
+
+    @classmethod
+    def strip_unquoted_comments(cls, scrubbed: str) -> str:
+        out_lines: List[str] = []
+        for ln in scrubbed.splitlines():
+            m = re.search(r"(?:^|[\s;&|()])#", ln)
+            out_lines.append(ln[: m.start()] if m else ln)
+        return "\n".join(out_lines)
+
+    @classmethod
+    def norm_verb(cls, raw_tok: str) -> str:
+        base = raw_tok.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        for suf in cls.WIN_EXEC_SUFFIXES:
+            if base.endswith(suf) and len(base) > len(suf):
+                return base[: -len(suf)]
+        return base
+
+    @classmethod
+    def has_failure_masking(cls, cmd_line: str) -> bool:
+        """Returns True when a command masks failure exit codes via `||`, `!`, pipes without pipefail, background `&`, or trailing `;`."""
+        if not cmd_line or not cmd_line.strip():
+            return False
+        scrubbed = _scrub_shell_quotes_and_substitutions(cmd_line)
+        if scrubbed is None:
+            return True
+        surface = cls.strip_unquoted_comments(_BENIGN_STDERR_REDIR_RE.sub(" ", scrubbed))
+        parts = cls.SHELL_SEP_SPLIT_RE.split(surface)
+        has_pipefail = bool(cls.PIPEFAIL_RE.search(surface))
+        for tok in parts[1::2]:
+            if tok in ("||", "&"):
+                return True
+            if tok == "|" and not has_pipefail:
+                return True
+        return False
+
+
+def _extract_cmd_from_args_obj(args_obj: Any) -> str:
+    if isinstance(args_obj, str):
+        s = args_obj.strip()
+        if s.startswith("{"):
+            try:
+                args_obj = json.loads(s)
+            except ValueError:
+                return ""
+        else:
+            return ""
+    if isinstance(args_obj, dict):
+        for k in ("CommandLine", "command", "cmd", "command_line"):
+            v = args_obj.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+    return ""
+
+
+def _extract_entry_command_line(entry: Dict[str, Any]) -> str:
+    for k in ("CommandLine", "command", "cmd"):
+        v = entry.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    for ak in ("args", "tool_args", "arguments", "input"):
+        c = _extract_cmd_from_args_obj(entry.get(ak))
+        if c:
+            return c
+    return ""
+
+
+def _scrub_shell_quotes_and_substitutions(cmd_line: str) -> Optional[str]:
+    """Scrubs quoted literals and POSIX escaped metacharacters; returns None on command substitution or unclosed quotes."""
+    out: List[str] = []
+    n = len(cmd_line)
+    i = 0
+    mode = ""
+    while i < n:
+        ch = cmd_line[i]
+        if not mode:
+            if ch == "\\":
+                if i + 1 >= n:
+                    return None
+                nxt = cmd_line[i + 1]
+                if nxt in " \t;|&<>()'\"$`\\#\n":
+                    out.append("_")
+                    i += 2
+                else:
+                    out.append("\\")
+                    i += 1
+                continue
+            if ch == "`" or (ch == "$" and i + 1 < n and cmd_line[i + 1] == "("):
+                return None
+            if ch in ("'", '"'):
+                mode = ch
+                out.append("__Q__")
+                i += 1
+                continue
+            out.append(ch)
+            i += 1
+        elif mode == "'":
+            if ch == "'":
+                mode = ""
+            i += 1
+        else:
+            if ch == "\\":
+                if i + 1 >= n:
+                    return None
+                i += 2
+                continue
+            if ch == "`" or (ch == "$" and i + 1 < n and cmd_line[i + 1] == "("):
+                return None
+            if ch == '"':
+                mode = ""
+            i += 1
+    if mode:
+        return None
+    return "".join(out)
+
+
+def _classify_verification_command(cmd_line: str, *, strict_evidence: bool = True) -> str:
+    """
+    Classifies a shell command as `"full"` (compiler/typechecker/linter/test runner or repo verify script),
+    `"syntax_only"` (`python -m py_compile` / `compileall` with explicit targets), or `""`.
+    When `strict_evidence=True`, fails closed on unquoted comments, command substitution/unclosed quotes,
+    failure-masking separators (`||`, `&`, pipes without `pipefail`, trailing `;`/`\n`), `!` negation,
+    shell control flow (`if`/`case`/`while`/`until`), and no-op flags (`--version`, `--collect-only`, `--no-run`, `bash -n`).
+    """
+    if not cmd_line or not cmd_line.strip():
+        return ""
+    scrubbed = _scrub_shell_quotes_and_substitutions(cmd_line)
+    if scrubbed is None:
+        if strict_evidence:
+            return ""
+        surface = _BENIGN_STDERR_REDIR_RE.sub(" ", cmd_line)
+    else:
+        surface = _VerificationCmdSpecs.strip_unquoted_comments(_BENIGN_STDERR_REDIR_RE.sub(" ", scrubbed))
+
+    parts = _VerificationCmdSpecs.SHELL_SEP_SPLIT_RE.split(surface)
+    segs: List[str] = [parts[i].strip() for i in range(0, len(parts), 2)]
+    seps: List[str] = [parts[i] for i in range(1, len(parts), 2)]
+    has_pipefail = bool(_VerificationCmdSpecs.PIPEFAIL_RE.search(surface))
+
+    if strict_evidence:
+        for sep in seps:
+            if sep in ("||", "&"):
+                return ""
+            if sep == "|" and not has_pipefail:
+                return ""
+
+    best = ""
+    last_ver_seg_idx = -1
+    for seg_idx, seg in enumerate(segs):
+        if not seg:
+            continue
+        tokens = [t.strip("()'\"") for t in seg.split() if t.strip("()'\"")]
+        if not tokens:
+            continue
+        if strict_evidence and any(t.lower() in _VerificationCmdSpecs.CONTROL_FLOW_KEYWORDS for t in tokens):
+            return ""
+        idx = 0
+        negated = False
+        while idx < len(tokens):
+            tok = tokens[idx]
+            low_tok = _VerificationCmdSpecs.norm_verb(tok)
+            if tok == "!":
+                negated = True
+                idx += 1
+                continue
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) or low_tok in (
+                "command", "builtin", "env", "nice", "nohup", "time", "sudo", "npx", "bunx", "uvx",
+            ):
+                idx += 1
+                continue
+            if low_tok == "timeout" and idx + 1 < len(tokens):
+                idx += 2
+                continue
+            if low_tok in ("poetry", "pipenv", "uv") and idx + 1 < len(tokens) and tokens[idx + 1].lower() == "run":
+                idx += 2
+                continue
+            if low_tok in ("bundle", "bundler") and idx + 1 < len(tokens) and tokens[idx + 1].lower() == "exec":
+                idx += 2
+                continue
+            break
+        if idx >= len(tokens):
+            continue
+        raw_verb = tokens[idx]
+        verb = _VerificationCmdSpecs.norm_verb(raw_verb)
+        arg_tokens = tokens[idx + 1 :]
+        if strict_evidence and any(
+            (a in ("-V", "-h") or a.lower() in _VerificationCmdSpecs.NOOP_FLAGS) for a in arg_tokens
+        ):
+            continue
+
+        seg_kind = ""
+        if verb in _COMPILER_OR_TEST_CMD_VERBS:
+            seg_kind = "full"
+        elif verb == "plumb-guard":
+            rest = [t.lower() for t in arg_tokens if not t.startswith("-")]
+            if rest:
+                sub = rest[0]
+                if sub in ("verify-invariants", "self-audit"):
+                    seg_kind = "full"
+                elif sub == "test-boundary" and len(rest) > 1 and rest[1] in (
+                    "verify", "run-reproducible", "ledger-run", "ledger-status",
+                ):
+                    seg_kind = "full"
+        elif verb in _SUBCMD_BUILD_RUNNERS:
+            rest = [t.lower() for t in arg_tokens if not t.startswith("-")]
+            if rest:
+                sub = (
+                    rest[1]
+                    if (rest[0] == "run" and len(rest) > 1 and verb in ("npm", "pnpm", "yarn", "bun"))
+                    else rest[0]
+                )
+                if sub in _SUBCMD_BUILD_RUNNERS[verb] or sub.startswith(
+                    ("test:", "build:", "lint:", "typecheck:", "check:", "verify:", "test-", "check-", "lint-")
+                ):
+                    seg_kind = "full"
+        elif re.fullmatch(r"python(?:3(?:\.\d+)?)?|py", verb):
+            j = idx + 1
+            while j < len(tokens):
+                tok_j = tokens[j]
+                if tok_j == "-m" and j + 1 < len(tokens):
+                    mod = tokens[j + 1].lower()
+                    after_mod = tokens[j + 2 :]
+                    if mod in _VerificationCmdSpecs.SYNTAX_ONLY_PY_MODULES:
+                        if not strict_evidence or any(t for t in after_mod if not t.startswith("-")):
+                            seg_kind = "syntax_only"
+                    elif mod in _PY_M_BUILD_MODULES:
+                        seg_kind = "full"
+                    break
+                if tok_j in ("-W", "-X", "--check-hash-based-pycs"):
+                    j += 2
+                    continue
+                if not tok_j.startswith("-"):
+                    if _VerificationCmdSpecs.CUSTOM_VERIFY_SCRIPT_RE.match(
+                        tok_j.replace("\\", "/").rsplit("/", 1)[-1]
+                    ):
+                        seg_kind = "full"
+                    break
+                j += 1
+        elif verb in _VerificationCmdSpecs.SCRIPT_INTERP_VERBS:
+            if strict_evidence and verb in ("sh", "bash", "zsh", "dash", "ksh") and any(
+                re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", a) for a in arg_tokens
+            ):
+                continue
+            for j in range(idx + 1, len(tokens)):
+                if not tokens[j].startswith("-"):
+                    if _VerificationCmdSpecs.CUSTOM_VERIFY_SCRIPT_RE.match(
+                        tokens[j].replace("\\", "/").rsplit("/", 1)[-1]
+                    ):
+                        seg_kind = "full"
+                    break
+        elif _VerificationCmdSpecs.CUSTOM_VERIFY_SCRIPT_RE.match(
+            raw_verb.replace("\\", "/").rsplit("/", 1)[-1]
+        ) and ("/" in raw_verb or "\\" in raw_verb or raw_verb.startswith(".")):
+            seg_kind = "full"
+
+        if seg_kind:
+            if strict_evidence and negated:
+                return ""
+            last_ver_seg_idx = seg_idx
+            if seg_kind == "full" or not best:
+                best = seg_kind
+
+    if strict_evidence and best and last_ver_seg_idx >= 0:
+        for tail_idx in range(last_ver_seg_idx, len(seps)):
+            if seps[tail_idx] in (";", "\n") and any(s for s in segs[tail_idx + 1 :]):
+                return ""
+    return best
+
+
+def _invokes_compiler_or_test_runner(cmd_line: str) -> bool:
+    """Returns True when any shell segment in `cmd_line` invokes a compiler, typechecker, linter, or test runner."""
+    return bool(_classify_verification_command(cmd_line, strict_evidence=False))

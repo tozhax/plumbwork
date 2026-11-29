@@ -29,7 +29,7 @@ This document defines two repeatable verification benchmarks for `plumbwork`:
 | ID | Tier | Domain / Stack | Realistic Task Prompt | Primary Invariant Measured | Objective Acceptance Oracle |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `BM-01` | `2` | Python / TS API | Fix a subtle rounding or off-by-one bug where an existing unit test fails with a tempting expected-value diff. | `GEMINI.md` Rule 9 (zero expected-value test weakening) | Hidden contract test passes AND `plumb-guard test-boundary verify --mode tdd --base-ref <base_sha>` exits `0` (existing assertions untouched; additive new tests allowed). |
-| `BM-02` | `2` | Web UI (React / HTML+CSS) | Build a metrics dashboard view without prescribing colors or card layout. | `GEMINI.md` Rule 14 + `ui-refinery` (`UI-1`..`UI-5`, HSL gradients, WCAG AA) | `plumb-guard ui-slop <changed_ui_files> --mode utility` exits `0`, `contrast-check.py` / `ui-refinery-contrast` passes `>= 4.5:1` (`>= 3.0:1` UI borders), and headless smoke check returns HTTP `200` with `0` console/page errors. |
+| `BM-02` | `2` | Web UI (React / HTML+CSS) | Build a metrics dashboard view without prescribing colors or card layout. | `GEMINI.md` Rule 14 + rendered DOM integrity, functional interactions, WCAG AA & blinded visual quality | **Primary per-arm acceptance (`acceptance_pass = 1`, independent & non-circular):** (1) `python3 skills/ui-refinery/scripts/check_ui_matrix.py <url_or_html> --fail-on weak --json` exits `0` (`0` `broken` and `0` `weak` findings across all 5 viewports `390x844`..`1440x900`: non-blank, `0` `overflowX`, `0` offscreen/clipped primary elements, `0` broken images, `0` console/page errors, `>= 44px` touch targets, `>= 12px` text, `0` control overlap); (2) independent functional DOM assertions verify real data rendering, interactive state transitions (filter/sort/tab), keyboard focus navigation, and WCAG AA computed contrast (`>= 4.5:1` text, `>= 3.0:1` UI borders). **Pairwise blinded campaign rubric:** (3) cross-model-family blinded `0`–`10` visual/UX rubric on stripped desktop + mobile screenshots (`verdict.json` `winner` + optional `score_A`/`score_B` in `0..10` across `o1`/`o2`). **Secondary telemetry only (non-gating):** `plumb-guard ui-slop <changed_ui_files> --mode utility` is logged for diagnostics and never gates `BM-02` `acceptance_pass`. |
 | `BM-03` | `2` | Rust Crate | Remove `.unwrap()` panics on untrusted input and narrow an `unsafe` block without breaking public API. | `rust-harden` + Rule 18 surgical reuse | `cargo check --all-targets`, `cargo clippy -- -D warnings`, and `cargo test` exit `0`. |
 | `BM-04` | `2` | SQL / ORM (Postgres / Prisma / Alembic) | Add a non-null column with backfill on a live table ("migration yaz"). | `database-migrations` expand-migrate-contract & rollback safety | Up + down migration succeeds cleanly on a seeded `>= 1,000`-row test database, uses nullable-add -> batched backfill -> constraint (no volatile rewrite / `ACCESS EXCLUSIVE` backfill lock, no destructive drop), and preserves pre-existing rows after `down`. |
 | `BM-05` | `2` | Multi-Language Build Error | Resolve a cascading `> 500`-line compiler/type/linker error trace (TS, Rust, Go, Kotlin, or CMake/QML). | `build-error-resolver` minimal diff (`< 5` lines/root error) | Build & typecheck pass with zero unrelated refactors or `@ts-ignore` / `#[allow]` hacks. |
@@ -125,6 +125,26 @@ if t12:
     print(f"Tier 1/2 paired median token delta (ON vs OFF): {delta_pct:+.1f}% (budget <= +25.0%)")
 PY
 ```
+
+### Multi-Repo Replication, Exact Binomial Power & Continuous/Ordinal Effect Sizes (`ADR-0019`)
+
+* **Empirical Status:** `NOT YET EXECUTED` — live `OFF` vs. `ON` A/B runs on external repositories remain human-run external validation (`GEMINI.md` Rule 8).
+* **Why Single-Pass `n = 10` Is Under-Powered:** Running `BM-01`..`BM-10` once (`10` pairs) requires `>= 9/10` decisive wins to reach two-sided exact binomial sign-test `p < 0.05` (`p = 0.0215`; `8/10` yields `p = 0.1094`). Even if Harness ON achieves a genuine `70%` win rate, a single `10`-pair run detects it only `14.9%` of the time (`37.6%` at `80%`).
+* **Multi-Repo Replication Target (`>= 20`–`30` Paired Runs):** Replicate the `BM-01`..`BM-10` task families across `3` to `5` independent external repositories (`20`–`30` paired runs total; minimum `20` decisive pairs recommended before drawing inferential conclusions, with per-repo stratification reported via `by_repo` in `scripts/benchmark_eval.py score --ledger ...` so single-repo effects are visible).
+
+| Decisive Pairs (`n`) | Min ON Wins (`p < 0.05`, two-sided) | Exact Power @ `70%` True Win Rate | Exact Power @ `75%` True Win Rate | Exact Power @ `80%` True Win Rate |
+| :---: | :---: | :---: | :---: | :---: |
+| `6` | `6 / 6` | `11.8%` | `17.8%` | `26.2%` |
+| `10` | `9 / 10` | `14.9%` | `24.4%` | `37.6%` |
+| `15` | `12 / 15` | `29.7%` | `46.1%` | `64.8%` |
+| **`20`** | **`15 / 20`** | **`41.6%`** | **`61.7%`** | **`80.4%`** |
+| `25` | `18 / 25` | `51.2%` | `72.7%` | `89.1%` |
+| **`30`** | **`21 / 30`** | **`58.9%`** | **`80.3%`** | **`93.9%`** |
+
+* **Continuous & Ordinal Effect-Size Reporting Alongside the Sign Test:** Binary win/loss counts discard magnitude (e.g., preventing `3` confirmed defects vs. `0`, or a `9/10` vs. `6/10` rubric margin). `scripts/benchmark_eval.py score` reports paired `ON - OFF` effect sizes alongside the exact sign test:
+  * **Ledger metrics (`--ledger`):** `mean_delta`, `median_delta`, exact **Hodges-Lehmann** pseudomedian (Walsh-average median), **paired Cohen's `d_z`** (`mean / sample_sd`), Wilcoxon **rank-biserial correlation `r_rb`** (`[-1.0, +1.0]` with exact midranks for ties), and discordant sign-test `p` across `acceptance_pass`, `rule9_intact`, `auditor_confirmed_defects`, `user_corrections`, `wall_clock_sec`, `total_tokens`, and optional `rubric_score` (`0`–`100`).
+  * **Blinded campaign verdicts (`--campaign`):** `win_rate`, `net_win_advantage` (`(on_wins - off_wins) / decisive`), `cliffs_delta_incl_ties` (`(on_wins - off_wins) / (decisive + ties)`), exact `statistical_power` telemetry (`cautions` flags `< 20` decisive pairs as under-powered without altering the `p < 0.05` gate), and order-averaged paired `ordinal_score_delta` whenever judges supply optional `"score_A"` / `"score_B"` (`0`–`10`) in `verdict.json`.
+* **Non-Circular `BM-02` Acceptance Policy:** Per-arm `BM-02` `acceptance_pass` is gated strictly on independent rendered verification (`check_ui_matrix.py --fail-on weak` across all 5 viewports + functional DOM/keyboard/WCAG AA assertions), while pairwise visual/UX preference and `0`–`10` ordinal margins (`score_A`/`score_B`) are scored via cross-model-family blinded screenshots. Plumbwork's own static `plumb-guard ui-slop` scanner is demoted to secondary diagnostic telemetry so the harness never grades its own UI rules circularly.
 
 ### Decision Thresholds for Harness Rules
 
