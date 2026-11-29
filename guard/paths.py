@@ -176,12 +176,21 @@ def read_regular_file_nofollow_anchored(
 def resolve_path_following_symlinks(path: Path) -> Path:
     """
     Resolves `path` while following intermediate symlinks/junctions before collapsing `..`
-    segments. Matches POSIX `Path.resolve()` while preventing Windows `ntpath.realpath` /
-    Win32 `GetFullPathName` from lexically collapsing `symlink\\..` before dereferencing.
+    segments. Matches Python 3.13+ non-strict `Path.resolve()` across Python 3.10–3.14
+    (catching Python 3.10–3.12 `check_eloop` `RuntimeError` on symlink loops) while
+    preventing Windows `ntpath.realpath` / Win32 `GetFullPathName` from lexically
+    collapsing `symlink\\..` before dereferencing.
     """
+
+    def _nonstrict_resolve(candidate: Path) -> Path:
+        try:
+            return candidate.resolve()
+        except (OSError, RuntimeError):
+            return candidate
+
     parts = path.parts
     if not parts or ".." not in parts:
-        return path.resolve()
+        return _nonstrict_resolve(path)
     if path.is_absolute():
         cur = Path(parts[0])
         rest = parts[1:]
@@ -190,7 +199,7 @@ def resolve_path_following_symlinks(path: Path) -> Path:
         first = parts[0][len(path.drive) :].lstrip("\\/")
         rest = ((first,) if first else ()) + parts[1:]
     else:
-        cur = Path.cwd().resolve()
+        cur = _nonstrict_resolve(Path.cwd())
         rest = parts
     hops = 0
     for seg in rest:
@@ -207,11 +216,11 @@ def resolve_path_following_symlinks(path: Path) -> Path:
             if is_link:
                 hops += 1
                 if hops > 40:
-                    raise RuntimeError(f"Symlink loop while resolving {path}")
-                cur = cur.resolve()
-        except OSError:
+                    continue
+                cur = _nonstrict_resolve(cur)
+        except (OSError, RuntimeError):
             pass
-    return cur.resolve()
+    return _nonstrict_resolve(cur)
 
 
 def is_safe_regular_subpath(base_dir: Path, rel_path: Path, *, check_owner: bool = True) -> bool:
