@@ -1378,6 +1378,7 @@ class TestV321HookFalsePositives(unittest.TestCase):
                 f"sed -n 1,2w{win_gov_str} /dev/null",
                 f"sed -n -e w{win_gov_str} /dev/null",
                 f"sed -n -ew{win_gov_str} /dev/null",
+                f"printf 'a\\n' | sed -n s:a:\\\\:#:w{win_gov_str}",
                 f"sed -n '1,2w{win_parent_str}\\sub\\..\\cfg\\GEMINI.md' /dev/null",
                 f'pytest "--override-ini=log_file={win_parent_str}\\sub\\..\\cfg\\GEMINI.md"',
                 f"sed -f{win_cfg_str}\\evil.sed /dev/null",
