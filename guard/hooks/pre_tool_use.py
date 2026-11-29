@@ -288,6 +288,7 @@ def _capture_git_baseline(workspace: Path) -> Tuple[str, str]:
 
     return base_head, pre_edit_stash
 
+
 def _record_flight_pre_write(
     payload: Dict[str, Any],
     workspace: Optional[Path],
@@ -310,7 +311,10 @@ def _record_flight_pre_write(
     try:
         if not workspace.is_dir():
             return
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        sys.stderr.write(
+            f"[Harness Flight Recorder] Failed checking workspace directory `{workspace}` ({type(exc).__name__}): {exc}\n"
+        )
         return
 
     raw_target = target_path_str.strip()
@@ -348,85 +352,230 @@ def _record_flight_pre_write(
     conv_id = _conversation_id(payload)
     flight_file = _flight_recorder_file()
 
+    def _is_empty_readonly_self(rec: Dict[str, Any]) -> bool:
+        return (
+            bool(rec)
+            and str(rec.get("status") or "") == "turn_complete"
+            and not _HEX_OID_RE.match(str(rec.get("base_head") or "").strip())
+            and not bool(rec.get("touched_files"))
+            and not bool(rec.get("has_shell_write"))
+        )
+
+    def _merge_unresolved(recs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        # Earliest-first merge preserves the oldest valid base_head/pre_edit_stash and unions touched_files.
+        ordered = list(reversed(recs))
+        merged_bh = ""
+        merged_stash = ""
+        merged_touched: List[str] = []
+        merged_shell = False
+        merged_overflow = False
+        merged_findings = 0
+        for r in ordered:
+            r_bh = str(r.get("base_head") or "").strip()
+            if not merged_bh and _HEX_OID_RE.match(r_bh):
+                merged_bh = r_bh
+            r_st = str(r.get("pre_edit_stash") or "").strip()
+            if not merged_stash and _HEX_OID_RE.match(r_st):
+                merged_stash = r_st
+            for t in r.get("touched_files") or []:
+                if isinstance(t, str) and t and t not in merged_touched:
+                    merged_touched.append(t)
+            if bool(r.get("has_shell_write")):
+                merged_shell = True
+            if bool(r.get("touched_overflow")):
+                merged_overflow = True
+            merged_findings = max(merged_findings, _safe_int(r.get("last_stop_findings_count"), default=0))
+        return {
+            "base_head": merged_bh,
+            "pre_edit_stash": merged_stash,
+            "touched_files": merged_touched,
+            "has_shell_write": merged_shell,
+            "touched_overflow": merged_overflow,
+            "last_stop_findings_count": merged_findings,
+        }
+
     try:
-        with file_lock(flight_file, timeout=HOOK_LOCK_TIMEOUT):
-            ledger_ok, ledger = _read_ledger_checked(flight_file, quarantine=True)
-            if not ledger_ok and flight_file.exists():
-                sys.stderr.write(f"[Harness Flight Recorder] Refusing to clobber unreadable `{flight_file}`.\n")
-                return
-            convs = _extract_ws_flight_conversations(ledger.get(ws_key))
-            prev = convs.get(conv_id) if isinstance(convs.get(conv_id), dict) else {}
-            if prev:
-                preserve_lineage = True
-            else:
-                prev_unrecovered: Dict[str, Any] = {}
-                for cid, rec in reversed(list(convs.items())):
-                    if cid != conv_id and str(rec.get("status") or "") in ("interrupted_notified", "in_progress_blocked"):
-                        prev_unrecovered = rec
-                        break
-                if prev_unrecovered:
-                    prev = prev_unrecovered
-                    preserve_lineage = True
-                else:
-                    preserve_lineage = False
+        resolved_cids: set[str] = set()
+        verified_head = ""
+        cand_by_cid: Dict[str, Dict[str, Any]] = {}
+        for _attempt in range(2):
+            need_verify: List[Tuple[str, Dict[str, Any]]] = []
+            with file_lock(flight_file, timeout=HOOK_LOCK_TIMEOUT):
+                ledger_ok, ledger = _read_ledger_checked(flight_file, quarantine=True)
+                if not ledger_ok and flight_file.exists():
+                    sys.stderr.write(f"[Harness Flight Recorder] Refusing to clobber unreadable `{flight_file}`.\n")
+                    return
+                convs = _extract_ws_flight_conversations(ledger.get(ws_key))
+                raw_prev = convs.get(conv_id) if isinstance(convs.get(conv_id), dict) else {}
+                prev = {} if _is_empty_readonly_self(raw_prev) else raw_prev
+                has_active_sibling = any(
+                    cid != conv_id and str(rec.get("status") or "") == "in_flight"
+                    for cid, rec in convs.items()
+                )
+                if _attempt == 0 and not prev and not has_active_sibling:
+                    need_verify = [
+                        (cid, dict(rec))
+                        for cid, rec in reversed(list(convs.items()))
+                        if cid != conv_id
+                        and str(rec.get("status") or "") in ("interrupted_notified", "in_progress_blocked")
+                    ]
+                if not need_verify:
+                    reconcilable_cids: List[str] = []
+                    unresolved_recs: List[Dict[str, Any]] = []
+                    if prev:
+                        preserve_lineage = True
+                    else:
+                        for cid, rec in reversed(list(convs.items())):
+                            if cid != conv_id and str(rec.get("status") or "") in (
+                                "interrupted_notified",
+                                "in_progress_blocked",
+                            ):
+                                snap_rec = cand_by_cid.get(cid)
+                                if (
+                                    not has_active_sibling
+                                    and bool(verified_head)
+                                    and cid in resolved_cids
+                                    and isinstance(snap_rec, dict)
+                                    and rec.get("base_head") == snap_rec.get("base_head")
+                                    and rec.get("seq") == snap_rec.get("seq")
+                                ):
+                                    reconcilable_cids.append(cid)
+                                else:
+                                    unresolved_recs.append(rec)
+                        if not unresolved_recs and reconcilable_cids:
+                            # Lock-2 TOCTOU guard: re-verify HEAD == verified_head and working tree still clean
+                            toctou_ok = False
+                            try:
+                                hp = subprocess.run(
+                                    ["git", "-C", str(ws_resolved), "rev-parse", "--verify", "HEAD^{commit}"],
+                                    stdin=subprocess.DEVNULL,
+                                    capture_output=True,
+                                    text=True,
+                                    encoding="utf-8",
+                                    errors="replace",
+                                    timeout=2,
+                                    check=False,
+                                )
+                                sp = subprocess.run(
+                                    ["git", "-C", str(ws_resolved), "status", "--porcelain", "--untracked-files=all"],
+                                    stdin=subprocess.DEVNULL,
+                                    capture_output=True,
+                                    text=True,
+                                    encoding="utf-8",
+                                    errors="replace",
+                                    timeout=2,
+                                    check=False,
+                                )
+                                toctou_ok = (
+                                    hp.returncode == 0
+                                    and hp.stdout.strip() == verified_head
+                                    and sp.returncode == 0
+                                    and sp.stdout.strip() == ""
+                                )
+                            except (OSError, subprocess.SubprocessError):
+                                toctou_ok = False
+                            if not toctou_ok:
+                                unresolved_recs = [convs[r_cid] for r_cid in reconcilable_cids]
+                                reconcilable_cids = []
 
-            if preserve_lineage:
-                base_head = str(prev.get("base_head") or "")
-                pre_edit_stash = str(prev.get("pre_edit_stash") or "")
-                touched: List[str] = [
-                    str(x) for x in (prev.get("touched_files") or []) if isinstance(x, str) and x
-                ]
-                has_shell_write = bool(prev.get("has_shell_write")) or any(t.startswith("<") for t in touched)
-                touched_overflow = bool(prev.get("touched_overflow"))
-            else:
-                base_head, pre_edit_stash = _capture_git_baseline(ws_resolved)
-                touched = []
-                has_shell_write = False
-                touched_overflow = False
+                        if unresolved_recs:
+                            prev = _merge_unresolved(unresolved_recs)
+                            preserve_lineage = True
+                        else:
+                            preserve_lineage = False
 
-            if rel_target.startswith("<"):
-                has_shell_write = True
-            if rel_target not in touched:
-                touched.append(rel_target)
-            if len(touched) > 30:
-                touched_overflow = True
-                # Preserve shell sentinels and test-like paths first so Rule 9 provenance cannot be evicted.
-                priority = [
-                    t
-                    for t in touched
-                    if t.startswith("<")
-                    or any(tok in t.lower() for tok in ("test", "spec", "tasks.md"))
-                ]
-                regular = [t for t in touched if t not in priority]
-                keep_reg = max(0, 30 - len(priority))
-                touched = (priority[-30:] + regular[-keep_reg:]) if keep_reg > 0 else priority[-30:]
-            seq = max((_safe_int(r.get("seq"), default=0) for r in convs.values()), default=0) + 1
+                    if preserve_lineage:
+                        base_head = str(prev.get("base_head") or "")
+                        pre_edit_stash = str(prev.get("pre_edit_stash") or "")
+                        if not _HEX_OID_RE.match(base_head) and _is_git_repo_workspace(ws_resolved):
+                            fresh_bh, fresh_stash = _capture_git_baseline(ws_resolved)
+                            if fresh_bh:
+                                base_head = fresh_bh
+                            if not pre_edit_stash and fresh_stash:
+                                pre_edit_stash = fresh_stash
+                        touched: List[str] = [
+                            str(x) for x in (prev.get("touched_files") or []) if isinstance(x, str) and x
+                        ]
+                        has_shell_write = bool(prev.get("has_shell_write")) or any(t.startswith("<") for t in touched)
+                        touched_overflow = bool(prev.get("touched_overflow"))
+                    else:
+                        base_head, pre_edit_stash = _capture_git_baseline(ws_resolved)
+                        if reconcilable_cids and (base_head != verified_head or pre_edit_stash != ""):
+                            # Concurrent commit or dirty edit appeared before baseline capture — fail closed
+                            prev = _merge_unresolved([convs[r_cid] for r_cid in reconcilable_cids])
+                            reconcilable_cids = []
+                            base_head = str(prev.get("base_head") or "") or base_head
+                            pre_edit_stash = str(prev.get("pre_edit_stash") or "") or pre_edit_stash
+                            touched = [
+                                str(x) for x in (prev.get("touched_files") or []) if isinstance(x, str) and x
+                            ]
+                            has_shell_write = bool(prev.get("has_shell_write")) or any(
+                                t.startswith("<") for t in touched
+                            )
+                            touched_overflow = bool(prev.get("touched_overflow"))
+                        else:
+                            touched = []
+                            has_shell_write = False
+                            touched_overflow = False
+                            if reconcilable_cids:
+                                now_iso = _utc_now_iso()
+                                for r_cid in reconcilable_cids:
+                                    r_upd = dict(convs[r_cid])
+                                    r_upd["status"] = "turn_complete"
+                                    r_upd["last_stop_findings_count"] = 0
+                                    r_upd["updated_at"] = now_iso
+                                    convs[r_cid] = r_upd
 
-            rec_entry: Dict[str, Any] = {
-                "workspace": ws_key,
-                "conversation_id": conv_id,
-                "status": "in_flight",
-                "seq": seq,
-                "updated_at": _utc_now_iso(),
-                "base_head": base_head,
-                "pre_edit_stash": pre_edit_stash,
-                "last_tool": tool_name,
-                "last_target": rel_target,
-                "touched_files": touched,
-                "last_stop_findings_count": _safe_int(prev.get("last_stop_findings_count"), default=0),
-            }
-            if has_shell_write:
-                rec_entry["has_shell_write"] = True
-            if touched_overflow:
-                rec_entry["touched_overflow"] = True
-            convs[conv_id] = rec_entry
-            if ws_key in ledger:
-                del ledger[ws_key]
-            ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=conv_id)
-            while len(ledger) > 50:
-                oldest = next(iter(ledger))
-                del ledger[oldest]
-            atomic_write_json(flight_file, ledger)
+                    if rel_target.startswith("<"):
+                        has_shell_write = True
+                    if rel_target not in touched:
+                        touched.append(rel_target)
+                    if len(touched) > 30:
+                        touched_overflow = True
+                        # Preserve shell sentinels and test-like paths first so Rule 9 provenance cannot be evicted.
+                        priority = [
+                            t
+                            for t in touched
+                            if t.startswith("<")
+                            or any(tok in t.lower() for tok in ("test", "spec", "tasks.md"))
+                        ]
+                        regular = [t for t in touched if t not in priority]
+                        keep_reg = max(0, 30 - len(priority))
+                        touched = (priority[-30:] + regular[-keep_reg:]) if keep_reg > 0 else priority[-30:]
+                    seq = max((_safe_int(r.get("seq"), default=0) for r in convs.values()), default=0) + 1
+
+                    rec_entry: Dict[str, Any] = {
+                        "workspace": ws_key,
+                        "conversation_id": conv_id,
+                        "status": "in_flight",
+                        "seq": seq,
+                        "updated_at": _utc_now_iso(),
+                        "base_head": base_head,
+                        "pre_edit_stash": pre_edit_stash,
+                        "last_tool": tool_name,
+                        "last_target": rel_target,
+                        "touched_files": touched,
+                        "last_stop_findings_count": _safe_int(prev.get("last_stop_findings_count"), default=0),
+                    }
+                    if has_shell_write:
+                        rec_entry["has_shell_write"] = True
+                    if touched_overflow:
+                        rec_entry["touched_overflow"] = True
+                    convs[conv_id] = rec_entry
+                    if ws_key in ledger:
+                        del ledger[ws_key]
+                    ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=conv_id)
+                    while len(ledger) > 50:
+                        oldest = next(iter(ledger))
+                        del ledger[oldest]
+                    atomic_write_json(flight_file, ledger)
+                    return
+            cand_by_cid = dict(need_verify)
+            from . import stop_gate as _sg
+
+            resolved_cids, verified_head = _sg._StopQualityRules.verify_cleanly_resolved_unrecovered(
+                ws_resolved, need_verify
+            )
     except (OSError, TimeoutError) as exc:
         sys.stderr.write(
             f"[Harness Flight Recorder] Failed to persist `{flight_file}` ({type(exc).__name__}): {exc}\n"

@@ -1407,13 +1407,15 @@ def _normalize_governance_globs(
 _SHELL_MUTATION_INDICATOR_RE = _LazyRegex(
     r"(?:"
     r">{1,2}\|?|"
-    r"\b(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip)\b|"
-    rf"\bgit{_GIT_GLOBAL_OPTS}\s+clone\b|"
+    r"(?<![-.])\b(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip|unlink)\b(?!\.(?!(?:exe|bat|cmd|com|EXE|BAT|CMD|COM)\b)[A-Za-z0-9_-]|/)|"
+    r"\bgit-(?:rm|mv|apply|checkout|restore|reset|clean|clone)(?:\.(?:exe|EXE))?\b|"
+    rf"\bgit(?:\.(?:exe|EXE))?{_GIT_GLOBAL_OPTS}\s+(?:clone|apply|checkout|restore|reset|clean|rm|mv)\b|"
     r"\bfind\b[^\n;|&]*\s-(?:delete|exec|execdir|ok)\b|"
-    r"\bsed\b[^\n;|&]*\s-(?:[A-Za-z]*i\S*|-in-place(?:=\S*)?)\b|"
-    r"\b(?:curl|wget)\b[^\n;|&]*\s-(?:o|O)\b|"
-    r"\b(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua)\b[^\n;|&]*(?:\s-(?:[A-Za-z0-9]*c|e|i\S*|p[ie]\S*|m\s+(?!(?:unittest|pytest|py_compile|mypy|ruff|flake8|doctest|cprofile|profile|ast|tokenize|dis)\b)\S+)\b|<<)|"
-    r"\|\s*(?:[A-Za-z0-9_.=/-]+\s+)*(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua)\b"
+    r"\bsed(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s-(?:[A-Za-z]*[if]\S*|-(?:in-place|file)(?:=\S*)?)\b|(?:\s-e\s*|\s--expression=)(?:[^\s;|&]*[;{\n])?[wW]\S|\s[wW](?:\.|~|/)\S)|"
+    r"\bcurl(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s-[A-Za-z]*[oO]\S*|\s--(?:output|output-dir|remote-name|remote-name-all)(?:=|\s|$))|"
+    r"\bwget(?:\.(?:exe|EXE))?\b(?:[^\n;|&]*(?:\s-(?:[A-Za-z]*P\S*|-directory-prefix(?:=|\s))|\s-[A-Za-z]*O\s*(?!-(?:$|\s|[;&|]))\S+|\s--output-document(?:=|\s)(?!-(?:$|\s|[;&|]))\S+)|(?![^\n;|&]*(?:\s-[A-Za-z]*O\s*-(?:$|\s|[;&|])|\s--output-document(?:=|\s)-(?:$|\s|[;&|])|\s--spider\b)))|"
+    r"\b(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua)(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s-(?:[A-Za-z0-9]*[ce]\S*|[A-Za-z0-9]*i\S*|p[ie]\S*|[A-Za-z0-9]*m\s*(?!(?:unittest|pytest|py_compile|mypy|ruff|flake8|doctest|ast|tokenize|dis)\b(?![^\n;|&]*(?:\s[\"']?(?:-o(?:\b|\S)|--(?:outfile|output-file|output|log-file|override-ini|config|config-file|settings-path|junitxml|junit-xml|html|html-report|xml-report|txt-report|cobertura-xml-report|linecoverage-report|cov-report|cache-dir|resultlog|basetemp)(?:=|\s)|--(?:fix(?:-[a-z]+)?|add-noqa)\b)|\s[\"']?format\b)))\S+)|<<)|"
+    r"\|\s*(?:[A-Za-z0-9_.=/-]+\s+)*(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua|(?:ba|z|da|k)?sh)(?:\.(?:exe|EXE))?\b"
     r")"
 )
 
@@ -1690,7 +1692,7 @@ _CALL_ONLY_PY_NAMES = frozenset({"open", "print", "type", "map", "filter", "sort
 
 _READONLY_PY_M_MODULES = frozenset({
     "unittest", "pytest", "py_compile", "mypy", "ruff", "flake8", "doctest",
-    "cprofile", "profile", "ast", "tokenize", "dis",
+    "ast", "tokenize", "dis",
 })
 
 _DANGEROUS_PY_ENV_RE = _LazyRegex(
@@ -2418,7 +2420,7 @@ _NON_PYTHON_INTERP_RE = _LazyRegex(
 )
 
 _ANY_PYTHON_INLINE_OR_HEREDOC_RE = _LazyRegex(
-    r"\bpython3?(?:\.\d+)?\b[^\n;|&]*(?:\s-(?:[A-Za-z0-9]*[cmi])\b|<<)",
+    r"\bpython3?(?:\.\d+)?(?:\.exe)?\b[^\n;|&]*(?:\s-(?:[A-Za-z0-9]*[ci]\b|[A-Za-z0-9]*m\S*)|<<)",
     re.IGNORECASE,
     any_tokens=("python",),
 )
@@ -2594,15 +2596,21 @@ def _scrub_verified_readonly_python_invocations(cmd: str) -> Tuple[str, bool, Li
         nonlocal has_unverified
         if "python" not in seg_text.lower() or not _ANY_PYTHON_INLINE_OR_HEREDOC_RE.search(seg_text):
             return seg_text
+        _py_m_has_write, _ = _FlightShellClassifier.inspect_py_tool_write(seg_text)
         if piped or paren_depth > 0:
-            m_mod = re.search(r"\bpython3?(?:\.\d+)?\b[^\n;|&]*\s-m\s+([A-Za-z0-9_.]+)", seg_text)
-            if m_mod and m_mod.group(1).lower() in _READONLY_PY_M_MODULES and not re.search(r"\s-[A-Za-z0-9]*[ci]\b|<<", seg_text):
+            m_mod = re.search(r"\bpython3?(?:\.\d+)?(?:\.exe)?\b[^\n;|&]*\s-[A-Za-z0-9]*m\s*([A-Za-z0-9_.]+)", seg_text)
+            if (
+                m_mod
+                and m_mod.group(1).lower() in _READONLY_PY_M_MODULES
+                and not re.search(r"\s-[A-Za-z0-9]*[ci]\b|<<", seg_text)
+                and not _py_m_has_write
+            ):
                 return seg_text
             has_unverified = True
             return seg_text
-        m_mod_top = re.search(r"\bpython3?(?:\.\d+)?\b[^\n;|&]*\s-m\s+([A-Za-z0-9_.]+)", seg_text)
+        m_mod_top = re.search(r"\bpython3?(?:\.\d+)?(?:\.exe)?\b[^\n;|&]*\s-[A-Za-z0-9]*m\s*([A-Za-z0-9_.]+)", seg_text)
         if m_mod_top and not re.search(r"\s-[A-Za-z0-9]*[ci]\b|<<", seg_text):
-            if m_mod_top.group(1).lower() not in _READONLY_PY_M_MODULES:
+            if m_mod_top.group(1).lower() not in _READONLY_PY_M_MODULES or _py_m_has_write:
                 has_unverified = True
             return seg_text
         py_cands = _try_extract_standalone_py_c(seg_text, all_candidates=True)
@@ -2678,25 +2686,40 @@ def _scrub_verified_readonly_python_invocations(cmd: str) -> Tuple[str, bool, Li
 @functools.lru_cache(maxsize=256)
 def _compiled_governance_root_patterns(root: str) -> Tuple[re.Pattern[str], ...]:
     escaped = re.escape(root)
-    interp_names = r"(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua)"
-    ro_m_mods = r"(?:unittest|pytest|py_compile|mypy|ruff|flake8|doctest|cprofile|profile|ast|tokenize|dis)"
-    non_hd_flags = rf"\s-(?:[A-Za-z0-9]*c|e|i\S*|p[ie]\S*|m\s+(?!{ro_m_mods}\b)\S+)\b"
+    interp_names = r"(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua)(?:\.(?:exe|EXE))?"
+    ro_m_mods = r"(?:unittest|pytest|py_compile|mypy|ruff|flake8|doctest|ast|tokenize|dis)"
+    py_m_write_guard = (
+        r"(?![^\n;|&]*(?:\s[\"']?(?:-o(?:\b|\S)"
+        r"|--(?:outfile|output-file|output|log-file|override-ini|config|config-file|settings-path|junitxml|junit-xml|html|html-report|xml-report|txt-report|cobertura-xml-report|linecoverage-report|cov-report|cache-dir|resultlog|basetemp)(?:=|\s)"
+        r"|--(?:fix(?:-[a-z]+)?|add-noqa)\b)|\s[\"']?format\b))"
+    )
+    non_hd_flags = rf"\s-(?:[A-Za-z0-9]*[ce]\S*|[A-Za-z0-9]*i\S*|p[ie]\S*|[A-Za-z0-9]*m\s*(?!{ro_m_mods}\b{py_m_write_guard})\S+)"
     interp_flags = rf"(?:{non_hd_flags}|<<)"
     same_seg_span = r"(?:[^'\"\n;|&]|'[^']*'|\"(?:\\.|[^\"\\])*\")*?"
     return (
         re.compile(rf">{{1,2}}\|?\s*['\"]?{escaped}"),
         re.compile(rf"\b(?:cd|pushd)\s+['\"]?{escaped}"),
         re.compile(
-            rf"(?:\b(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip)\b|\bgit{_GIT_GLOBAL_OPTS}\s+clone\b)(?:[^\n;|&]*|\s*\$\([\s\S]*?){escaped}"
+            rf"(?:\b(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip|unlink)\b|\bgit-(?:rm|mv|apply|checkout|restore|reset|clean|clone)\b|\bgit{_GIT_GLOBAL_OPTS}\s+(?:clone|apply|checkout|restore|reset|clean|rm|mv)\b)(?:[^\n;|&]*|\s*\$\([\s\S]*?){escaped}"
         ),
         re.compile(
-            rf"{escaped}[^\n;&]*\|\s*(?:{_CMD_WRAPPER_PREFIX})*xargs\b[^\n;&]*\b(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip|sed|{interp_names}|(?:ba|z|da|k)?sh)\b"
+            rf"{escaped}[^\n;&]*\|\s*(?:{_CMD_WRAPPER_PREFIX})*xargs\b[^\n;&]*\b(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip|unlink|sed|{interp_names}|(?:ba|z|da|k)?sh)\b"
         ),
         re.compile(rf"\bfind\b[^\n;|&]*{escaped}[^\n;|&]*\s-(?:delete|exec|execdir|ok)\b"),
         re.compile(
-            rf"\bsed\b[^\n;|&]*(?:\s-(?:[A-Za-z]*i\S*|-in-place(?:=\S*)?)\b[^\n;|&]*{escaped}|{escaped}[^\n;|&]*\s-(?:[A-Za-z]*i\S*|-in-place(?:=\S*)?)\b)"
+            rf"\bsed(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:"
+            rf"\s-(?:[A-Za-z]*[if]|-(?:in-place|file)(?:=|\s|\b))[^\n;|&]*{escaped}"
+            rf"|{escaped}[^\n;|&]*\s-(?:[A-Za-z]*[if]|-(?:in-place|file)(?:=|\s|\b))"
+            rf"|['\"](?:[^'\"]*?[;{{\n\s0-9$,/!])?[wW]\s*[^\n;|&'\"]*{escaped}"
+            rf"|(?:^|\s|-e\s*|--expression=)[wW]\s*[^\s;|&'\"]*{escaped}"
+            rf")"
         ),
-        re.compile(rf"\b(?:curl|wget)\b[^\n;|&]*\s-(?:o|O)\b[^\n;|&]*{escaped}"),
+        re.compile(
+            rf"(?:\bcurl(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s-[A-Za-z]*[oO]|\s--(?:output|output-dir|remote-name|remote-name-all)(?:=|\s|$))"
+            rf"|\bwget(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s-[A-Za-z]*[OP]|\s--(?:output-document|directory-prefix)(?:=|\s)))[^\n;|&]*{escaped}"
+            rf"|\bcurl(?:\.(?:exe|EXE))?\b[^\n;|&]*{escaped}[^\n;|&]*(?:\s-[A-Za-z]*[oO]|\s--(?:output|output-dir|remote-name|remote-name-all)(?:=|\s|$))"
+            rf"|\bwget(?:\.(?:exe|EXE))?\b[^\n;|&]*{escaped}[^\n;|&]*(?:\s-[A-Za-z]*[OP]|\s--(?:output-document|directory-prefix)(?:=|\s))"
+        ),
         re.compile(
             rf"(?:\b{interp_names}\b[^\n;|&]*(?:{non_hd_flags}{same_seg_span}{escaped}|<<[\s\S]*?{escaped})|{escaped}{same_seg_span}(?:\b{interp_names}\b[^\n;|&]*{interp_flags}|\|\s*(?:[A-Za-z0-9_.=/-]+\s+)*{interp_names}\b))"
         ),
@@ -2864,16 +2887,31 @@ def _command_mutates_governance(cmd: str) -> bool:
     if not any(tok in scrubbed for tok in roots):
         return False
     # Read-only commands are permitted only when not redirecting or running mutating flags/interpreters
+    sed_has_w, sed_tgts = _FlightShellClassifier.inspect_sed_write(ro_scrubbed_cmd)
+    py_has_w, py_tgts = _FlightShellClassifier.inspect_py_tool_write(ro_scrubbed_cmd)
+    norm_extra_tgts: List[str] = []
+    for raw_t in (*sed_tgts, *py_tgts):
+        exp_t = _normalize_shell_paths(_expand_simple_shell_vars(raw_t))
+        if exp_t.startswith("~"):
+            exp_t = _normalize_shell_paths(os.path.expanduser(exp_t))
+        norm_extra_tgts.append(exp_t)
     has_mut_ind: Optional[bool] = None
     for root in roots:
         if root not in scrubbed:
             continue
+        if (sed_has_w and not sed_tgts) or (py_has_w and not py_tgts):
+            return True
+        if any(root in nt for nt in norm_extra_tgts):
+            return True
         rx_redir, rx_cd, rx_verb, rx_xargs, rx_find, rx_sed, rx_dl, rx_interp = _compiled_governance_root_patterns(root)
         if rx_redir.search(scrubbed):
             return True
         if rx_cd.search(scrubbed):
             if has_mut_ind is None:
-                has_mut_ind = bool(_SHELL_MUTATION_INDICATOR_RE.search(_strip_benign_fd_null_redirections(scrubbed)))
+                has_mut_ind = (
+                    bool(_SHELL_MUTATION_INDICATOR_RE.search(_strip_benign_fd_null_redirections(scrubbed)))
+                    or _shell_has_unquoted_mutation(ro_scrubbed_cmd)
+                )
             if has_mut_ind:
                 return True
         if (
@@ -2938,8 +2976,23 @@ def _command_mutates_customization_structure(cmd: str, *, harness_scope: bool = 
     if re.search(
         rf"\b(?:cd|pushd)\s+(?:{cd_harness_dirs}['\"]?[^\s;|&'\"]*{target_pat})",
         norm_cmd,
-    ) and _SHELL_MUTATION_INDICATOR_RE.search(_strip_benign_fd_null_redirections(norm_cmd)):
+    ) and (
+        bool(_SHELL_MUTATION_INDICATOR_RE.search(_strip_benign_fd_null_redirections(norm_cmd)))
+        or _shell_has_unquoted_mutation(ro_cmd)
+    ):
         return True
+    _sed_c_w, _sed_c_tgts = _FlightShellClassifier.inspect_sed_write(ro_cmd)
+    _py_c_w, _py_c_tgts = _FlightShellClassifier.inspect_py_tool_write(ro_cmd)
+    if _sed_c_w:
+        if any(re.search(target_pat, _normalize_shell_paths(t)) for t in _sed_c_tgts) or (
+            not _sed_c_tgts and re.search(target_pat, norm_cmd)
+        ):
+            return True
+    if _py_c_w:
+        if any(re.search(target_pat, _normalize_shell_paths(t)) for t in _py_c_tgts) or (
+            not _py_c_tgts and re.search(target_pat, norm_cmd)
+        ):
+            return True
     if re.search(
         rf"{cmd_start}(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip)\b[^\n;|&]*{target_pat}",
         verb_haystack,
@@ -3405,9 +3458,21 @@ def _extract_shell_path_tokens(sub_cmd: str) -> List[str]:
             inner = inner.replace("\\\\", "\\")
         if inner and "\n" not in inner and ("/" in inner or "\\" in inner or inner.endswith(".md") or inner.endswith(".py") or inner.endswith(".json")):
             out.append(inner)
+    for _extra_has, _extra_tgts in (
+        _FlightShellClassifier.inspect_sed_write(sub_cmd),
+        _FlightShellClassifier.inspect_py_tool_write(sub_cmd),
+    ):
+        if _extra_has:
+            for _et in _extra_tgts:
+                if _et and _et not in out:
+                    out.append(_et)
     return out
 
 def _shell_has_unquoted_mutation(sub_cmd: str) -> bool:
+    if _FlightShellClassifier.inspect_sed_write(sub_cmd)[0]:
+        return True
+    if _FlightShellClassifier.inspect_py_tool_write(sub_cmd)[0]:
+        return True
     expanded = _unquote_single_tokens(_strip_unquoted_shell_comments(sub_cmd))
     scrubbed = _QUOTED_SPAN_RE.sub('"__QUOTED__"', _strip_benign_fd_null_redirections(expanded))
     if "$'" in scrubbed:
@@ -3423,6 +3488,880 @@ def _shell_has_unquoted_mutation(sub_cmd: str) -> bool:
                 return True
             return bool(_SHELL_MUTATION_INDICATOR_RE.search(scrubbed_ro))
     return True
+
+
+class _FlightShellClassifier:
+    """Fail-closed read-only command allowlist and workspace resolver for flight_recorder attribution."""
+
+    STRICT_READONLY_VERBS = frozenset({
+        "cd", "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "stat",
+        "pwd", "which", "uname", "id", "whoami", "hostname", "echo", "true", "false",
+        "basename", "dirname", "realpath", "readlink", "cut", "tr", "nl", "sha256sum",
+        "sha1sum", "md5sum", "shasum", "cksum", "diff", "cmp", "comm", "du", "df", "test",
+    })
+    STRICT_READONLY_GIT_SUBCMDS = frozenset({
+        "status", "log", "diff", "show", "rev-parse", "rev-list", "ls-files", "ls-tree",
+        "cat-file", "merge-base", "describe", "show-ref", "for-each-ref",
+        "shortlog", "blame", "grep", "check-ignore", "name-rev", "count-objects", "version",
+    })
+    SAFE_READONLY_ENV_KEYS = frozenset({
+        "LC_ALL", "LANG", "LC_CTYPE", "NO_COLOR", "CLICOLOR", "TERM",
+        "GIT_OPTIONAL_LOCKS", "COLUMNS", "LINES",
+    })
+    OUT_WS_OPAQUE_INTERP_RE = _LazyRegex(
+        r"\b(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua|bash|sh|zsh|dash|ksh|eval|exec|awk|gawk|mawk|sed|gsed|xargs|make|cmd|powershell|pwsh|cscript|wscript|wsl)(?:\.exe)?\b",
+        re.IGNORECASE,
+    )
+    OUT_WS_BARE_CD_RE = _LazyRegex(
+        r"(?:^|[;&|(\n])\s*(?:(?:builtin|command)(?:\s+--?[A-Za-z0-9-]*)*\s+)?(?:cd|pushd|popd)\b"
+    )
+    RO_PY_MODULES = frozenset({
+        "unittest", "pytest", "mypy", "ruff", "flake8", "doctest", "ast", "tokenize", "dis",
+    })
+    RO_PY_INTERP_FLAGS = frozenset({"-B", "-E", "-I", "-S", "-s", "-u", "-q", "-O", "-OO"})
+    RO_PY_MOD_FORBIDDEN_EXACT = frozenset({
+        "-o", "--override-ini", "--outfile", "--output-file", "--output", "--log-file",
+        "--junitxml", "--junit-xml", "--html", "--html-report", "--xml-report", "--txt-report",
+        "--cobertura-xml-report", "--linecoverage-report", "--cov-report", "--cache-dir",
+        "--resultlog", "--basetemp", "--fix", "--fix-only", "--unsafe-fixes", "--add-noqa",
+        "--config", "--config-file", "--settings-path", "--plugin", "--rootdir",
+        "--confcutdir", "--pyargs", "--python-executable", "format",
+    })
+    RO_PY_MOD_FORBIDDEN_PREFIXES = (
+        "--override-ini=", "--outfile=", "--output-file=", "--output=", "--log-file=",
+        "--junitxml=", "--junit-xml=", "--html=", "--html-report=", "--xml-report=",
+        "--txt-report=", "--cobertura-xml-report=", "--linecoverage-report=", "--cov-report=",
+        "--cache-dir=", "--resultlog=", "--basetemp=", "--fix-", "--config=", "--config-file=",
+        "--settings-path=", "--plugin=", "--rootdir=", "--confcutdir=", "--python-executable=",
+    )
+    _SHELL_SEG_SEP_CHARS = frozenset(";|&()\n")
+    _SHELL_OP_CHARS = frozenset(";|&()\n<>")
+    _SHELL_ATOMIC_OP_RE = re.compile(r"&>>|&>|<<-|<<<|<<|>>|>\||>&|<&|<>|&&|\|\||[;|&()\n<>]")
+    _SHELL_CONTROL_KEYWORDS = frozenset({"!", "time", "if", "then", "elif", "else", "do", "while", "until", "coproc", "{", "}"})
+    _SAFE_SED_LONG_OPTS = frozenset({
+        "--quiet", "--silent", "--regexp-extended", "--posix", "--separate",
+        "--unbuffered", "--null-data", "--sandbox", "--follow-symlinks",
+        "--debug", "--help", "--version",
+    })
+
+    @classmethod
+    def _split_shlex_segments(cls, cmd: str) -> Optional[List[List[str]]]:
+        """Tokenizes `cmd` with POSIX `shlex(..., punctuation_chars='();<>|&\\n')` and `whitespace_split=True`."""
+        import shlex
+
+        cleaned = _strip_benign_fd_null_redirections(_strip_unquoted_shell_comments(cmd))
+        try:
+            lexer = shlex.shlex(cleaned, posix=True, punctuation_chars="();<>|&\n")
+            lexer.whitespace = " \t\r"
+            lexer.whitespace_split = True
+            lexer.commenters = ""
+            tokens = list(lexer)
+        except ValueError:
+            return None
+        segs: List[List[str]] = []
+        cur: List[str] = []
+        for tok in tokens:
+            if tok and all(ch in cls._SHELL_OP_CHARS for ch in tok):
+                for op in cls._SHELL_ATOMIC_OP_RE.findall(tok):
+                    if all(ch in cls._SHELL_SEG_SEP_CHARS for ch in op):
+                        if cur:
+                            segs.append(cur)
+                            cur = []
+                    else:
+                        cur.append(op)
+            else:
+                cur.append(tok)
+        if cur:
+            segs.append(cur)
+        return segs
+
+    @classmethod
+    def _strip_env_and_wrappers(cls, seg_tokens: Sequence[str]) -> Tuple[str, List[str]]:
+        """Skips leading redirections, shell keywords (`time`, `!`, `if`, ...), `KEY=VAL`, and command wrappers."""
+        toks = list(seg_tokens)
+        idx = 0
+        while idx < len(toks):
+            progressed = False
+            while idx < len(toks):
+                tok = toks[idx]
+                # Leading redirections: `< file`, `>> file`, `0< file`, `2> file`
+                if tok and all(ch in "<>&|" for ch in tok) and ("<" in tok or ">" in tok):
+                    idx += 2 if idx + 1 < len(toks) else 1
+                    progressed = True
+                    continue
+                if (
+                    tok.isdigit()
+                    and idx + 1 < len(toks)
+                    and toks[idx + 1]
+                    and all(ch in "<>&|" for ch in toks[idx + 1])
+                    and ("<" in toks[idx + 1] or ">" in toks[idx + 1])
+                ):
+                    idx += 3 if idx + 2 < len(toks) else 2
+                    progressed = True
+                    continue
+                if tok in cls._SHELL_CONTROL_KEYWORDS:
+                    idx += 1
+                    if tok == "time" and idx < len(toks) and toks[idx] == "-p":
+                        idx += 1
+                    progressed = True
+                    continue
+                break
+            if idx >= len(toks):
+                return "", []
+            sub_idx, _via_xargs, exp_toks = _unwrap_shell_command_tokens(toks[idx:])
+            if sub_idx is None or sub_idx >= len(exp_toks):
+                return "", []
+            if sub_idx > 0 or exp_toks != toks[idx:]:
+                toks = exp_toks
+                idx = sub_idx
+                progressed = True
+            if not progressed:
+                return toks[idx], toks[idx + 1 :]
+        return "", []
+
+    @staticmethod
+    def _sed_script_write_targets(script: str) -> Tuple[bool, List[str]]:
+        """Parses a POSIX/GNU sed script and returns `(has_write_or_exec, write_targets)`."""
+        has_write = False
+        targets: List[str] = []
+        i = 0
+        n = len(script)
+
+        def _skip_delimited(pos: int, delim: str) -> int:
+            in_bracket = False
+            while pos < n:
+                ch = script[pos]
+                if ch == "\\" and pos + 1 < n:
+                    pos += 2
+                    continue
+                if ch == "[" and not in_bracket:
+                    in_bracket = True
+                    pos += 1
+                    if pos < n and script[pos] == "^":
+                        pos += 1
+                    if pos < n and script[pos] == "]":
+                        pos += 1
+                    continue
+                if in_bracket:
+                    if ch == "]":
+                        in_bracket = False
+                    pos += 1
+                    continue
+                if ch == delim:
+                    return pos + 1
+                pos += 1
+            return -1
+
+        while i < n:
+            ch = script[i]
+            if ch in " \t\r\n;{}":
+                i += 1
+                continue
+            if ch == "#":
+                nl = script.find("\n", i)
+                i = n if nl < 0 else nl + 1
+                continue
+            while i < n:
+                c = script[i]
+                if c in " \t0123456789$,~+!":
+                    i += 1
+                    continue
+                if c == "/":
+                    nxt = _skip_delimited(i + 1, "/")
+                    if nxt < 0:
+                        return True, targets
+                    i = nxt
+                    while i < n and script[i] in "IMim":
+                        i += 1
+                    continue
+                if c == "\\" and i + 1 < n:
+                    delim = script[i + 1]
+                    nxt = _skip_delimited(i + 2, delim)
+                    if nxt < 0:
+                        return True, targets
+                    i = nxt
+                    while i < n and script[i] in "IMim":
+                        i += 1
+                    continue
+                break
+            if i >= n:
+                break
+            cmd_ch = script[i]
+            if cmd_ch in ";{}\r\n":
+                i += 1
+                continue
+            if cmd_ch == "#":
+                nl = script.find("\n", i)
+                i = n if nl < 0 else nl + 1
+                continue
+            if cmd_ch in ("w", "W"):
+                has_write = True
+                i += 1
+                nl = script.find("\n", i)
+                raw_tgt = script[i:] if nl < 0 else script[i:nl]
+                tgt = raw_tgt.strip()
+                if tgt:
+                    targets.append(tgt)
+                i = n if nl < 0 else nl + 1
+                continue
+            if cmd_ch == "e":
+                has_write = True
+                nl = script.find("\n", i)
+                i = n if nl < 0 else nl + 1
+                continue
+            if cmd_ch == "s":
+                if i + 1 >= n:
+                    return True, targets
+                delim = script[i + 1]
+                after_pat = _skip_delimited(i + 2, delim)
+                if after_pat < 0:
+                    return True, targets
+                pos = after_pat
+                while pos < n:
+                    rc = script[pos]
+                    if rc == "\\" and pos + 1 < n:
+                        pos += 2
+                        continue
+                    if rc == delim:
+                        pos += 1
+                        break
+                    pos += 1
+                else:
+                    return True, targets
+                i = pos
+                while i < n and script[i] not in ";}\r\n#":
+                    fc = script[i]
+                    if fc in ("w", "W"):
+                        has_write = True
+                        i += 1
+                        nl = script.find("\n", i)
+                        raw_tgt = script[i:] if nl < 0 else script[i:nl]
+                        tgt = raw_tgt.strip()
+                        if tgt:
+                            targets.append(tgt)
+                        i = n if nl < 0 else nl + 1
+                        break
+                    if fc == "e":
+                        has_write = True
+                    i += 1
+                continue
+            if cmd_ch == "y":
+                if i + 1 >= n:
+                    i += 1
+                    continue
+                delim = script[i + 1]
+                p1 = _skip_delimited(i + 2, delim)
+                if p1 < 0:
+                    return True, targets
+                p2 = _skip_delimited(p1, delim)
+                if p2 < 0:
+                    return True, targets
+                i = p2
+                continue
+            if cmd_ch in ("r", "R", "a", "i", "c"):
+                i += 1
+                while i < n:
+                    if script[i] == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if script[i] == "\n":
+                        i += 1
+                        break
+                    i += 1
+                continue
+            if cmd_ch in ("b", "t", "T", ":"):
+                i += 1
+                while i < n and script[i] not in ";}\r\n#":
+                    i += 1
+                continue
+            i += 1
+        return has_write, targets
+
+    @classmethod
+    def inspect_sed_write(cls, cmd: str) -> Tuple[bool, List[str]]:
+        """Token-based sed write detector (`-i`/`-f`/`--in-place`/`--file`, `w`/`W`/`e`, `s///w`) running pre-unquote."""
+        if not cmd or "sed" not in cmd.lower():
+            return False, []
+        segs = cls._split_shlex_segments(cmd)
+        if segs is None:
+            return bool(re.search(r"\b(?:g?sed)(?:\.(?:exe|EXE))?\b", cmd, re.IGNORECASE)), []
+        has_write = False
+        targets: List[str] = []
+        for seg_tokens in segs:
+            verb, args = cls._strip_env_and_wrappers(seg_tokens)
+            v_base = verb.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+            if v_base.endswith(".exe"):
+                v_base = v_base[:-4]
+            if v_base not in ("sed", "gsed"):
+                continue
+            scripts: List[str] = []
+            pos_files: List[str] = []
+            saw_e_or_f = False
+            seg_has_if = False
+            after_dd = False
+            ai = 0
+            while ai < len(args):
+                tok = args[ai]
+                if not after_dd and tok == "--":
+                    after_dd = True
+                    ai += 1
+                    continue
+                if not after_dd and tok.startswith("--"):
+                    if tok in ("--in-place", "--file") or tok.startswith(("--in-place=", "--file=")):
+                        seg_has_if = True
+                        if tok == "--file":
+                            saw_e_or_f = True
+                            ai += 2
+                            continue
+                        if tok.startswith("--file="):
+                            saw_e_or_f = True
+                    elif tok == "--expression":
+                        saw_e_or_f = True
+                        if ai + 1 < len(args):
+                            scripts.append(args[ai + 1])
+                            ai += 2
+                            continue
+                        seg_has_if = True
+                    elif tok.startswith("--expression="):
+                        saw_e_or_f = True
+                        scripts.append(tok.split("=", 1)[1])
+                    elif tok == "--line-length":
+                        ai += 2
+                        continue
+                    elif tok.startswith("--line-length=") or tok in cls._SAFE_SED_LONG_OPTS:
+                        pass
+                    else:
+                        # Fail closed on GNU getopt long abbreviations (`--in*`, `--fi*`, `--exp*`) or unknown `--*`
+                        seg_has_if = True
+                    ai += 1
+                    continue
+                if not after_dd and tok.startswith("-") and len(tok) > 1:
+                    s_body = tok[1:]
+                    j = 0
+                    while j < len(s_body):
+                        ch = s_body[j]
+                        if ch == "i":
+                            seg_has_if = True
+                            break
+                        if ch == "f":
+                            seg_has_if = True
+                            saw_e_or_f = True
+                            if j + 1 >= len(s_body) and ai + 1 < len(args):
+                                ai += 1
+                            break
+                        if ch == "e":
+                            saw_e_or_f = True
+                            rem = s_body[j + 1 :]
+                            if rem:
+                                scripts.append(rem)
+                            elif ai + 1 < len(args):
+                                ai += 1
+                                scripts.append(args[ai])
+                            else:
+                                seg_has_if = True
+                            break
+                        if ch == "l":
+                            if j + 1 >= len(s_body) and ai + 1 < len(args):
+                                ai += 1
+                            break
+                        j += 1
+                    ai += 1
+                    continue
+                if not saw_e_or_f and not scripts:
+                    scripts.append(tok)
+                else:
+                    pos_files.append(tok)
+                ai += 1
+            if seg_has_if:
+                has_write = True
+                for pf in pos_files:
+                    if pf and pf != "/dev/null" and pf not in targets:
+                        targets.append(pf)
+            for sc in scripts:
+                sc_w, sc_tgts = cls._sed_script_write_targets(sc)
+                if sc_w:
+                    has_write = True
+                    for st in sc_tgts:
+                        if st and st not in targets:
+                            targets.append(st)
+        return has_write, targets
+
+    @classmethod
+    def _extract_py_tool_write_targets(cls, tool_name: str, tool_args: Sequence[str]) -> Tuple[bool, List[str]]:
+        """Unified write/config/format flag detector for `pytest`, `ruff`, `mypy`, `flake8`, and `python -m <ro_mod>`."""
+        has_write = False
+        targets: List[str] = []
+
+        def _add_val_targets(raw_v: str) -> None:
+            v = raw_v.strip().strip("'\"")
+            if not v:
+                return
+            if v not in targets:
+                targets.append(v)
+            if "=" in v:
+                rhs = v.rsplit("=", 1)[1].strip().strip("'\"")
+                if rhs and rhs not in targets:
+                    targets.append(rhs)
+
+        for idx, a in enumerate(tool_args):
+            matched_flag = False
+            attached_tail = ""
+            if a in cls.RO_PY_MOD_FORBIDDEN_EXACT or a.startswith(cls.RO_PY_MOD_FORBIDDEN_PREFIXES):
+                matched_flag = True
+            elif a.startswith("-") and not a.startswith("--"):
+                short_body = a[1:]
+                for s_idx, s_ch in enumerate(short_body):
+                    if s_ch == "o" or (tool_name != "unittest" and s_ch in ("c", "p")):
+                        matched_flag = True
+                        if s_idx + 1 < len(short_body):
+                            attached_tail = short_body[s_idx + 1 :]
+                        break
+            if matched_flag:
+                has_write = True
+                if attached_tail:
+                    _add_val_targets(attached_tail)
+                elif "=" in a:
+                    _add_val_targets(a.split("=", 1)[1])
+                elif idx + 1 < len(tool_args) and not tool_args[idx + 1].startswith("-"):
+                    _add_val_targets(tool_args[idx + 1])
+        if has_write:
+            for a in tool_args:
+                if not a.startswith("-") and a not in ("check", "format"):
+                    _add_val_targets(a)
+        return has_write, targets
+
+    @classmethod
+    def inspect_py_tool_write(cls, cmd: str) -> Tuple[bool, List[str]]:
+        """Token-based detector for mutating `python`/`py -m <mod>` and standalone `pytest`/`ruff`/`mypy`/`flake8`."""
+        low = cmd.lower() if cmd else ""
+        if not low or not any(k in low for k in ("python", "py", "pytest", "ruff", "mypy", "flake8")):
+            return False, []
+        segs = cls._split_shlex_segments(cmd)
+        if segs is None:
+            return bool(re.search(r"\b(?:python3?(?:\.\d+)?|py|pytest|ruff|mypy|flake8)(?:\.(?:exe|EXE))?\b", cmd, re.IGNORECASE)), []
+        has_write = False
+        targets: List[str] = []
+        for seg_tokens in segs:
+            verb, args = cls._strip_env_and_wrappers(seg_tokens)
+            v_base = verb.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+            if v_base.endswith(".exe"):
+                v_base = v_base[:-4]
+            if v_base in ("pytest", "ruff", "mypy", "flake8"):
+                tw, tgts = cls._extract_py_tool_write_targets(v_base, args)
+                if tw:
+                    has_write = True
+                    for t in tgts:
+                        if t not in targets:
+                            targets.append(t)
+                continue
+            if v_base == "py" or re.fullmatch(r"python3?(?:\.\d+)?", v_base):
+                pi = 0
+                mod_name = ""
+                mod_args: List[str] = []
+                while pi < len(args):
+                    tok = args[pi]
+                    if tok == "--" or not tok.startswith("-") or tok == "-":
+                        break
+                    if tok == "--check-hash-based-pycs":
+                        pi += 2
+                        continue
+                    if tok.startswith("--"):
+                        pi += 1
+                        continue
+                    sb = tok[1:]
+                    j = 0
+                    saw_stop = False
+                    while j < len(sb):
+                        ch = sb[j]
+                        if ch in ("W", "X"):
+                            val_wx = sb[j + 1 :]
+                            if not val_wx and pi + 1 < len(args):
+                                pi += 1
+                                val_wx = args[pi]
+                            if ch == "X" and "pycache_prefix" in val_wx.lower():
+                                has_write = True
+                                rhs_x = val_wx.split("=", 1)[-1].strip()
+                                if rhs_x and rhs_x not in targets:
+                                    targets.append(rhs_x)
+                            break
+                        if ch in ("c", "i"):
+                            saw_stop = True
+                            break
+                        if ch == "m":
+                            rem = sb[j + 1 :]
+                            if rem:
+                                mod_name = rem.lower()
+                                mod_args = args[pi + 1 :]
+                            elif pi + 1 < len(args):
+                                mod_name = args[pi + 1].lower()
+                                mod_args = args[pi + 2 :]
+                            else:
+                                has_write = True
+                            saw_stop = True
+                            break
+                        j += 1
+                    if saw_stop:
+                        break
+                    pi += 1
+                if mod_name:
+                    if mod_name not in _READONLY_PY_M_MODULES:
+                        has_write = True
+                        for ma in mod_args:
+                            if "=" in ma:
+                                rhs = ma.split("=", 1)[1].strip().strip("'\"")
+                                if rhs and rhs not in targets:
+                                    targets.append(rhs)
+                            elif not ma.startswith("-") and ma not in targets:
+                                targets.append(ma)
+                    else:
+                        tw, tgts = cls._extract_py_tool_write_targets(mod_name, mod_args)
+                        if tw:
+                            has_write = True
+                            for t in tgts:
+                                if t not in targets:
+                                    targets.append(t)
+        return has_write, targets
+
+    @classmethod
+    def _is_safe_ro_py_mod_args(cls, mod_name: str, mod_args: Sequence[str]) -> bool:
+        """Validates that arguments to `pytest` or `python3 -m <ro_mod>` contain zero write/config/plugin/external-path flags."""
+        for a in mod_args:
+            if a in cls.RO_PY_MOD_FORBIDDEN_EXACT or a.startswith(cls.RO_PY_MOD_FORBIDDEN_PREFIXES):
+                return False
+            if a.startswith("-") and not a.startswith("--"):
+                short_body = a[1:]
+                if "o" in short_body:
+                    return False
+                if mod_name != "unittest" and ("c" in short_body or "p" in short_body):
+                    return False
+            val_part = a.split("=", 1)[1] if a.startswith("--") and "=" in a else ("" if a.startswith("-") else a)
+            if val_part and (
+                val_part.startswith(("/", "~"))
+                or ".." in val_part
+                or "\\" in val_part
+                or (len(val_part) >= 2 and val_part[1] == ":" and val_part[0].isalpha())
+            ):
+                return False
+        return True
+
+    @classmethod
+    def is_strictly_readonly(cls, cmd: str) -> bool:
+        """
+        Returns True ONLY when every shell segment uses a proven read-only utility/subcommand with
+        zero redirections, command/var expansions, subshells, unsafe env overrides, or file-writing
+        flags (`git --output`, `git grep -O`, `file -C`, `rg --pre`, `pytest`/`python -m` write flags).
+        """
+        if not cmd or not cmd.strip() or "\x00" in cmd:
+            return False
+        raw_had_sentinel = "__RO_PY__" in cmd
+        work_cmd = (
+            _scrub_verified_readonly_python_invocations(cmd)[0]
+            if "python" in cmd.lower()
+            else cmd
+        )
+        ro_scrubbed_applied = (work_cmd != cmd) and not raw_had_sentinel
+        cleaned = _strip_benign_fd_null_redirections(_strip_unquoted_shell_comments(work_cmd))
+        segments: List[str] = []
+        cur: List[str] = []
+        qmode = ""
+        i = 0
+        n = len(cleaned)
+        while i < n:
+            ch = cleaned[i]
+            if not qmode:
+                if ch == "\\" and i + 1 < n:
+                    if cleaned[i + 1] in ("\n", "\r"):
+                        return False
+                    cur.append(cleaned[i : i + 2])
+                    i += 2
+                    continue
+                if ch in ("'", '"'):
+                    qmode = ch
+                    cur.append(ch)
+                    i += 1
+                    continue
+                if ch in ("$", "`", ">", "<", "(", ")", "{", "}", "!"):
+                    return False
+                if cleaned[i : i + 2] in ("&&", "||"):
+                    segments.append("".join(cur))
+                    cur = []
+                    i += 2
+                    continue
+                if ch in (";", "|", "\n"):
+                    segments.append("".join(cur))
+                    cur = []
+                    i += 1
+                    continue
+                if ch == "&":
+                    return False
+                cur.append(ch)
+                i += 1
+            elif qmode == "'":
+                if ch == "'":
+                    qmode = ""
+                cur.append(ch)
+                i += 1
+            else:
+                if ch == "\\" and i + 1 < n:
+                    cur.append(cleaned[i : i + 2])
+                    i += 2
+                    continue
+                if ch in ("$", "`"):
+                    return False
+                if ch == '"':
+                    qmode = ""
+                cur.append(ch)
+                i += 1
+        if qmode:
+            return False
+        segments.append("".join(cur))
+
+        import shlex
+
+        saw_segment = False
+        for seg in segments:
+            if not seg.strip():
+                continue
+            saw_segment = True
+            try:
+                tokens = shlex.split(seg, posix=True)
+            except ValueError:
+                return False
+            if not tokens:
+                return False
+            idx = 0
+            while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]):
+                env_key = tokens[idx].split("=", 1)[0]
+                if env_key not in cls.SAFE_READONLY_ENV_KEYS:
+                    return False
+                idx += 1
+            if idx >= len(tokens):
+                return False
+            verb = tokens[idx]
+            rest = tokens[idx + 1 :]
+            if verb == "__RO_PY__":
+                if not ro_scrubbed_applied or rest:
+                    return False
+                continue
+            if "/" in verb or "\\" in verb:
+                if (
+                    not verb.startswith(("/usr/bin/", "/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"))
+                    or ".." in verb.split("/")
+                ):
+                    return False
+                verb = verb.rsplit("/", 1)[-1]
+            if verb in cls.STRICT_READONLY_VERBS:
+                continue
+            if verb == "pytest":
+                if not cls._is_safe_ro_py_mod_args("pytest", rest):
+                    return False
+                continue
+            if re.fullmatch(r"python3?(?:\.\d+)?", verb):
+                pi = 0
+                while pi < len(rest) and rest[pi] in cls.RO_PY_INTERP_FLAGS:
+                    pi += 1
+                if pi >= len(rest):
+                    return False
+                m_tok = rest[pi]
+                if m_tok == "-m":
+                    if pi + 1 >= len(rest):
+                        return False
+                    mod_name = rest[pi + 1].lower()
+                    mod_args = rest[pi + 2 :]
+                elif m_tok.startswith("-m") and len(m_tok) > 2:
+                    mod_name = m_tok[2:].lower()
+                    mod_args = rest[pi + 1 :]
+                else:
+                    return False
+                if mod_name not in cls.RO_PY_MODULES or not cls._is_safe_ro_py_mod_args(mod_name, mod_args):
+                    return False
+                continue
+            if verb == "file":
+                if any(
+                    a == "--compile" or (a.startswith("-") and not a.startswith("--") and "C" in a[1:])
+                    for a in rest
+                ):
+                    return False
+                continue
+            if verb == "rg":
+                if any(a in ("--pre", "--pre-glob") or a.startswith(("--pre=", "--pre-glob=")) for a in rest):
+                    return False
+                continue
+            if verb == "git":
+                gi = 0
+                while gi < len(rest) and rest[gi].startswith("-"):
+                    opt = rest[gi]
+                    if opt in ("--no-pager", "--literal-pathspecs", "--no-optional-locks"):
+                        gi += 1
+                    elif opt in ("-C", "--git-dir", "--work-tree"):
+                        if gi + 1 >= len(rest):
+                            return False
+                        gi += 2
+                    elif opt.startswith(("--git-dir=", "--work-tree=")):
+                        gi += 1
+                    else:
+                        return False
+                if gi >= len(rest) or rest[gi] not in cls.STRICT_READONLY_GIT_SUBCMDS:
+                    return False
+                subcmd = rest[gi]
+                sub_args = rest[gi + 1 :]
+                if any(
+                    a in ("--output", "--ext-diff", "--textconv", "-o", "-O", "--open-files-in-pager")
+                    or a.startswith(("--output=", "-O", "--open-files-in-pager="))
+                    or (subcmd != "ls-files" and a.startswith("-o"))
+                    for a in sub_args
+                ):
+                    return False
+                continue
+            if verb == "gh":
+                if (
+                    len(rest) < 2
+                    or rest[0] not in ("run", "pr", "issue", "release")
+                    or rest[1] not in ("list", "view", "status")
+                ):
+                    return False
+                if any(
+                    a in ("-o", "--output", "-D", "--dir", "--clobber", "-w", "--web")
+                    or a.startswith(("--output=", "--dir="))
+                    for a in rest[2:]
+                ):
+                    return False
+                continue
+            return False
+        return saw_segment
+
+    @classmethod
+    def should_record_flight_write(cls, cmd: str) -> bool:
+        """Fail-closed: every non-empty shell command records a flight write unless proven strictly read-only."""
+        if not cmd or not cmd.strip():
+            return False
+        return not cls.is_strictly_readonly(cmd)
+
+    @classmethod
+    def resolve_target_workspaces(
+        cls,
+        cmd: str,
+        workspaces: Sequence[Path],
+        workspace: Optional[Path],
+        effective_cwd: Optional[Path],
+    ) -> List[Path]:
+        """
+        Resolves which active workspace(s) a mutating shell command can affect, avoiding spurious
+        flight records for strictly out-of-workspace temp dirs while failing closed on globs,
+        braces, NULs, bare `cd`, variables, command substitutions, interpreters, multi-root
+        sibling targets, or workspace-targeting tokens.
+        """
+        if not workspaces:
+            fb = effective_cwd if effective_cwd is not None else workspace
+            return [fb] if fb is not None else []
+        if effective_cwd is None:
+            fb = workspace if workspace is not None else workspaces[0]
+            return [fb]
+
+        ws_pairs: List[Tuple[Path, Path]] = []
+        for ws in workspaces:
+            try:
+                ws_pairs.append((ws, _ptu.resolve_path_following_symlinks(ws)))
+            except (OSError, RuntimeError, ValueError):
+                ws_pairs.append((ws, ws))
+
+        try:
+            eff_res = _ptu.resolve_path_following_symlinks(effective_cwd)
+        except (OSError, RuntimeError, ValueError):
+            eff_res = effective_cwd
+
+        matched: List[Path] = []
+        seen_keys: set[str] = set()
+
+        def _add_ws(ws_obj: Path, ws_res_obj: Path) -> None:
+            k = str(ws_res_obj)
+            if k not in seen_keys:
+                seen_keys.add(k)
+                matched.append(ws_obj)
+
+        in_ws: List[Tuple[int, Path, Path]] = []
+        for ws, ws_res in ws_pairs:
+            if is_within(effective_cwd, ws) or is_within(eff_res, ws_res):
+                in_ws.append((len(str(ws_res)), ws, ws_res))
+        if in_ws:
+            in_ws.sort(key=lambda item: item[0], reverse=True)
+            _add_ws(in_ws[0][1], in_ws[0][2])
+            if len(ws_pairs) == 1:
+                return matched
+
+        joined_unq = _unquote_single_tokens(_join_shell_line_continuations(cmd))
+        if (
+            "\x00" in cmd
+            or any(ch in cmd for ch in ("$", "`", "*", "?", "[", "{", "}"))
+            or cls.OUT_WS_OPAQUE_INTERP_RE.search(cmd)
+            or cls.OUT_WS_OPAQUE_INTERP_RE.search(joined_unq)
+            or cls.OUT_WS_BARE_CD_RE.search(cmd)
+            or cls.OUT_WS_BARE_CD_RE.search(joined_unq)
+        ):
+            return [ws for ws, _ in ws_pairs]
+
+        cmd_cmp = cmd.replace("\\", "/").lower() if os.name == "nt" else cmd
+        for ws, ws_res in ws_pairs:
+            ws_s = str(ws).replace("\\", "/").lower() if os.name == "nt" else str(ws)
+            ws_res_s = str(ws_res).replace("\\", "/").lower() if os.name == "nt" else str(ws_res)
+            if is_within(ws_res, eff_res) or ws_s in cmd_cmp or ws_res_s in cmd_cmp:
+                _add_ws(ws, ws_res)
+
+        if len(matched) == len(ws_pairs):
+            return matched
+
+        import shlex
+
+        cands = list(_extract_shell_path_tokens(cmd))
+        try:
+            lexer_ws = shlex.shlex(cmd, posix=(os.name != "nt"), punctuation_chars="();<>|&\n")
+            lexer_ws.whitespace = " \t\r"
+            lexer_ws.whitespace_split = True
+            lexer_ws.commenters = ""
+            for s_tok in lexer_ws:
+                s_base = s_tok.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+                if s_tok in ("cd", "pushd", "popd") or cls.OUT_WS_OPAQUE_INTERP_RE.fullmatch(s_base):
+                    return [ws for ws, _ in ws_pairs]
+                if s_tok and s_tok not in cands:
+                    cands.append(s_tok)
+        except ValueError:
+            return [ws for ws, _ in ws_pairs]
+        for raw_tok in re.split(r"[\s;|&()<>]+", joined_unq):
+            tok = raw_tok.strip().strip("'\"")
+            tok_base = tok.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+            if tok in ("cd", "pushd", "popd") or cls.OUT_WS_OPAQUE_INTERP_RE.fullmatch(tok_base):
+                return [ws for ws, _ in ws_pairs]
+            if tok and tok not in cands:
+                cands.append(tok)
+
+        expanded_cands: List[str] = []
+        for cand in cands:
+            if not cand:
+                continue
+            if "\x00" in cand:
+                return [ws for ws, _ in ws_pairs]
+            if cand.startswith("-"):
+                if "=" in cand:
+                    rhs = cand.split("=", 1)[1].strip().strip("'\"")
+                    if rhs:
+                        expanded_cands.append(rhs)
+                elif "/" in cand or "\\" in cand or ".." in cand:
+                    return [ws for ws, _ in ws_pairs]
+                continue
+            expanded_cands.append(cand)
+
+        for cand in expanded_cands:
+            try:
+                exp = Path(os.path.expanduser(cand))
+                probe = exp if exp.is_absolute() else (eff_res / exp)
+                probe_res = _ptu.resolve_path_following_symlinks(probe)
+            except (OSError, RuntimeError, ValueError):
+                return [ws for ws, _ in ws_pairs]
+            for ws, ws_res in ws_pairs:
+                if is_within(probe_res, ws_res) or is_within(ws_res, probe_res):
+                    _add_ws(ws, ws_res)
+
+        return matched
 
 _CD_SEG_RE = _LazyRegex(
     r"^\s*\(*\s*(?:builtin\s+|command\s+)?(?P<verb>cd|pushd|popd)(?:\s+(?P<rest>.*))?$",
@@ -3519,6 +4458,8 @@ def _command_mutates_governance_in_cwd(sub_cmd: str, effective_cwd: Optional[Pat
             if _ptu._targets_governance_dir(tok, base_dir=seg_cwd):
                 return True
         if seg_cwd is not None and _ptu._targets_governance_dir(str(seg_cwd)):
+            if re.search(r"\b(?:g?sed|wget|curl|pytest|ruff|mypy|flake8|py|python3?(?:\.\d+)?)(?:\.(?:exe|EXE))?\b", seg, re.IGNORECASE):
+                return True
             rel_tokens = [t for t in tokens if not Path(os.path.expanduser(t)).is_absolute()]
             if not tokens or any(_ptu._targets_governance_dir(t, base_dir=seg_cwd) for t in rel_tokens):
                 return True
@@ -3635,6 +4576,8 @@ def _shell_targets_tasks_md(sub_cmd: str) -> bool:
         return True
     for tok in _extract_shell_path_tokens(sub_cmd):
         base = tok.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if base == "tasks.md":
+            return True
         if any(ch in base for ch in ("*", "?", "[")) and len(base) >= 3 and ("t" in base or "md" in base):
             if fnmatch.fnmatchcase("tasks.md", base):
                 return True
@@ -3820,18 +4763,21 @@ def _inspect_external_script_command(
                     skip_seg = True
                     break
                 if tok.startswith("-"):
-                    if is_py_interp and (tok == "-m" or re.match(r"^-[A-Za-z0-9]*m$", tok)):
-                        if idx + 1 < len(tokens):
-                            mod_name = tokens[idx + 1]
+                    m_py_m = re.match(r"^-[A-Za-z0-9]*m(.*)$", tok) if is_py_interp else None
+                    if m_py_m is not None:
+                        inline_mod = m_py_m.group(1)
+                        mod_name = inline_mod if inline_mod else (tokens[idx + 1] if idx + 1 < len(tokens) else "")
+                        rest_start = idx + 1 if inline_mod else idx + 2
+                        if mod_name:
                             mod_lower = mod_name.lower()
                             if mod_lower in ("scripts.code_map", "code_map"):
                                 candidate_script_args.extend(
-                                    _extract_code_map_trace_target(tokens[idx + 2 :], all_targets=True)
+                                    _extract_code_map_trace_target(tokens[rest_start:], all_targets=True)
                                 )
                             elif mod_lower in ("guard", "guard.cli"):
-                                candidate_script_args.extend(_extract_guard_code_map_targets(tokens[idx + 2 :]))
+                                candidate_script_args.extend(_extract_guard_code_map_targets(tokens[rest_start:]))
                             elif mod_lower in _PY_MODULE_SCRIPT_RUNNERS:
-                                j = idx + 2
+                                j = rest_start
                                 while j < len(tokens):
                                     mt = tokens[j]
                                     if mt == "--":
@@ -4902,7 +5848,8 @@ def _handle_command_pre_tool_use(
                     }
 
             unquoted_sub = _unquote_single_tokens(sub_cmd)
-            sub_variants = (unquoted_sub, sub_cmd) if "\\" in sub_cmd else (unquoted_sub,)
+            extra_sub_toks = tuple(_extract_shell_path_tokens(sub_cmd))
+            sub_variants = ((unquoted_sub, sub_cmd) if "\\" in sub_cmd else (unquoted_sub,)) + extra_sub_toks
             if (
                 any(
                     re.search(r"(?:^|[\s/\\'\"=])(?:\.agents?|_agents?)[/\\]hooks\.json\b", sv, re.IGNORECASE)
@@ -4922,8 +5869,14 @@ def _handle_command_pre_tool_use(
 
             if pending_cmd_force_ask is None and _shell_has_unquoted_mutation(sub_cmd):
                 _expanded_mcp = _normalize_shell_paths(_expand_simple_shell_vars(unquoted_sub))
+                _extra_mcp_tgts = [
+                    _normalize_shell_paths(_expand_simple_shell_vars(t))
+                    for t in extra_sub_toks
+                    if t
+                ]
+                _mcp_haystack = (_expanded_mcp + " " + " ".join(_extra_mcp_tgts)).lower()
                 if any(
-                    tok in _expanded_mcp.lower()
+                    tok in _mcp_haystack
                     for tok in ("mcp", "claude", "gemini", "codex", "zed", "opencode", "cline", "settings", "config.toml")
                 ):
                     from porter.mcp_audit import shell_segment_targets_agent_config
@@ -4931,10 +5884,18 @@ def _handle_command_pre_tool_use(
                     _mcp_segs = _iter_shell_segments_with_cwd(
                         _expanded_mcp, cur_cwd if cur_cwd is not None else workspace
                     )
-                    _hit_agent_cfg = any(
-                        shell_segment_targets_agent_config(seg, str(seg_cwd) if seg_cwd is not None else "")
-                        for seg, seg_cwd in _mcp_segs
-                    ) or shell_segment_targets_agent_config(_expanded_mcp, str(cur_cwd) if cur_cwd is not None else "")
+                    _cur_cwd_str = str(cur_cwd) if cur_cwd is not None else ""
+                    _hit_agent_cfg = (
+                        any(
+                            shell_segment_targets_agent_config(seg, str(seg_cwd) if seg_cwd is not None else "")
+                            for seg, seg_cwd in _mcp_segs
+                        )
+                        or shell_segment_targets_agent_config(_expanded_mcp, _cur_cwd_str)
+                        or any(
+                            shell_segment_targets_agent_config(f"touch {t}", _cur_cwd_str)
+                            for t in _extra_mcp_tgts
+                        )
+                    )
                     if _hit_agent_cfg:
                         pending_cmd_force_ask = {
                             "decision": "force_ask",
@@ -5018,16 +5979,8 @@ def _handle_command_pre_tool_use(
         cmd_res = _eval_shell_command_string(cmd)
         if cmd_res is not None:
             return cmd_res
-        if _shell_has_unquoted_mutation(cmd) or re.search(
-            rf"\bgit{_GIT_GLOBAL_OPTS}\s+(?:commit|apply|am|cherry-pick|merge|rebase|revert)\b",
-            cmd,
-        ):
-            cmd_ws = _ptu._workspace_for_target(
-                str(effective_cwd) if effective_cwd is not None else "",
-                workspaces,
-                fallback=(effective_cwd if effective_cwd is not None else workspace),
-            )
-            if cmd_ws is not None:
+        if _FlightShellClassifier.should_record_flight_write(cmd):
+            for cmd_ws in _FlightShellClassifier.resolve_target_workspaces(cmd, workspaces, workspace, effective_cwd):
                 _ptu._record_flight_pre_write(payload, cmd_ws, tool_name, f"<shell:{tool_name}>")
         return {"decision": "allow"}
 
@@ -5066,6 +6019,11 @@ def _handle_command_pre_tool_use(
             else:
                 data.pop(buf_key, None)
             atomic_write_json(buf_file, data)
+            if _FlightShellClassifier.should_record_flight_write(combined_interactive):
+                for cmd_ws in _FlightShellClassifier.resolve_target_workspaces(
+                    combined_interactive, workspaces, workspace, effective_cwd
+                ):
+                    _ptu._record_flight_pre_write(payload, cmd_ws, tool_name, f"<shell:{tool_name}>")
     except (OSError, TimeoutError):
         cmd_res = _eval_shell_command_string(raw_chunk)
         if cmd_res is not None:

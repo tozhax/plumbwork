@@ -720,38 +720,373 @@ class _StopQualityRules:
     def line_in_spans(line_no: int, spans: Sequence[Tuple[int, int]]) -> bool:
         return any(lo <= line_no <= hi for lo, hi in spans)
 
+    @staticmethod
+    def normalize_rel_path(rel_path: str) -> str:
+        """Normalizes slashes and strips only leading `./` prefixes while preserving dotfiles (`.eslintrc.json`, `.github/...`)."""
+        norm = (rel_path or "").replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        return norm
+
     @classmethod
-    def read_git_blob_text(cls, workspace: Optional[Path], base_ref: str, rel_path: str) -> Optional[str]:
+    def read_git_blob_text_ex(
+        cls,
+        workspace: Optional[Path],
+        base_ref: str,
+        rel_path: str,
+    ) -> Tuple[Optional[str], str]:
+        """Reads `(old_git_text, status)` where `status` is `'ok'`, `'missing'`, `'oversized'`, or `'error'`."""
         if workspace is None or not _is_git_repo_workspace(workspace):
-            return None
+            return None, "error"
         ref = (base_ref or "HEAD").strip()
-        if not ref or ref.startswith("-") or "\x00" in ref or "\x00" in rel_path:
-            return None
+        norm_rel = cls.normalize_rel_path(rel_path)
+        if (
+            not ref
+            or ref.startswith("-")
+            or "\x00" in ref
+            or not norm_rel
+            or "\x00" in norm_rel
+            or norm_rel.startswith("/")
+            or ".." in norm_rel.split("/")
+        ):
+            return None, "error"
         try:
-            proc = subprocess.run(
-                ["git", "-c", "core.quotePath=false", "-C", str(workspace), "show", f"{ref}:{rel_path}"],
+            ls_proc = subprocess.run(
+                [
+                    "git",
+                    "--literal-pathspecs",
+                    "-c",
+                    "core.quotePath=false",
+                    "-C",
+                    str(workspace),
+                    "ls-tree",
+                    "--full-tree",
+                    "-l",
+                    "-z",
+                    ref,
+                    "--",
+                    norm_rel,
+                ],
+                capture_output=True,
+                timeout=2,
+                stdin=subprocess.DEVNULL,
+            )
+            if ls_proc.returncode != 0:
+                if ref == "HEAD" and _is_git_unborn_head(workspace):
+                    return None, "missing"
+                return None, "error"
+            if ls_proc.stdout == b"":
+                return None, "missing"
+            entries = [e for e in ls_proc.stdout.split(b"\0") if e]
+            if len(entries) != 1 or b"\t" not in entries[0]:
+                return None, "error"
+            meta_bytes, path_bytes = entries[0].split(b"\t", 1)
+            meta_parts = meta_bytes.split()
+            if len(meta_parts) < 4 or path_bytes.decode("utf-8", errors="replace") != norm_rel:
+                return None, "error"
+            mode_b, obj_type_b, oid_b, size_b = meta_parts[0], meta_parts[1], meta_parts[2], meta_parts[3]
+            if mode_b not in (b"100644", b"100755") or obj_type_b != b"blob":
+                return None, "error"
+            oid_str = oid_b.decode("ascii", errors="strict")
+            if not _HEX_OID_RE.match(oid_str):
+                return None, "error"
+            try:
+                blob_size = int(size_b)
+            except ValueError:
+                return None, "error"
+            if blob_size > 1024 * 1024:
+                return None, "oversized"
+            cat_proc = subprocess.run(
+                ["git", "-c", "core.quotePath=false", "-C", str(workspace), "cat-file", "blob", oid_str],
+                capture_output=True,
+                timeout=2,
+                stdin=subprocess.DEVNULL,
+            )
+            if cat_proc.returncode != 0:
+                return None, "error"
+            if len(cat_proc.stdout) > 1024 * 1024:
+                return None, "oversized"
+            try:
+                return cat_proc.stdout.decode("utf-8"), "ok"
+            except UnicodeDecodeError:
+                return None, "error"
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            sys.stderr.write(
+                f"[Harness Stop Gate] Git blob read failed for `{norm_rel}` at `{ref}` ({type(exc).__name__}): {exc}\n"
+            )
+            return None, "error"
+
+    @staticmethod
+    def split_lf_lines(text: str) -> List[str]:
+        """Splits strictly on LF (`\\n`), stripping at most one trailing CR (`\\r`), matching git hunk line counting."""
+        if not text:
+            return []
+        parts = text.split("\n")
+        if parts and parts[-1] == "":
+            parts.pop()
+        return [p[:-1] if p.endswith("\r") else p for p in parts]
+
+    @classmethod
+    def verify_cleanly_resolved_unrecovered(
+        cls,
+        workspace: Path,
+        candidates: Sequence[Tuple[str, Dict[str, Any]]],
+    ) -> Tuple[set[str], str]:
+        """
+        Returns `(resolved_cids, verified_head)` for prior unrecovered conversations
+        (`in_progress_blocked` / `interrupted_notified`) whose work is provably cleanly resolved:
+          1. valid git repo with empty `git status --porcelain --untracked-files=all`,
+          2. zero `--assume-unchanged` / `--skip-worktree` flags (`git ls-files -v -z` all `H `),
+          3. zero ignored previously-touched non-ledger files and zero `.git/info/exclude` code/test files,
+          4. intact active `TestBoundaryGuard` snapshot (if present),
+          5. valid `HEAD` and `base_head` where `HEAD == base_head` or `base_head` is a strict ancestor
+             of `HEAD` (`merge-base --is-ancestor`, rejecting `--amend`) passing canonical `git diff -U0`,
+             `inspect_git_diff`, `TestBoundaryGuard(mode="tdd")`, and `verify_workspace_property_ledger`.
+        Fails closed (`(set(), "")`) on non-git workspaces, dirty trees, or any git/I/O error.
+        """
+        if not candidates or not _is_git_repo_workspace(workspace):
+            return set(), ""
+        git_base = [
+            "git",
+            "--literal-pathspecs",
+            "-c",
+            "core.quotePath=false",
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "-C",
+            str(workspace),
+        ]
+        try:
+            st_proc = subprocess.run(
+                [*git_base, "status", "--porcelain", "--untracked-files=all"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=3,
+                check=False,
+            )
+            if st_proc.returncode != 0 or st_proc.stdout.strip() != "":
+                return set(), ""
+
+            ls_proc = subprocess.run(
+                [*git_base, "ls-files", "-v", "-z"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=3,
+                check=False,
+            )
+            if ls_proc.returncode != 0:
+                return set(), ""
+            for entry in ls_proc.stdout.split(b"\0"):
+                if entry and not entry.startswith(b"H "):
+                    return set(), ""
+
+            head_proc = subprocess.run(
+                [*git_base, "rev-parse", "--verify", "HEAD^{commit}"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=3,
+                check=False,
+            )
+            cur_head = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+            if not _HEX_OID_RE.match(cur_head):
+                return set(), ""
+
+            # Guard against hiding untracked files via repo-local/worktree `core.excludesFile`
+            excl_cfg = subprocess.run(
+                [*git_base, "config", "--show-scope", "--get-all", "core.excludesFile"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
                 timeout=2,
-                stdin=subprocess.DEVNULL,
+                check=False,
             )
-            if proc.returncode == 0 and len(proc.stdout) <= 1024 * 1024:
-                return proc.stdout
-        except (OSError, subprocess.SubprocessError):
-            pass
-        return None
+            if excl_cfg.returncode == 0:
+                for cfg_ln in cls.split_lf_lines(excl_cfg.stdout):
+                    scope_part, sep_tab, val_part = cfg_ln.partition("\t")
+                    if sep_tab and scope_part.strip() in ("local", "worktree") and val_part.strip():
+                        return set(), ""
+            elif excl_cfg.returncode != 1:
+                local_cfg = subprocess.run(
+                    [*git_base, "config", "--local", "--get-all", "core.excludesFile"],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=2,
+                    check=False,
+                )
+                if local_cfg.returncode == 0:
+                    if any(v.strip() for v in cls.split_lf_lines(local_cfg.stdout)):
+                        return set(), ""
+                elif local_cfg.returncode != 1:
+                    return set(), ""
+
+            # Guard against hiding untracked source/test files via `.git/info/exclude`
+            git_dir_proc = subprocess.run(
+                [*git_base, "rev-parse", "--git-path", "info/exclude"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=2,
+                check=False,
+            )
+            if git_dir_proc.returncode == 0:
+                raw_excl = git_dir_proc.stdout.strip()
+                excl_path = Path(raw_excl) if Path(raw_excl).is_absolute() else (workspace / raw_excl)
+                if excl_path.is_file():
+                    excl_ls = subprocess.run(
+                        [*git_base, "ls-files", "--others", "--ignored", f"--exclude-from={excl_path}", "-z"],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        timeout=3,
+                        check=False,
+                    )
+                    if excl_ls.returncode != 0:
+                        return set(), ""
+                    for raw_p in excl_ls.stdout.split(b"\0"):
+                        if not raw_p:
+                            continue
+                        rel_ex = raw_p.decode("utf-8", errors="replace").replace("\\", "/")
+                        low_ex = rel_ex.lower()
+                        if low_ex in ("tasks.md", "handoff.md"):
+                            continue
+                        if _is_test_path(rel_ex) or low_ex.endswith(_INSCOPE_UNTRACKED_CODE_EXTS):
+                            return set(), ""
+
+            top_proc = subprocess.run(
+                [*git_base, "rev-parse", "--show-toplevel"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=2,
+                check=False,
+            )
+            diff_ws = workspace
+            if top_proc.returncode == 0 and top_proc.stdout.strip():
+                try:
+                    top_p = Path(top_proc.stdout.strip()).resolve()
+                    if top_p.is_dir():
+                        diff_ws = top_p
+                except (OSError, RuntimeError, ValueError):
+                    pass
+
+            from guard.test_boundary import TestBoundaryGuard, _merge_authorized_scope
+
+            tbg = TestBoundaryGuard(workspace_dir=diff_ws)
+            auth_scopes = dict(TestBoundaryGuard.load_authorized_scopes_from_tasks_md(diff_ws))
+            if diff_ws != workspace:
+                for p_k, sc_v in TestBoundaryGuard.load_authorized_scopes_from_tasks_md(workspace).items():
+                    auth_scopes[p_k] = _merge_authorized_scope(auth_scopes.get(p_k), sc_v)
+            main_root = TestBoundaryGuard.resolve_linked_worktree_root(diff_ws)
+            if main_root is not None:
+                for p_k, sc_v in TestBoundaryGuard.load_authorized_scopes_from_tasks_md(main_root).items():
+                    auth_scopes[p_k] = _merge_authorized_scope(auth_scopes.get(p_k), sc_v)
+
+            snap_src = tbg._snapshot_source(None)
+            if os.path.lexists(snap_src):
+                if not tbg.verify(mode="tdd", authorized_scopes=auth_scopes).is_intact:
+                    return set(), ""
+
+            verified_by_bh: Dict[str, bool] = {}
+            resolved: set[str] = set()
+            for cid, rec in candidates:
+                prev_bh = str(rec.get("base_head") or "").strip()
+                if not _HEX_OID_RE.match(prev_bh):
+                    continue
+                # Reject if any previously touched non-ledger file still sits ignored on disk
+                touched_non_ledger = [
+                    cls.normalize_rel_path(str(x).strip())
+                    for x in (rec.get("touched_files") or [])
+                    if isinstance(x, str)
+                    and x.strip()
+                    and not x.strip().startswith("<")
+                    and cls.normalize_rel_path(str(x).strip()).lower() not in ("tasks.md", "handoff.md")
+                ]
+                if touched_non_ledger:
+                    ign_proc = subprocess.run(
+                        [*git_base, "status", "--porcelain", "--ignored=matching", "--", *touched_non_ledger],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=3,
+                        check=False,
+                    )
+                    if ign_proc.returncode != 0 or ign_proc.stdout.strip() != "":
+                        continue
+                if prev_bh not in verified_by_bh:
+                    ok_bh = False
+                    if prev_bh == cur_head:
+                        ok_bh = not cls.verify_workspace_property_ledger(diff_ws)
+                    else:
+                        anc_proc = subprocess.run(
+                            [*git_base, "merge-base", "--is-ancestor", prev_bh, "HEAD"],
+                            stdin=subprocess.DEVNULL,
+                            capture_output=True,
+                            timeout=3,
+                            check=False,
+                        )
+                        if anc_proc.returncode == 0:
+                            diff_proc = subprocess.run(
+                                [*git_base, "diff", "-U0", "--no-ext-diff", "--no-textconv", prev_bh],
+                                stdin=subprocess.DEVNULL,
+                                capture_output=True,
+                                text=True,
+                                encoding="utf-8",
+                                errors="replace",
+                                timeout=5,
+                                check=False,
+                            )
+                            if diff_proc.returncode == 0:
+                                diff_clean = (
+                                    not diff_proc.stdout.strip()
+                                    or not inspect_git_diff(diff_proc.stdout, workspace=diff_ws, base_ref=prev_bh)
+                                )
+                                if (
+                                    diff_clean
+                                    and tbg.verify(mode="tdd", base_ref=prev_bh, authorized_scopes=auth_scopes).is_intact
+                                    and not cls.verify_workspace_property_ledger(diff_ws, base_ref=prev_bh)
+                                ):
+                                    ok_bh = True
+                    verified_by_bh[prev_bh] = ok_bh
+                if verified_by_bh[prev_bh]:
+                    resolved.add(cid)
+            return resolved, cur_head
+        except Exception as exc:
+            sys.stderr.write(
+                f"[Harness Stop Gate] Clean-lineage verification failed in `{workspace}` ({type(exc).__name__}): {exc}\n"
+            )
+            return set(), ""
 
     @classmethod
-    def read_old_and_new_text(
+    def read_git_blob_text(cls, workspace: Optional[Path], base_ref: str, rel_path: str) -> Optional[str]:
+        return cls.read_git_blob_text_ex(workspace, base_ref, rel_path)[0]
+
+    @classmethod
+    def read_old_and_new_text_ex(
         cls,
         workspace: Optional[Path],
         base_ref: str,
         rel_path: str,
-    ) -> Tuple[Optional[str], Optional[str], str]:
-        """Reads `(old_git_text, new_disk_text, disk_status)` for `rel_path`."""
-        old_src = cls.read_git_blob_text(workspace, base_ref, rel_path)
+    ) -> Tuple[Optional[str], str, Optional[str], str]:
+        """Reads `(old_git_text, old_status, new_disk_text, disk_status)` for `rel_path`."""
+        old_src, old_status = cls.read_git_blob_text_ex(workspace, base_ref, rel_path)
         new_src: Optional[str] = None
         disk_status = "missing"
         if workspace is not None:
@@ -761,6 +1096,17 @@ class _StopQualityRules:
                     new_src = raw_new.decode("utf-8")
                 except UnicodeDecodeError:
                     disk_status = "error:invalid UTF-8"
+        return old_src, old_status, new_src, disk_status
+
+    @classmethod
+    def read_old_and_new_text(
+        cls,
+        workspace: Optional[Path],
+        base_ref: str,
+        rel_path: str,
+    ) -> Tuple[Optional[str], Optional[str], str]:
+        """Reads `(old_git_text, new_disk_text, disk_status)` for `rel_path`."""
+        old_src, _old_status, new_src, disk_status = cls.read_old_and_new_text_ex(workspace, base_ref, rel_path)
         return old_src, new_src, disk_status
 
     @classmethod
@@ -1114,131 +1460,207 @@ def _record_flight_stop(
     if not flight_file.is_file() and not (create_if_missing and findings_count > 0):
         return
     try:
-        ws_key = str(workspace.resolve())
-        with file_lock(flight_file, timeout=HOOK_LOCK_TIMEOUT):
-            ok_read, ledger = _read_ledger_checked(flight_file, quarantine=False)
-            if not ok_read:
-                sys.stderr.write(f"[Harness Stop Gate] Refusing to clobber unreadable `{flight_file}`.\n")
-                return
-            pruned_dead = _prune_missing_flight_workspaces(ledger)
-            convs = _extract_ws_flight_conversations(ledger.get(ws_key))
-            if not convs:
-                if not (create_if_missing and findings_count > 0):
-                    if pruned_dead:
-                        atomic_write_json(flight_file, ledger)
+        ws_resolved = workspace.resolve()
+        ws_key = str(ws_resolved)
+        is_git_ws = _is_git_repo_workspace(ws_resolved)
+        resolved_cids: set[str] = set()
+        verified_head = ""
+        cand_by_cid: Dict[str, Dict[str, Any]] = {}
+        for _attempt in range(2):
+            need_verify: List[Tuple[str, Dict[str, Any]]] = []
+            with file_lock(flight_file, timeout=HOOK_LOCK_TIMEOUT):
+                ok_read, ledger = _read_ledger_checked(flight_file, quarantine=False)
+                if not ok_read:
+                    sys.stderr.write(f"[Harness Stop Gate] Refusing to clobber unreadable `{flight_file}`.\n")
                     return
-                new_rec = {
-                    "workspace": ws_key,
-                    "conversation_id": conv_id,
-                    "status": "in_progress_blocked",
-                    "seq": 1,
-                    "updated_at": _utc_now_iso(),
-                    "base_head": "",
-                    "pre_edit_stash": "",
-                    "last_tool": "stop",
-                    "last_target": "(workspace diff)",
-                    "touched_files": [],
-                    "last_stop_findings_count": _safe_int(findings_count, default=0),
-                }
-                ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, {conv_id: new_rec}, primary_conv=conv_id)
-                while len(ledger) > 50:
-                    oldest = next(iter(ledger))
-                    del ledger[oldest]
-                atomic_write_json(flight_file, ledger)
-                return
-
-            self_entry = convs.get(conv_id)
-            sibling_entries = {cid: rec for cid, rec in convs.items() if cid != conv_id}
-            active_in_flight_sibling = next(
-                (cid for cid, rec in reversed(list(sibling_entries.items())) if str(rec.get("status") or "") == "in_flight"),
-                "",
-            )
-
-            if deferred_question:
-                if not isinstance(self_entry, dict) or str(self_entry.get("status") or "") != "in_flight":
-                    if pruned_dead:
-                        atomic_write_json(flight_file, ledger)
-                    return
-                prior_findings = _safe_int(self_entry.get("last_stop_findings_count"), default=0)
-                updated_self = dict(self_entry)
-                updated_self["status"] = "in_progress_blocked" if prior_findings > 0 else "turn_complete"
-                updated_self["updated_at"] = _utc_now_iso()
-                convs[conv_id] = updated_self
-                primary = active_in_flight_sibling if (prior_findings == 0 and active_in_flight_sibling) else conv_id
-                ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=primary)
-                atomic_write_json(flight_file, ledger)
-                return
-
-            if not isinstance(self_entry, dict):
-                if findings_count == 0:
-                    if active_in_flight_sibling:
+                pruned_dead = _prune_missing_flight_workspaces(ledger)
+                convs = _extract_ws_flight_conversations(ledger.get(ws_key))
+                if not convs:
+                    if not (create_if_missing and findings_count > 0):
                         if pruned_dead:
                             atomic_write_json(flight_file, ledger)
                         return
-                    has_unrecovered_sibling = any(
-                        str(rec.get("status") or "") in _UNRECOVERED_FLIGHT_STATES
-                        for rec in sibling_entries.values()
-                    )
-                    if not workspace_clean and has_unrecovered_sibling:
+                    new_rec = {
+                        "workspace": ws_key,
+                        "conversation_id": conv_id,
+                        "status": "in_progress_blocked",
+                        "seq": 1,
+                        "updated_at": _utc_now_iso(),
+                        "base_head": "",
+                        "pre_edit_stash": "",
+                        "last_tool": "stop",
+                        "last_target": "(workspace diff)",
+                        "touched_files": [],
+                        "last_stop_findings_count": _safe_int(findings_count, default=0),
+                    }
+                    ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, {conv_id: new_rec}, primary_conv=conv_id)
+                    while len(ledger) > 50:
+                        oldest = next(iter(ledger))
+                        del ledger[oldest]
+                    atomic_write_json(flight_file, ledger)
+                    return
+
+                self_entry = convs.get(conv_id)
+                sibling_entries = {cid: rec for cid, rec in convs.items() if cid != conv_id}
+                active_in_flight_sibling = next(
+                    (cid for cid, rec in reversed(list(sibling_entries.items())) if str(rec.get("status") or "") == "in_flight"),
+                    "",
+                )
+
+                if deferred_question:
+                    if not isinstance(self_entry, dict) or str(self_entry.get("status") or "") != "in_flight":
                         if pruned_dead:
                             atomic_write_json(flight_file, ledger)
                         return
-                    if workspace_clean:
-                        now_iso = _utc_now_iso()
-                        for s_cid, s_rec in list(convs.items()):
-                            if str(s_rec.get("status") or "") in ("interrupted_notified", "in_progress_blocked"):
-                                s_upd = dict(s_rec)
-                                s_upd["status"] = "turn_complete"
-                                s_upd["last_stop_findings_count"] = 0
-                                s_upd["updated_at"] = now_iso
-                                convs[s_cid] = s_upd
+                    prior_findings = _safe_int(self_entry.get("last_stop_findings_count"), default=0)
+                    updated_self = dict(self_entry)
+                    updated_self["status"] = "in_progress_blocked" if prior_findings > 0 else "turn_complete"
+                    updated_self["updated_at"] = _utc_now_iso()
+                    convs[conv_id] = updated_self
+                    primary = active_in_flight_sibling if (prior_findings == 0 and active_in_flight_sibling) else conv_id
+                    ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=primary)
+                    atomic_write_json(flight_file, ledger)
+                    return
+
+                if not isinstance(self_entry, dict):
+                    if findings_count == 0:
+                        if active_in_flight_sibling:
+                            if pruned_dead:
+                                atomic_write_json(flight_file, ledger)
+                            return
+                        has_unrecovered_sibling = any(
+                            str(rec.get("status") or "") in _UNRECOVERED_FLIGHT_STATES
+                            for rec in sibling_entries.values()
+                        )
+                        if not workspace_clean and has_unrecovered_sibling:
+                            if pruned_dead:
+                                atomic_write_json(flight_file, ledger)
+                            return
+                        if workspace_clean:
+                            if _attempt == 0 and is_git_ws:
+                                need_verify = [
+                                    (s_cid, dict(s_rec))
+                                    for s_cid, s_rec in reversed(list(convs.items()))
+                                    if s_cid != conv_id
+                                    and str(s_rec.get("status") or "") in ("interrupted_notified", "in_progress_blocked")
+                                ]
+                                if need_verify:
+                                    # Release lock before git/TestBoundaryGuard verification
+                                    pass
+                            if not need_verify:
+                                head_still_matches = not is_git_ws
+                                if is_git_ws and verified_head:
+                                    try:
+                                        hp = subprocess.run(
+                                            ["git", "-C", str(ws_resolved), "rev-parse", "--verify", "HEAD^{commit}"],
+                                            stdin=subprocess.DEVNULL,
+                                            capture_output=True,
+                                            text=True,
+                                            encoding="utf-8",
+                                            errors="replace",
+                                            timeout=2,
+                                            check=False,
+                                        )
+                                        sp = subprocess.run(
+                                            ["git", "-C", str(ws_resolved), "status", "--porcelain", "--untracked-files=all"],
+                                            stdin=subprocess.DEVNULL,
+                                            capture_output=True,
+                                            text=True,
+                                            encoding="utf-8",
+                                            errors="replace",
+                                            timeout=2,
+                                            check=False,
+                                        )
+                                        head_still_matches = (
+                                            hp.returncode == 0
+                                            and hp.stdout.strip() == verified_head
+                                            and sp.returncode == 0
+                                            and sp.stdout.strip() == ""
+                                        )
+                                    except (OSError, subprocess.SubprocessError):
+                                        head_still_matches = False
+                                now_iso = _utc_now_iso()
+                                unresolved_sib_cid = ""
+                                for s_cid, s_rec in reversed(list(convs.items())):
+                                    if s_cid == conv_id or str(s_rec.get("status") or "") not in (
+                                        "interrupted_notified",
+                                        "in_progress_blocked",
+                                    ):
+                                        continue
+                                    can_clear = not is_git_ws
+                                    if is_git_ws:
+                                        snap_rec = cand_by_cid.get(s_cid)
+                                        can_clear = (
+                                            head_still_matches
+                                            and s_cid in resolved_cids
+                                            and isinstance(snap_rec, dict)
+                                            and s_rec.get("base_head") == snap_rec.get("base_head")
+                                            and s_rec.get("seq") == snap_rec.get("seq")
+                                        )
+                                    if can_clear:
+                                        s_upd = dict(s_rec)
+                                        s_upd["status"] = "turn_complete"
+                                        s_upd["last_stop_findings_count"] = 0
+                                        s_upd["updated_at"] = now_iso
+                                        convs[s_cid] = s_upd
+                                    elif not unresolved_sib_cid:
+                                        unresolved_sib_cid = s_cid
+                                max_seq = max((_safe_int(rec.get("seq"), default=0) for rec in convs.values()), default=0)
+                                convs[conv_id] = {
+                                    "workspace": ws_key,
+                                    "conversation_id": conv_id,
+                                    "status": "turn_complete",
+                                    "seq": max_seq + 1,
+                                    "updated_at": now_iso,
+                                    "base_head": "",
+                                    "pre_edit_stash": "",
+                                    "last_tool": "stop",
+                                    "last_target": "",
+                                    "touched_files": [],
+                                    "last_stop_findings_count": 0,
+                                }
+                                primary_c = unresolved_sib_cid or conv_id
+                                ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=primary_c)
+                                atomic_write_json(flight_file, ledger)
+                                return
+                        elif pruned_dead:
+                            atomic_write_json(flight_file, ledger)
+                            return
+                        else:
+                            return
+                    else:
                         max_seq = max((_safe_int(rec.get("seq"), default=0) for rec in convs.values()), default=0)
                         convs[conv_id] = {
                             "workspace": ws_key,
                             "conversation_id": conv_id,
-                            "status": "turn_complete",
+                            "status": "in_progress_blocked",
                             "seq": max_seq + 1,
-                            "updated_at": now_iso,
+                            "updated_at": _utc_now_iso(),
                             "base_head": "",
                             "pre_edit_stash": "",
                             "last_tool": "stop",
-                            "last_target": "",
+                            "last_target": "(workspace diff)",
                             "touched_files": [],
-                            "last_stop_findings_count": 0,
+                            "last_stop_findings_count": _safe_int(findings_count, default=0),
                         }
                         ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=conv_id)
                         atomic_write_json(flight_file, ledger)
-                    elif pruned_dead:
-                        atomic_write_json(flight_file, ledger)
+                        return
+                else:
+                    updated = dict(self_entry)
+                    updated["conversation_id"] = conv_id
+                    updated["status"] = "turn_complete" if findings_count == 0 else "in_progress_blocked"
+                    updated["last_stop_findings_count"] = _safe_int(findings_count, default=0)
+                    updated["updated_at"] = _utc_now_iso()
+                    convs[conv_id] = updated
+                    primary = active_in_flight_sibling if (findings_count == 0 and active_in_flight_sibling) else conv_id
+                    ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=primary)
+                    atomic_write_json(flight_file, ledger)
                     return
-
-                max_seq = max((_safe_int(rec.get("seq"), default=0) for rec in convs.values()), default=0)
-                convs[conv_id] = {
-                    "workspace": ws_key,
-                    "conversation_id": conv_id,
-                    "status": "in_progress_blocked",
-                    "seq": max_seq + 1,
-                    "updated_at": _utc_now_iso(),
-                    "base_head": "",
-                    "pre_edit_stash": "",
-                    "last_tool": "stop",
-                    "last_target": "(workspace diff)",
-                    "touched_files": [],
-                    "last_stop_findings_count": _safe_int(findings_count, default=0),
-                }
-                ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=conv_id)
-                atomic_write_json(flight_file, ledger)
-                return
-
-            updated = dict(self_entry)
-            updated["conversation_id"] = conv_id
-            updated["status"] = "turn_complete" if findings_count == 0 else "in_progress_blocked"
-            updated["last_stop_findings_count"] = _safe_int(findings_count, default=0)
-            updated["updated_at"] = _utc_now_iso()
-            convs[conv_id] = updated
-            primary = active_in_flight_sibling if (findings_count == 0 and active_in_flight_sibling) else conv_id
-            ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=primary)
-            atomic_write_json(flight_file, ledger)
+            cand_by_cid = dict(need_verify)
+            resolved_cids, verified_head = _StopQualityRules.verify_cleanly_resolved_unrecovered(
+                ws_resolved, need_verify
+            )
     except (OSError, RuntimeError, TimeoutError) as exc:
         sys.stderr.write(
             f"[Harness Stop Gate] Failed recording stop state in `{flight_file}` ({type(exc).__name__}): {exc}\n"
@@ -1869,7 +2291,7 @@ def inspect_git_diff(
     non_empty_auth_paths: set[str] = set()
     unscoped_auth_paths: set[str] = set()
     for p_k, sc_v in auth_scopes.items():
-        norm_ak = p_k.replace("\\", "/").lstrip("./")
+        norm_ak = _StopQualityRules.normalize_rel_path(p_k)
         if not norm_ak or norm_ak.lower() in _EMPTY_AUTH_TOKENS:
             continue
         if not sc_v.is_scoped:
@@ -1882,14 +2304,16 @@ def inspect_git_diff(
     rs_new_spans_cache: Dict[str, Optional[List[Tuple[int, int]]]] = {}
     old_ln = 0
     new_ln = 0
+    old_rem = 0
+    new_rem = 0
     hunk_ctx = ""
     rs_fb_state: List[Any] = [False, 0, False]
 
     def _is_test_authorized(rel_p: str) -> bool:
-        return rel_p.replace("\\", "/").lstrip("./") in non_empty_auth_paths
+        return _StopQualityRules.normalize_rel_path(rel_p) in non_empty_auth_paths
 
     def _is_unscoped_authorized(rel_p: str) -> bool:
-        return rel_p.replace("\\", "/").lstrip("./") in unscoped_auth_paths
+        return _StopQualityRules.normalize_rel_path(rel_p) in unscoped_auth_paths
 
     def _rs_new_line_in_cfg_test(rel_p: str, ln_no: int, body: str) -> bool:
         if rel_p not in rs_new_spans_cache:
@@ -1904,29 +2328,34 @@ def inspect_git_diff(
             return _StopQualityRules.line_in_spans(ln_no, cached_spans)
         return _StopQualityRules.step_rust_fallback_cfg(rs_fb_state, body, hunk_ctx)
 
-    for line in diff_text.splitlines():
+    for line in _StopQualityRules.split_lf_lines(diff_text):
         if line.startswith("diff --git "):
             pending_old_file = ""
             current_file = ""
             md_fence = None
             old_ln = 0
             new_ln = 0
+            old_rem = 0
+            new_rem = 0
             hunk_ctx = ""
             rs_fb_state[:] = [False, 0, False]
             continue
-        if line.startswith("--- "):
+        if old_rem == 0 and line.startswith("--- "):
             raw_old = line[3:].strip()
             if raw_old == "/dev/null" or raw_old.startswith("/dev/null\t"):
                 pending_old_file = "__DEV_NULL__"
             else:
                 pending_old_file = _unquote_git_diff_path(line, prefix="a/")
             continue
-        if line.startswith("+++ "):
+        if new_rem == 0 and line.startswith("+++ "):
             new_file = _unquote_git_diff_path(line, prefix="b/")
             if new_file:
                 current_file = new_file
                 if pending_old_file == "__DEV_NULL__":
                     file_is_new.add(current_file)
+                elif pending_old_file:
+                    file_is_partial.add(current_file)
+                    file_is_new.discard(current_file)
             else:
                 current_file = pending_old_file if pending_old_file and pending_old_file != "__DEV_NULL__" else ""
                 if current_file:
@@ -1937,6 +2366,8 @@ def inspect_git_diff(
             md_fence = None
             old_ln = 0
             new_ln = 0
+            old_rem = 0
+            new_rem = 0
             hunk_ctx = ""
             rs_fb_state[:] = [False, 0, False]
             if current_file:
@@ -1951,11 +2382,15 @@ def inspect_git_diff(
             m_hdr = _StopQualityRules.HUNK_HDR_RE.match(line)
             if m_hdr:
                 old_ln = int(m_hdr.group(1))
+                old_rem = int(m_hdr.group(2)) if m_hdr.group(2) is not None else 1
                 new_ln = int(m_hdr.group(3))
+                new_rem = int(m_hdr.group(4)) if m_hdr.group(4) is not None else 1
                 hunk_ctx = m_hdr.group(5) or ""
             else:
                 old_ln = 0
                 new_ln = 0
+                old_rem = 0
+                new_rem = 0
                 hunk_ctx = ""
             rs_fb_state[:] = [False, 0, False]
             if re.match(r"^@@\s+-0,0\s+\+", line):
@@ -1968,10 +2403,16 @@ def inspect_git_diff(
         if line.startswith(" "):
             old_ln += 1
             new_ln += 1
+            if old_rem > 0:
+                old_rem -= 1
+            if new_rem > 0:
+                new_rem -= 1
             continue
-        if line.startswith("-") and not line.startswith("--- "):
+        if line.startswith("-") and (old_rem > 0 or not line.startswith("--- ")):
             cur_old_ln = old_ln
             old_ln += 1
+            if old_rem > 0:
+                old_rem -= 1
             file_is_partial.add(current_file)
             file_is_new.discard(current_file)
             rem_body = line[1:]
@@ -1996,6 +2437,8 @@ def inspect_git_diff(
             continue
         if not line.startswith("+"):
             continue
+        if new_rem > 0:
+            new_rem -= 1
 
         cur_new_ln = new_ln
         new_ln += 1
@@ -2150,7 +2593,15 @@ def inspect_git_diff(
         for norm_path in sorted(modified_test_files):
             if not norm_path.lower().endswith(".py") or norm_path not in file_is_partial or _is_test_authorized(norm_path):
                 continue
-            old_t_src, new_t_src, st_t = _StopQualityRules.read_old_and_new_text(workspace, base_ref, norm_path)
+            old_t_src, old_t_status, new_t_src, st_t = _StopQualityRules.read_old_and_new_text_ex(
+                workspace, base_ref, norm_path
+            )
+            if old_t_status in ("error", "oversized"):
+                findings.append(
+                    f"Could not verify Python test boundary in `{norm_path}` (`old={old_t_status}`) "
+                    "— failing closed (GEMINI.md Rule 8 & Rule 9)."
+                )
+                continue
             if old_t_src and st_t == "ok" and new_t_src is not None:
                 ast_weak = TestBoundaryGuard.python_weakening(
                     old_t_src, new_t_src, file_added_lines.get(norm_path, ())
@@ -2195,6 +2646,12 @@ def inspect_git_diff(
                 findings.append(
                     f"Modified Python file `{norm_path}` exceeds Stop-gate syntax scan cap (`{max_read}` bytes) "
                     "— verify syntax manually or split module (GEMINI.md Rule 8)."
+                )
+                continue
+            if disk_status == "symlink":
+                findings.append(
+                    f"Modified Python file `{norm_path}` is a symbolic link (`symlink`) "
+                    "— syntax and Rule 9 integrity could not be verified (failing closed; GEMINI.md Rule 8 & Rule 9)."
                 )
                 continue
             if disk_status.startswith("error:"):
@@ -2335,10 +2792,26 @@ def inspect_git_diff(
                 continue
             if sc_path not in file_added_lines:
                 continue
-            old_sc_src, new_sc_src, st_sc = _StopQualityRules.read_old_and_new_text(workspace, base_ref, sc_path)
+            old_sc_src, old_sc_status, new_sc_src, st_sc = _StopQualityRules.read_old_and_new_text_ex(
+                workspace, base_ref, sc_path
+            )
+            if (
+                old_sc_status == "missing"
+                and st_sc == "ok"
+                and new_sc_src is not None
+                and _is_test_path(sc_path)
+                and sc_path in file_is_new
+                and sc_path not in file_is_partial
+            ):
+                continue
             if old_sc_src is None or st_sc != "ok" or new_sc_src is None:
+                old_lbl = (
+                    "ok"
+                    if old_sc_src is not None
+                    else ("oversized" if old_sc_status == "oversized" else "unavailable")
+                )
                 findings.append(
-                    f"Could not verify scoped authorization in `{sc_path}` (`disk={st_sc}`, `old={'ok' if old_sc_src is not None else 'unavailable'}`) "
+                    f"Could not verify scoped authorization in `{sc_path}` (`disk={st_sc}`, `old={old_lbl}`) "
                     "— failing closed (GEMINI.md Rule 8 & Rule 9)."
                 )
                 continue
@@ -2426,14 +2899,24 @@ def _collect_workspace_diff_status_ex(workspace: Path, conv_id: str = "") -> Tup
     chunks: List[str] = []
     diff_ok = False
     untracked_ok = False
-    git_base = ["git", "-c", "core.quotePath=false", "-C", str(workspace)]
+    git_base = [
+        "git",
+        "-c",
+        "core.quotePath=false",
+        "-c",
+        "diff.noprefix=false",
+        "-c",
+        "diff.mnemonicPrefix=false",
+        "-C",
+        str(workspace),
+    ]
     base_head, base_head_err = _resolve_session_flight_base_head(workspace, conv_id)
     diff_ref = base_head or "HEAD"
     if base_head_err:
         return "", False, True
     try:
         res = subprocess.run(
-            [*git_base, "diff", "-U0", diff_ref],
+            [*git_base, "diff", "-U0", "--no-ext-diff", "--no-textconv", diff_ref],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -2538,11 +3021,16 @@ def _collect_workspace_diff_status_ex(workspace: Path, conv_id: str = "") -> Tup
                             content = raw_bytes.decode("utf-8", errors="replace")
                     except OSError:
                         continue
-                    line_list = content.splitlines()
-                    added_lines = "\n".join(f"+{ln}" for ln in line_list)
-                    chunks.append(
-                        f"--- /dev/null\n+++ b/{norm_rel}\n@@ -0,0 +1,{max(1, len(line_list))} @@\n{added_lines}\n"
-                    )
+                    line_list = _StopQualityRules.split_lf_lines(content)
+                    if line_list:
+                        added_lines = "\n".join(f"+{ln}" for ln in line_list)
+                        chunks.append(
+                            f"--- /dev/null\n+++ b/{norm_rel}\n@@ -0,0 +1,{len(line_list)} @@\n{added_lines}\n"
+                        )
+                    else:
+                        chunks.append(
+                            f"--- /dev/null\n+++ b/{norm_rel}\n@@ -0,0 +0,0 @@\n"
+                        )
     except (OSError, subprocess.SubprocessError):
         pass
 
@@ -2753,15 +3241,43 @@ def _filter_diff_excluding_paths(diff_text: str, excluded_paths: set[str]) -> st
         return diff_text
     sections: List[List[str]] = []
     cur: List[str] = []
-    for ln in diff_text.splitlines():
-        if ln.startswith("diff --git ") or (
-            ln.startswith("--- ") and cur and not any(x.startswith("diff --git ") for x in cur)
-        ):
+    f_old_rem = 0
+    f_new_rem = 0
+    for ln in _StopQualityRules.split_lf_lines(diff_text):
+        if ln.startswith("diff --git "):
             if cur:
                 sections.append(cur)
             cur = [ln]
-        else:
-            cur.append(ln)
+            f_old_rem = 0
+            f_new_rem = 0
+            continue
+        if (
+            f_old_rem == 0
+            and ln.startswith("--- ")
+            and cur
+            and not any(x.startswith("diff --git ") for x in cur)
+        ):
+            sections.append(cur)
+            cur = [ln]
+            f_old_rem = 0
+            f_new_rem = 0
+            continue
+        cur.append(ln)
+        if ln.startswith("@@ "):
+            m_fh = _StopQualityRules.HUNK_HDR_RE.match(ln)
+            if m_fh:
+                f_old_rem = int(m_fh.group(2)) if m_fh.group(2) is not None else 1
+                f_new_rem = int(m_fh.group(4)) if m_fh.group(4) is not None else 1
+            else:
+                f_old_rem = 0
+                f_new_rem = 0
+        elif ln.startswith(" "):
+            f_old_rem = max(0, f_old_rem - 1)
+            f_new_rem = max(0, f_new_rem - 1)
+        elif ln.startswith("-") and f_old_rem > 0:
+            f_old_rem -= 1
+        elif ln.startswith("+") and f_new_rem > 0:
+            f_new_rem -= 1
     if cur:
         sections.append(cur)
 
@@ -2770,6 +3286,8 @@ def _filter_diff_excluding_paths(diff_text: str, excluded_paths: set[str]) -> st
         old_p = ""
         new_p = ""
         for ln in sec:
+            if ln.startswith("@@ "):
+                break
             if ln.startswith("--- "):
                 old_p = _unquote_git_diff_path(ln, prefix="a/")
             elif ln.startswith("+++ "):
@@ -2828,12 +3346,34 @@ def _pre_existing_dirty_test_paths(
 def _extract_diff_paths(diff_text: str) -> List[str]:
     paths: List[str] = []
     seen: set[str] = set()
-    for ln in (diff_text or "").splitlines():
+    e_old_rem = 0
+    e_new_rem = 0
+    for ln in _StopQualityRules.split_lf_lines(diff_text or ""):
+        if ln.startswith("diff --git "):
+            e_old_rem = 0
+            e_new_rem = 0
+            continue
+        if ln.startswith("@@ "):
+            m_eh = _StopQualityRules.HUNK_HDR_RE.match(ln)
+            if m_eh:
+                e_old_rem = int(m_eh.group(2)) if m_eh.group(2) is not None else 1
+                e_new_rem = int(m_eh.group(4)) if m_eh.group(4) is not None else 1
+            else:
+                e_old_rem = 0
+                e_new_rem = 0
+            continue
         cand = ""
-        if ln.startswith("+++ "):
+        if e_new_rem == 0 and ln.startswith("+++ "):
             cand = _unquote_git_diff_path(ln, prefix="b/")
-        elif ln.startswith("--- "):
+        elif e_old_rem == 0 and ln.startswith("--- "):
             cand = _unquote_git_diff_path(ln, prefix="a/")
+        elif ln.startswith(" "):
+            e_old_rem = max(0, e_old_rem - 1)
+            e_new_rem = max(0, e_new_rem - 1)
+        elif ln.startswith("-") and e_old_rem > 0:
+            e_old_rem -= 1
+        elif ln.startswith("+") and e_new_rem > 0:
+            e_new_rem -= 1
         if cand and cand != "/dev/null" and cand not in seen:
             seen.add(cand)
             paths.append(cand)
@@ -2944,7 +3484,7 @@ def _is_git_unborn_head(workspace: Path) -> bool:
             timeout=3,
             stdin=subprocess.DEVNULL,
         )
-        return ref_chk.returncode != 0
+        return ref_chk.returncode == 1
     except (OSError, subprocess.SubprocessError):
         return False
 
