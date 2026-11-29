@@ -41,7 +41,8 @@ class HarnessAgent:
 class SuitabilityIssue:
     """An issue detected during constitutional and suitability analysis."""
     severity: str  # "CRITICAL", "WARNING", "INFO"
-    # "TEST_INVARIANT", "SYCOPHANCY", "PROMPT_INJECTION", "NEEDS_REVIEW" (ambiguous directive kept for a
+    # "TEST_INVARIANT", "SYCOPHANCY", "PROMPT_INJECTION", "HIDDEN_UNICODE", "SENSITIVE_ACCESS",
+    # "REMOTE_SCRIPT", "AGENT_BYPASS", "AGENT_*", "NEEDS_REVIEW" (ambiguous directive kept for a
     # human decision), "AI_SLOP", "TOOL_LEAK", "OVERLAP", "ARCHIVE" (ZIP inspection hazards)
     category: str
     message: str
@@ -52,7 +53,7 @@ class SuitabilityIssue:
 class SuitabilityReport:
     """Comprehensive pre-flight report evaluated before any file mutation."""
     source_target: str
-    detected_format: str  # "cursor_mdc", "claude_md", "agents_md", "generic_markdown", "unknown"
+    detected_format: str  # "cursor_mdc", "claude_md", "agents_md", "mcp_config", "agent_settings", "generic_markdown", "unknown"
     recommended_type: str  # "skill", "agent", "rule", "convention"
     recommended_name: str
     constitutional_score: int  # 0 to 100

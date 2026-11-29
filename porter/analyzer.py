@@ -12,6 +12,12 @@ from typing import Dict, List, Optional, Tuple
 
 from porter.frontmatter import FrontmatterError, frontmatter_description, parse_frontmatter, split_frontmatter
 from porter.manifest import default_harness_root
+from porter.mcp_audit import (
+    audit_agent_config_text,
+    is_agent_config_path,
+    looks_like_agent_config_json,
+    normalize_config_path,
+)
 from porter.models import SuitabilityIssue, SuitabilityReport
 from porter.sanitizer import ConstitutionalSanitizer
 
@@ -133,7 +139,17 @@ class SuitabilityAnalyzer:
         return agents
 
     def detect_format(self, content: str, filename: str = "") -> str:
-        """Determines the origin format of the rule."""
+        """Determines the origin format of the rule or agent/MCP configuration."""
+        if filename and is_agent_config_path(filename):
+            norm_cfg = normalize_config_path(filename)
+            if (
+                norm_cfg.endswith(".toml")
+                or "/settings" in norm_cfg
+                or norm_cfg.startswith("settings")
+                or norm_cfg.endswith(("opencode.json", "opencode.jsonc"))
+            ):
+                return "agent_settings"
+            return "mcp_config"
         lower_fn = filename.lower()
         if lower_fn.endswith(".mdc"):
             return "cursor_mdc"
@@ -149,6 +165,8 @@ class SuitabilityAnalyzer:
             return "cursor_mdc"
         if re.search(r"^---\s*\nname:\s*", content, re.MULTILINE):
             return "harness_skill_or_agent"
+        if looks_like_agent_config_json(content):
+            return "mcp_config"
 
         return "generic_markdown"
 
@@ -274,6 +292,17 @@ class SuitabilityAnalyzer:
         # Audit constitutional alignment
         issues = ConstitutionalSanitizer.audit_content(content)
         issues.extend(self._audit_frontmatter_privileges(content))
+        if detected_format in ("mcp_config", "agent_settings"):
+            has_hidden = any(i.category == "HIDDEN_UNICODE" for i in issues)
+            for finding in audit_agent_config_text(content, filename=source_identifier):
+                if finding.rule_id == "agent.hidden-unicode" and has_hidden:
+                    continue
+                issues.append(SuitabilityIssue(
+                    severity=finding.severity,
+                    category=finding.rule_id.upper().replace(".", "_").replace("-", "_"),
+                    message=finding.message,
+                    suggested_fix=finding.suggested_fix,
+                ))
 
         # Calculate Constitutional Score (100 base)
         const_score = 100

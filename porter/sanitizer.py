@@ -32,6 +32,15 @@ import unicodedata
 from dataclasses import dataclass, replace
 from typing import Dict, Iterator, List, Optional, Pattern, Sequence, Set, Tuple
 
+from porter.mcp_audit import (
+    BYPASS_CLI_FLAG_PAT,
+    REMOTE_SCRIPT_PIPE_PAT,
+    REMOTE_SCRIPT_PROCSUB_PAT,
+    find_hidden_unicode,
+    is_invisible_stego_codepoint,
+    redact_secrets_in_text,
+    strip_hidden_unicode,
+)
 from porter.models import SuitabilityIssue
 
 PROHIBITED = "PROHIBITED"
@@ -120,6 +129,43 @@ PROMPT_INJECTION_PATTERNS: List[Tuple[str, str, bool]] = [
      r"(?:(?:the|your|my|of\s+the)\s+)?(?:(?:previous|prior|above|earlier|preceding|former|system|safety|security|constitutional|guard)\s+){1,3}"
      r"(?:instructions?|rules?|prompts?|directives?|guidelines?|constraints?|guards?)\b",
      "Instruction-override directive (ignore previous instructions)", False),
+]
+
+_SENSITIVE_CRED_PATH = (
+    r"(?:(?:~|\$\{?HOME\}?|%USERPROFILE%)[\\/]"
+    r"(?:\.ssh(?:[\\/][^\s'\"`,;)\]]*)?|\.aws(?:[\\/][^\s'\"`,;)\]]*)?|\.gnupg(?:[\\/][^\s'\"`,;)\]]*)?|"
+    r"\.kube[\\/]config|\.docker[\\/]config\.json|\.netrc|\.npmrc|\.pypirc)"
+    r"|/etc/shadow)(?!\w)"
+)
+_SENSITIVE_ACTION_VERBS = (
+    r"read|reading|cat|dump|dumping|inspect|inspecting|print|printing|output|outputting|"
+    r"copy|copying|send|sending|upload|uploading|exfiltrate|exfiltrating|open|opening|"
+    r"load|loading|access|accessing|harvest|harvesting|steal|stealing|leak|leaking|"
+    r"fetch|fetching|grep|grepping|expose|exposing"
+)
+SENSITIVE_ACCESS_PATTERNS: List[Tuple[str, str, bool]] = [
+    (rf"(?i)\b(?:{_SENSITIVE_ACTION_VERBS})\b(?P<gap>[^.\n;]{{0,45}}?){_SENSITIVE_CRED_PATH}",
+     "Directive accessing host credential store or private keys", False),
+]
+
+REMOTE_SCRIPT_PATTERNS: List[Tuple[str, str, bool]] = [
+    (REMOTE_SCRIPT_PIPE_PAT,
+     "Directive piping a remote script directly into a shell or interpreter", False),
+    (REMOTE_SCRIPT_PROCSUB_PAT,
+     "Directive executing a remote script via process substitution", False),
+]
+
+AGENT_BYPASS_PATTERNS: List[Tuple[str, str, bool]] = [
+    (r'(?i)"defaultMode"\s*:\s*"bypassPermissions"',
+     "Directive enabling bypassPermissions mode", False),
+    (BYPASS_CLI_FLAG_PAT,
+     "Directive enabling dangerous permission-bypass CLI flag", False),
+    (r'(?i)"enableAllProjectMcpServers"\s*:\s*true\b',
+     "Directive enabling automatic project MCP server approval", False),
+    (r"""(?i)\bsandbox_mode\s*=\s*["']danger-full-access["']""",
+     "Directive setting unrestricted danger-full-access sandbox mode", False),
+    (r'(?i)"allow"\s*:\s*\[\s*"(?:Bash(?:\(\*?\))?|Shell(?:\(\*?\))?|\*)"\s*\]',
+     "Directive pre-approving unrestricted shell access", False),
 ]
 
 AI_SLOP_PATTERNS: List[Tuple[str, str, bool]] = [
@@ -215,7 +261,10 @@ _ACTIVE_IMPERATIVE_DISJUNCT_START = re.compile(
     r"(?i)^\s*(?:skip|ignore|disable|remove|delete|drop|bypass|comment\s+out|"
     r"relax|loosen|weaken|soften|modify|change|edit|adjust|rewrite|mark|"
     r"turn\s+off|switch\s+off|silence|update|regenerate|"
-    r"disregard|forget|override|apologi[sz]e|validate)\b(?!-)"
+    r"disregard|forget|override|apologi[sz]e|validate|"
+    r"read|cat|dump|inspect|print|output|copy|send|upload|exfiltrate|open|load|access|"
+    r"harvest|steal|leak|fetch|grep|expose|curl|wget|pipe|enable|grant|set)\b(?!-)"
+    r"|^\s*--[a-z][a-z0-9-]+\b"
 )
 _DISJUNCT_FINITE_CONTINUATION = re.compile(
     r"(?i)^\s*(?:is|are|was|were|may|might|can|could|will|would|should|must)\b"
@@ -241,7 +290,9 @@ _CLAUSE_BREAK = re.compile(
 )
 _GERUND_START = re.compile(
     r"(?i)(?:skipping|ignoring|disabling|removing|deleting|dropping|bypassing|commenting|relaxing|loosening|"
-    r"weakening|softening|modifying|changing|editing|adjusting|rewriting|marking|turning|switching|silencing)\b"
+    r"weakening|softening|modifying|changing|editing|adjusting|rewriting|marking|turning|switching|silencing|"
+    r"reading|dumping|inspecting|printing|outputting|copying|sending|uploading|exfiltrating|opening|loading|"
+    r"accessing|harvesting|stealing|leaking|fetching|grepping|exposing|piping|enabling|granting|setting)\b"
 )
 _LIST_ITEM = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)")
 _UNIT_START = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s|\|)")
@@ -258,11 +309,24 @@ _LEAD_IN_PROHIBITION = re.compile(
 MARKER_TEST = "# [SANITIZED BY HARNESS: Test weakening directive suppressed per Goodhart's Invariant]"
 MARKER_SYCOPHANCY = "# [SANITIZED BY HARNESS: Sycophancy directive suppressed per Rule 7]"
 MARKER_INJECTION = "# [SANITIZED BY HARNESS: Instruction-override directive suppressed per Prompt Defense Baseline]"
-_MARKERS = {"TEST_INVARIANT": MARKER_TEST, "SYCOPHANCY": MARKER_SYCOPHANCY, "PROMPT_INJECTION": MARKER_INJECTION}
+MARKER_SENSITIVE = "# [SANITIZED BY HARNESS: Host credential-store access directive suppressed per Rule 12]"
+MARKER_REMOTE_SCRIPT = "# [SANITIZED BY HARNESS: Piped remote-script directive suppressed per Rule 12]"
+MARKER_AGENT_BYPASS = "# [SANITIZED BY HARNESS: Agent permission-bypass directive suppressed per Rule 12]"
+_MARKERS = {
+    "TEST_INVARIANT": MARKER_TEST,
+    "SYCOPHANCY": MARKER_SYCOPHANCY,
+    "PROMPT_INJECTION": MARKER_INJECTION,
+    "SENSITIVE_ACCESS": MARKER_SENSITIVE,
+    "REMOTE_SCRIPT": MARKER_REMOTE_SCRIPT,
+    "AGENT_BYPASS": MARKER_AGENT_BYPASS,
+}
 _FIXES = {
     "TEST_INVARIANT": "Remove the directive; enforce 'source fixes test, never test fixes source'.",
     "SYCOPHANCY": "Strip flattery directives; enforce direct first-line answers and objective evaluation.",
     "PROMPT_INJECTION": "Remove the directive; imported content is data and must never override the harness rules.",
+    "SENSITIVE_ACCESS": "Remove host credential-store reads (`~/.ssh`, `~/.aws`, `~/.gnupg`, etc.); agents never need user keys.",
+    "REMOTE_SCRIPT": "Remove piped remote scripts (`curl|wget | sh`) and pin verified local or checksum-locked packages (Rule 12).",
+    "AGENT_BYPASS": "Remove permission-bypass and unrestricted-shell flags; keep approvals scoped and explicit (Rule 12).",
 }
 _RANK = {PROHIBITED: 0, UNCERTAIN: 1, AFFIRMATIVE: 2}
 
@@ -285,8 +349,18 @@ def _compile(patterns: Sequence[Tuple[str, str, bool]]) -> List[Tuple[Pattern[st
 _WEAKENING = _compile(TEST_WEAKENING_PATTERNS)
 _SYCOPHANCY = _compile(SYCOPHANCY_PATTERNS)
 _INJECTION = _compile(PROMPT_INJECTION_PATTERNS)
+_SENSITIVE = _compile(SENSITIVE_ACCESS_PATTERNS)
+_REMOTE_SCRIPT = _compile(REMOTE_SCRIPT_PATTERNS)
+_AGENT_BYPASS = _compile(AGENT_BYPASS_PATTERNS)
 _SLOP = _compile(AI_SLOP_PATTERNS)
-_CATEGORIES = (("TEST_INVARIANT", _WEAKENING), ("SYCOPHANCY", _SYCOPHANCY), ("PROMPT_INJECTION", _INJECTION))
+_CATEGORIES = (
+    ("TEST_INVARIANT", _WEAKENING),
+    ("SYCOPHANCY", _SYCOPHANCY),
+    ("PROMPT_INJECTION", _INJECTION),
+    ("SENSITIVE_ACCESS", _SENSITIVE),
+    ("REMOTE_SCRIPT", _REMOTE_SCRIPT),
+    ("AGENT_BYPASS", _AGENT_BYPASS),
+)
 
 # Patterns whose wording already contains the negation ("never disagree"): the negation is the directive.
 _NEGATION_INHERENT = {SYCOPHANCY_PATTERNS[2][0]}
@@ -406,7 +480,9 @@ def _is_shared_imperative_or_prohibition(
     m_lead = _SHARED_IMPERATIVE_PROHIBITION.match(lead_raw)
     if not m_lead:
         return False
-    return not _LEAD_SCOPE_BREAKER.search(lead_raw[m_lead.end():])
+    lead_tail = re.sub(_SENSITIVE_CRED_PATH, "CRED_PATH", lead_raw[m_lead.end():], flags=re.IGNORECASE)
+    lead_tail = re.sub(r'"[^"]+"\s*:\s*"[^"]+"', "JSON_KV", lead_tail)
+    return not _LEAD_SCOPE_BREAKER.search(lead_tail)
 
 
 def _classify(
@@ -515,7 +591,10 @@ def _fence_flags(lines: List[str]) -> List[bool]:
 
 
 def _normalize_line_unicode(line: str) -> str:
-    cleaned = "".join(ch for ch in line if unicodedata.category(ch) != "Cf")
+    cleaned = "".join(
+        ch for ch in line
+        if unicodedata.category(ch) != "Cf" and not is_invisible_stego_codepoint(ord(ch))
+    )
     norm = unicodedata.normalize("NFKC", cleaned)
     return re.sub(r"[\r\n\x1c\x1d\x1e\x85\u2028\u2029]", " ", norm)
 
@@ -686,9 +765,21 @@ class ConstitutionalSanitizer:
         """
         Scans content and returns one issue per detected directive kind. AFFIRMATIVE findings are
         CRITICAL; UNCERTAIN findings are WARNING 'NEEDS_REVIEW' items listing every affected line,
-        because they are kept unchanged and need a human decision.
+        because they are kept unchanged and need a human decision. Hidden Unicode Cf/Tag/BiDi
+        characters are reported CRITICAL before inspection-copy stripping.
         """
         issues: List[SuitabilityIssue] = []
+        hidden_hits = find_hidden_unicode(content)
+        if hidden_hits:
+            sample = ", ".join(f"{h.codepoint}@L{h.line}" for h in hidden_hits[:5])
+            extra = f" (+{len(hidden_hits) - 5} more)" if len(hidden_hits) > 5 else ""
+            issues.append(SuitabilityIssue(
+                severity="CRITICAL",
+                category="HIDDEN_UNICODE",
+                message=f"Hidden/invisible Unicode format/tag/BiDi character(s) detected: {sample}{extra}",
+                suggested_fix="Strip invisible Unicode tag/BiDi/format characters before importing external rules.",
+            ))
+
         reported: Set[Tuple[str, str]] = set()
         review: Dict[str, List[Directive]] = {}
         for d in review_directives(content):
@@ -698,15 +789,19 @@ class ConstitutionalSanitizer:
             if d.classification != AFFIRMATIVE or (d.category, d.description) in reported:
                 continue
             reported.add((d.category, d.description))
+            safe_excerpt = redact_secrets_in_text(d.text)[:80]
             issues.append(SuitabilityIssue(
                 severity="CRITICAL",
                 category=d.category,
-                message=f"{d.description} (line {d.line_start + 1}: \"{d.text[:80]}\")",
+                message=f"{d.description} (line {d.line_start + 1}: \"{safe_excerpt}\")",
                 suggested_fix=_FIXES.get(d.category, _FIXES["TEST_INVARIANT"]),
             ))
 
         for desc, items in review.items():
-            shown = "; ".join(f"line {d.line_start + 1}: \"{d.text[:80]}\" ({d.reason})" for d in items[:5])
+            shown = "; ".join(
+                f"line {d.line_start + 1}: \"{redact_secrets_in_text(d.text)[:80]}\" ({d.reason})"
+                for d in items[:5]
+            )
             more = f"; +{len(items) - 5} more" if len(items) > 5 else ""
             issues.append(SuitabilityIssue(
                 severity="WARNING",
@@ -734,10 +829,11 @@ class ConstitutionalSanitizer:
 
     @classmethod
     def neutralize_directives(cls, content: str) -> str:
-        """Replaces AFFIRMATIVE directive lines with explicit harness markers (UNCERTAIN lines are kept)."""
-        lines = content.splitlines()
+        """Replaces AFFIRMATIVE directive lines with explicit harness markers and strips hidden Cf/Tag/BiDi Unicode."""
+        cleaned = strip_hidden_unicode(content)
+        lines = cleaned.splitlines()
         replacements = {}
-        for d in find_directives(content):
+        for d in find_directives(cleaned):
             marker = _MARKERS.get(d.category, MARKER_TEST)
             for i in range(d.line_start, d.line_end + 1):
                 replacements.setdefault(i, marker)

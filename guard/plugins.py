@@ -151,6 +151,7 @@ PLUGIN_CATALOG: Dict[str, PluginSpec] = {
             "miqdadbadjuber/anti-slop",
             "bendrape1-byte/silk-design",
             "DeadInternetStudios/100x-engineer-skill",
+            "erkamyaman/unslop-anything",
         ),
     ),
     "rust-suite": PluginSpec(
@@ -199,6 +200,7 @@ PLUGIN_CATALOG: Dict[str, PluginSpec] = {
             "Audit this game simulation for per-frame heap allocations, delta-time drift, and state bugs",
             "Design a diegetic HUD and Input Feedback Triad for a 2D action or strategy game",
         ),
+        third_party_upstreams=("erkamyaman/rea-games",),
     ),
 }
 
@@ -707,6 +709,16 @@ _UPSTREAM_CREDIT_METADATA: Dict[str, Tuple[str, str, str]] = {
         "MIT",
         "Multi-viewport DOM/layout check taxonomy (`./skills/ui-refinery/scripts/check_ui_matrix.py`)",
     ),
+    "erkamyaman/unslop-anything": (
+        "https://github.com/erkamyaman/unslop-anything",
+        "MIT",
+        "Deterministic web accessibility checks `UI-6`–`UI-10` (`./skills/ui-refinery/scripts/check_ui_slop.py`) and native mobile reference (`./skills/ui-refinery/references/native-mobile.md`)",
+    ),
+    "erkamyaman/rea-games": (
+        "https://github.com/erkamyaman/rea-games",
+        "MIT",
+        "Cross-engine behavioral equivalence & replay verification patterns (`GAME.md`, fake clock `dt`, recorded RNG draw tape + cosmetic RNG split, draw-call trace capture, parsed diffs, 3 planted-mutation checks)",
+    ),
 }
 
 
@@ -812,7 +824,11 @@ def render_plugin_third_party_notices(spec: PluginSpec, root_notices_text: str) 
         if found_row is None:
             raise ValueError(f"Root THIRD_PARTY_NOTICES.md missing attribution table row for {upstream!r}")
         meta = _UPSTREAM_CREDIT_METADATA.get(upstream)
-        if upstream == "DeadInternetStudios/100x-engineer-skill" and meta is not None:
+        if upstream in (
+            "DeadInternetStudios/100x-engineer-skill",
+            "erkamyaman/unslop-anything",
+            "erkamyaman/rea-games",
+        ) and meta is not None:
             url, lic, scope_desc = meta
             scoped_row = f"| [{upstream}]({url}) | {lic} | {scope_desc} |"
             matched_rows.append(rewrite_plugin_markdown(scoped_row, spec.name, "THIRD_PARTY_NOTICES.md"))

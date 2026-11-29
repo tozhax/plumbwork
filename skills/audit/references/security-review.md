@@ -66,6 +66,36 @@ For critical security audits, authentication/authorization overhauls, or multi-t
 - [ ] Lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `poetry.lock`) committed and verified.
 - [ ] Vulnerability audit run via computational gate: `npm audit` or `pip-audit`.
 
+### 9. Mobile Security (OWASP MASVS)
+- [ ] Android `AndroidManifest.xml`: `android:debuggable` is not `true` in release builds; `android:allowBackup="false"` (or explicit backup rules) for apps handling sensitive state; `android:usesCleartextTraffic` is not `true` unless narrowly scoped to loopback/dev.
+- [ ] Android IPC & Storage: no exported `ContentProvider`/`Service`/`Activity` missing explicit permission guards; no `MODE_WORLD_READABLE` / `MODE_WORLD_WRITABLE` shared preferences or files.
+- [ ] Android WebView: `addJavascriptInterface` restricted to trusted origins only; `setAllowFileAccessFromFileURLs(false)` and `setAllowUniversalAccessFromFileURLs(false)` enforced.
+- [ ] iOS Transport & Storage: App Transport Security (`NSAllowsArbitraryLoads`) is not disabled globally in `Info.plist`; tokens, session keys, and credentials live in iOS Keychain / Android Keystore (`EncryptedSharedPreferences`), never plain `UserDefaults`, `AsyncStorage`, or unencrypted `SharedPreferences`.
+
+### 10. CI/CD Pipelines & AI Agent Setup Security
+- [ ] GitHub Actions: `pull_request_target` workflows never check out untrusted PR head code with write/secret access; avoid `permissions: write-all` (use least-privilege job-scoped permissions).
+- [ ] GitHub Actions Supply Chain: pin every third-party `uses:` action to an immutable 40-character commit SHA (never moving tags or branches); pass untrusted event fields (`github.event.pull_request.title`, `issue.body`, `head_ref`) exclusively through `env:` variables without direct interpolation inside `run:` scripts.
+- [ ] AI Agent & MCP Config Hygiene: no unpinned package runners (`npx -y`, `bunx`, `pnpm dlx`, `uvx`, `pipx run` without exact version or 40-char commit pin) in `mcp_config.json`, `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.zed/settings.json`, `opencode.json[c]`, or `.codex/config.toml`.
+- [ ] AI Agent Secrets, Transport & Permissions: zero plaintext tokens/API keys in MCP `env`/`headers` (use `${ENV_VAR}` references); remote MCP endpoints use `https://` (cleartext `http://` restricted strictly to loopback); forbid `bypassPermissions`, forbid `enableAllProjectMcpServers: true`, forbid unrestricted `"allow": ["Bash"]`, and forbid `sandbox_mode = "danger-full-access"`.
+- [ ] External Rules & Skills Hygiene: inspect third-party rules/skills/bundles with `plumb-guard porter inspect` (or `plumb-porter inspect` / repo `python3 porter.py inspect`, paired with `plumb-guard doctor` for active configs) to reject invisible Unicode `Cf`/Tag/BiDi characters, host credential-store reads (`~/.ssh`, `~/.aws`, `~/.gnupg`), and piped remote scripts (`curl` or `wget` into a shell).
+
+---
+
+## Optional Deterministic Pre-Scan (`safe-anything`, MIT)
+
+When `safe-anything` (a 100% Rust static scanner covering code SAST, redacted secrets, OWASP MASVS mobile, Docker/K8s/Terraform/GHA configs, OSV dependency CVEs, and AI agent setups) is installed locally, run it **before** manual triage so auditor subagents focus on verifying findings and architectural boundaries:
+
+1. **Pinned Install Only (`GEMINI.md` Rule 12):** Never run unpinned dynamic execution (`npx` without an exact pinned version). If the user opts to install the CLI locally, pin the audited version:
+   ```bash
+   cargo install safe-anything --version =1.1.0 --locked
+   ```
+2. **Offline-First Pre-Scan:** Default to `--offline` so lockfile dependency names are not transmitted to external `OSV.dev` unless the user explicitly approves online CVE lookups:
+   ```bash
+   safe-anything <target-path> --offline --json
+   ```
+3. **Scope Boundary & Antigravity Coverage Gap:** `safe-anything` `v1.1.0` does **not** scan Antigravity-specific paths (`.agents/`, `agents/*.md`, `hooks.json`). Always pair it with Plumbwork's native `plumb-guard porter inspect` (or `plumb-porter inspect`), `plumb-guard doctor`, and auditor subagents (`security-boundary-verifier`, `silent-failure-hunter`).
+4. **Graceful Fallback:** If `safe-anything` is not installed on the host, skip the optional binary step without auto-installing anything and execute the manual Pre-Deployment Verification Gate below.
+
 ---
 
 ## Pre-Deployment Verification Gate

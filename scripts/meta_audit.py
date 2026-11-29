@@ -49,7 +49,7 @@ KNOWN_EXTERNAL_MD = {
     "MISTAKES.md", "GEMINI.md", "DESIGN.md", "README.md", "CHANGELOG.md", "SECURITY.md",
     "ARCHITECTURE.md", "SECURITY_POSTURE.md", "REPOSTATE.md", "DECISIONS.md",
     "CONTRIBUTING.md", "task.md", "spec.md", "todo.md", "backlog.md", "sprint.md", "ADR.md",
-    "RELEASE.md", "template.md", "GLOSSARY.md", "PRODUCT.md", "plumbwork-constitution.md",  # files created in user/config dirs
+    "RELEASE.md", "template.md", "GLOSSARY.md", "PRODUCT.md", "GAME.md", "plumbwork-constitution.md",  # files created in user/config dirs
 }
 # `.claude` holds local agent worktrees (full repository copies) and is never harness content.
 SKIP_DIRS = {".git", "node_modules", "export", "__pycache__", "dist", "build", ".harness", ".claude"}

@@ -200,9 +200,10 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
     '_write_guard': (
         '_AUTH_HTML_COMMENT_RE', '_EDIT_REPLACEMENT_KEYS', '_EDIT_TARGET_KEYS', '_HANDOFF_ANY_STATUS_RE',
         '_HANDOFF_COMPLETE_STATUS_RE', '_auth_sections_differ', '_check_worktree_paths_clean_for_reset',
-        '_extract_edit_pair', '_handoff_file_allows_stale_reset', '_is_safe_stale_auth_reset',
-        '_old_auth_has_only_parsed_entries', '_resolve_tasks_md_state', '_simulate_tasks_write_candidates',
-        '_summarize_authorized_test_mutation_diff', '_write_mutates_authorized_test_section',
+        '_extract_edit_pair', '_handoff_file_allows_stale_reset', '_inspect_agent_config_write',
+        '_is_safe_stale_auth_reset', '_old_auth_has_only_parsed_entries', '_resolve_tasks_md_state',
+        '_simulate_tasks_write_candidates', '_summarize_authorized_test_mutation_diff',
+        '_write_mutates_authorized_test_section',
     ),
     '_workflow_ast': (
         '_ALLOWED_STDLIB_WORKFLOW_MODULES', '_FORBIDDEN_ASYNCIO_EXEC_NAMES', '_FORBIDDEN_CALLABLE_BUILTINS',

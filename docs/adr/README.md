@@ -21,3 +21,4 @@
 | [0017](0017-plumbwork-rebrand-and-ui-refinery-separation.md) | Plumbwork Clean Major Cutover (`v3.0.0`), UI Refinery & Motion Physics Separation, and Maintenance Diagnostics | accepted | 2026-11-24 |
 | [0018](0018-property-ledger-ui-matrix-blind-benchmark-and-100x-tracking.md) | Property Ledger with Planted-Bug Red Proofs, Optional Playwright UI Matrix, Blind A/B Benchmark Evaluator, and `100x-engineer-skill` Release Tracking | accepted | 2026-11-28 |
 | [0019](0019-production-quality-stop-gates-scaling-manifest-semantics-and-benchmark-rigor.md) | Production-Quality Stop Gates, O(changed) Test-Boundary Scaling, Semantic Manifest Diffing, Multi-Language Coverage, Everyday Harness Routing, and Benchmark Statistical Rigor | accepted | 2026-11-28 |
+| [0020](0020-agent-security-hardening-ui-slop-hybrid-and-behavioral-parity.md) | Agent/MCP Security Hardening, Hybrid UI-Slop & Mobile Coverage, and Behavioral Parity Pinning | accepted | 2026-11-29 |

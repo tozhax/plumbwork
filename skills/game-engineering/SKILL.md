@@ -9,6 +9,8 @@ description: >-
 
 # Game Engineering & Real-Time Interactive Simulation Discipline
 
+> **Upstream Attribution (MIT):** Cross-engine behavioral equivalence and replay verification patterns adapted from [erkamyaman/rea-games](https://github.com/erkamyaman/rea-games) (`v1.1.0`, MIT License, Copyright (c) 2026 Erkam Yaman), integrated into Plumbwork's deterministic game-engineering workflow. Full license notices ship in `THIRD_PARTY_NOTICES.md`.
+
 Standard web CRUD habits break real-time games. Coupling physics to display refresh rates, allocating objects inside 60–120 Hz loops, scattering boolean flags (`isJumping && !isDead && isDashing`) across update handlers, leaking GPU/audio handles on scene transitions, and wrapping game HUDs in SaaS admin cards produce jittery, buggy prototypes. This skill enforces deterministic simulation architecture across two execution profiles, compile-time entity safety, asset verification, and tactile game feel ("juice").
 
 ### Execution Profiles (Select Before Implementation)
@@ -80,7 +82,7 @@ A mechanically working game still feels like AI programmer art if inputs have no
 
 ## 6. Headless Verification & Delivery Gate
 
-Before declaring any game or interactive simulation task complete, run all four verification checks:
+Before declaring any game or interactive simulation task complete, run the four core verification checks below (plus check 5 for cross-engine ports and remakes):
 
 1. **Headless Tick Invariant Test (`1,000+` Ticks):** Write and run a unit/simulation test that steps the headless loop for at least `1,000` ticks across seeded scenarios (`idle`, `continuous movement`, `combat/collision saturation`, `boundary edges`) and asserts:
    * Zero `NaN` or `Infinity` values in any entity position, velocity, health, or score field.
@@ -94,9 +96,14 @@ Before declaring any game or interactive simulation task complete, run all four 
    # Or from installed global config:
    python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py <paths> --mode game
    ```
-   Zero `UI-1`–`UI-5` findings are permitted on delivery.
+   Zero `UI-1`–`UI-10` findings are permitted on delivery.
 4. **Type, Lint, Asset QC & Test Suite:** Pass the project's standard typecheck, lint, `media_qc.py` external asset checks (when applicable), and unit/headless simulation test gates with zero errors (`~/.gemini/config/skills/harness/SKILL.md` §3B).
    * **Single-File Prototype Mode (`vibecoder`) Carve-Out:** When building a single-file HTML game prototype under `~/.gemini/config/skills/vibecoder/SKILL.md`, execute the `1,000+` tick invariant and state-transition checks via an ephemeral CLI one-liner or `<appDataDir>/brain/<conversation-id>/scratch/` probe against `globalThis.__stepTick` / `globalThis.stepTick` and run `check_ui_slop.py --mode game` without creating persisted unit test files or requiring multi-file `harness` §3B test suites.
+5. **Cross-Engine Behavioral Equivalence (`rea-games` `v1.1.0` Protocol — Ports & Remakes):** When porting or recreating an existing game across engines or languages (co-loaded with `~/.gemini/config/skills/renew/SKILL.md` when modernizing legacy runtimes):
+   * Pin rules, fixed tick rate, state transitions, and RNG draw order in a project-local `GAME.md` specification before porting.
+   * Drive reference and target builds from an **external non-mutating harness** across `>= 1,000` ticks with a deterministic **fake clock (`dt`)** and a **recorded gameplay RNG draw tape** (raising fail-fast `RngTapeMismatch` with tick and draw index on draw-count or tape-exhaustion divergence), isolating particles, screenshake, and audio pitch variation onto a **separate cosmetic RNG stream** so visual polish never breaks simulation parity.
+   * For opaque-state builds where internal memory cannot be read directly, record normalized **draw-call traces** (sprite/mesh IDs, coordinates quantized to `<= 0.5 px` or `<= 1e-3` world units, transforms, HUD counters) as the behavioral oracle.
+   * Evaluate equivalence with **parsed structural diffs** (tolerating only documented `<= 1e-6` float deltas, never brittle raw text matching) and run **3 planted-mutation checks** (deliberately breaking physics/collision, scoring/state transitions, and RNG/timer stepping) to confirm the parity suite catches regressions before trusting green.
 
 ---
 

@@ -2111,6 +2111,7 @@ def _handle_pre_tool_use_core(
             or args.get("new_text")
             or ""
         )
+        pending_write_force_ask: Optional[Dict[str, Any]] = None
         for target in targets:
             res_t, t_ws = _resolve_target_and_ws(target)
             canon_res_t = _canonicalize_check_path(res_t)
@@ -2129,8 +2130,8 @@ def _handle_pre_tool_use_core(
                     bool(write_content_str.strip())
                     or bool(workspaces)
                     or not _workspaces_in_harness_scope(workspaces, effective_cwd or t_ws)
-                ):
-                    return {
+                ) and pending_write_force_ask is None:
+                    pending_write_force_ask = {
                         "decision": "force_ask",
                         "reason": (
                             "[Harness Governance Shield] Modifying workspace `.agents/hooks.json` can shadow or disable "
@@ -2153,6 +2154,7 @@ def _handle_pre_tool_use_core(
             )
             if (
                 _tasks_hit
+                and pending_write_force_ask is None
                 and _sub_fn("_write_guard", "_write_mutates_authorized_test_section")(
                     _tasks_check_target, args, effective_cwd or t_ws, conv_id=_conversation_id(payload)
                 )
@@ -2160,7 +2162,7 @@ def _handle_pre_tool_use_core(
                 diff_summary = _sub_fn("_write_guard", "_summarize_authorized_test_mutation_diff")(
                     _tasks_check_target, args, effective_cwd or t_ws
                 )
-                return {
+                pending_write_force_ask = {
                     "decision": "force_ask",
                     "reason": _format_force_ask_reason(
                         "[Harness Test Boundary] Modifying `## Authorized Test Modifications` in `tasks.md` "
@@ -2170,6 +2172,31 @@ def _handle_pre_tool_use_core(
                         if_denied="Leaves `tasks.md` unchanged and keeps existing test assertions frozen under Rule 9",
                     ),
                 }
+            # ADR-0020: Lazy Agent/MCP config write security guard (`deny > force_ask > allow`, zero eager import)
+            if "%" in _low_t:
+                import urllib.parse
+
+                _unq_low = urllib.parse.unquote(_low_t)
+            else:
+                _unq_low = _low_t
+            _mcp_cfg_hit = any(
+                tok in _cand_low
+                for _cand_low in (_unq_low, res_t.lower(), canon_res_t.lower(), resolved_res_t.lower())
+                if _cand_low
+                for tok in ("mcp", "claude", "gemini", "codex", "zed", "opencode", "cline")
+            )
+            if _mcp_cfg_hit:
+                _mcp_cfg_res = _sub_fn("_write_guard", "_inspect_agent_config_write")(
+                    target, args, effective_cwd or t_ws
+                )
+                if _mcp_cfg_res is not None:
+                    _mcp_dec, _mcp_reason = _mcp_cfg_res
+                    if _mcp_dec == "deny":
+                        return {"decision": "deny", "reason": _mcp_reason}
+                    if _mcp_dec == "force_ask" and pending_write_force_ask is None:
+                        pending_write_force_ask = {"decision": "force_ask", "reason": _mcp_reason}
+        if pending_write_force_ask is not None:
+            return pending_write_force_ask
         for target in targets:
             res_t, t_ws = _resolve_target_and_ws(target)
             _record_flight_pre_write(payload, t_ws, tool_name, res_t)

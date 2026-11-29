@@ -26,6 +26,10 @@ licenses require. Adapted files may have been modified for this harness.
 | [karpathy/autoresearch](https://github.com/karpathy/autoresearch) & [karpathy/llm-council](https://github.com/karpathy/llm-council) | MIT | `diagnosing-bugs` (Simplicity Criterion & experiment ledger), `harness` (anonymized auditor evaluation) |
 | [erkamyaman/rust-anything](https://github.com/erkamyaman/rust-anything) | MIT | `rustify` (multi-language porting patterns, `--end-state`, `--batch`/`FnIndex`, semantic traps, noise taxonomy, `known-diffs.jsonl`, strangler cutover), `rust-harden` (`#[expect(..., reason = "...")]`, `// INFALLIBLE:`) |
 | [DeadInternetStudios/100x-engineer-skill](https://github.com/DeadInternetStudios/100x-engineer-skill) | MIT | `ui-refinery` (`skills/ui-refinery/scripts/check_ui_matrix.py` multi-viewport DOM matrix check taxonomy), `harness` (opt-in property ledger with planted-bug red proofs, blinded A/B benchmark evaluation & cross-model self-review concepts) |
+| [erkamyaman/safe-anything](https://github.com/erkamyaman/safe-anything) | MIT | `porter` (`porter/mcp_audit.py`, `porter/{sanitizer,analyzer,archive}.py`), `guard` (`guard/doctor.py`, `guard/hooks/{_write_guard,pre_tool_use,_shell_guard}.py`), `audit` (`skills/audit/references/security-review.md` OWASP MASVS, CI/CD & AI agent config security, optional pinned `v1.1.0` pre-scan) |
+| [erkamyaman/unslop-anything](https://github.com/erkamyaman/unslop-anything) | MIT | `ui-refinery` (`skills/ui-refinery/scripts/check_ui_slop.py` `UI-6`–`UI-10` web accessibility checks, `skills/ui-refinery/references/native-mobile.md` native mobile tell taxonomy & optional pinned `v3.2.0` pre-scan) |
+| [erkamyaman/rea-games](https://github.com/erkamyaman/rea-games) | MIT | `renew` (`skills/renew/SKILL.md`), `game-engineering` (`skills/game-engineering/SKILL.md`: cross-engine `GAME.md` equivalence, fake clock `dt`, recorded RNG tape + cosmetic RNG split, draw-call trace capture, parsed diffs, 3 planted-mutation checks) |
+| [erkamyaman/angular-anything](https://github.com/erkamyaman/angular-anything) | MIT | `renew` (`skills/renew/SKILL.md`: Web UI behavioral parity concepts — 2× noise filtering, recorded `fetch`/`XHR` replay, SHA-256 `lock.json`, recording-time secret refusal, `C9` recorded-literal anti-gaming check) |
 
 ## miqdadbadjuber/anti-slop (MIT)
 
@@ -605,6 +609,110 @@ SOFTWARE.
 MIT License
 
 Copyright (c) 2026 Dead Internet Studios
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## erkamyaman/safe-anything (MIT)
+
+```text
+MIT License
+
+Copyright (c) 2026 Erkam Yaman (erkamyaman)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## erkamyaman/unslop-anything (MIT)
+
+```text
+MIT License
+
+Copyright (c) 2026 Erkam Yaman (erkamyaman)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## erkamyaman/rea-games (MIT)
+
+```text
+MIT License
+
+Copyright (c) 2026 Erkam Yaman (erkamyaman)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## erkamyaman/angular-anything (MIT)
+
+```text
+MIT License
+
+Copyright (c) 2026 Erkam Yaman (erkamyaman)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

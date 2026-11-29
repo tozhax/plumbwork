@@ -14,12 +14,13 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from guard.paths import HOOK_LOCK_TIMEOUT
+from guard.paths import HOOK_LOCK_TIMEOUT, read_regular_file_nofollow_anchored
 
 from . import pre_tool_use as _ptu
 from .common import (
     _AUTH_HEADING_RE,
     _FENCE_RE,
+    _WRITE_TARGET_ARG_KEYS,
     _LazyRegex,
     _extract_normalized_auth_section,
     _extract_ws_flight_conversations,
@@ -587,3 +588,189 @@ def _summarize_authorized_test_mutation_diff(
     except Exception as exc:
         sys.stderr.write(f"[Harness Write Guard] Failed to summarize authorized test diff ({type(exc).__name__}): {exc}\n")
     return f"modifies section in `{label}` ({delta})"
+
+
+# ----------------------------------------------------------------------------------------------
+# ADR-0020: Raw-preserving PreToolUse MCP / Agent-Config write security guard (single export)
+# ----------------------------------------------------------------------------------------------
+def _inspect_agent_config_write(
+    target: str,
+    args: Dict[str, Any],
+    base_dir: Optional[Path],
+) -> Optional[Tuple[str, str]]:
+    """
+    PreToolUse write-time security guard for canonical MCP & AI-agent configuration files.
+    Returns `(decision, reason)` (`"deny"` or `"force_ask"`) or `None` when allowed.
+    """
+    from porter.mcp_audit import (
+        MAX_CONFIG_BYTES,
+        audit_agent_config_text,
+        enforcement_decision,
+        is_agent_config_path,
+        is_subset_remediation_allowed,
+        normalize_config_path,
+        simulate_raw_config_write_candidates,
+    )
+
+    def _resolve_raw_and_canonical(raw_path: str) -> Tuple[Optional[str], Optional[Path], Optional[Path], bool]:
+        s = (raw_path or "").strip()
+        if s.lower().startswith("file:"):
+            parsed_uri = _ptu._parse_file_uri(s)
+            if parsed_uri is None:
+                return None, None, None, is_agent_config_path(urllib.parse.unquote(s))
+            fs_str = parsed_uri
+            norm_p = _ptu._canonicalize_check_path(parsed_uri)
+        else:
+            fs_str = s
+            norm_p = _ptu._canonicalize_check_path(s)
+        # Preserve the uncollapsed filesystem path so symlinks like `d/../settings.json` resolve
+        # through `d` exactly as the OS does instead of lexically collapsing `d/..` beforehand.
+        raw_p = Path(os.path.expanduser(fs_str))
+        if not raw_p.is_absolute():
+            raw_p = (base_dir or _repo_root()) / raw_p
+        try:
+            res_p = raw_p.resolve()
+        except (OSError, RuntimeError):
+            res_p = raw_p
+        return norm_p, raw_p, res_p, False
+
+    norm_target, raw_disk_path, resolved_disk, unparsed_mcp_uri = _resolve_raw_and_canonical(target)
+    if norm_target is None or raw_disk_path is None or resolved_disk is None:
+        if unparsed_mcp_uri:
+            return (
+                "force_ask",
+                "[Harness MCP Config Shield] Unparseable `file:` URI targets an agent/MCP configuration path; "
+                "confirm manually before writing (GEMINI.md Rule 12).",
+            )
+        return None
+
+    if not (is_agent_config_path(norm_target) or is_agent_config_path(str(resolved_disk))):
+        return None
+
+    cfg_name = str(resolved_disk) if is_agent_config_path(str(resolved_disk)) else norm_target
+
+    # Anchor dir_fd/O_NOFOLLOW traversal on the workspace root (matching either unresolved or
+    # resolved base_dir, including symlinked OS roots like macOS /var or /tmp) while keeping
+    # every in-workspace directory component checked with O_NOFOLLOW to prevent TOCTOU.
+    walk_anchor = base_dir if base_dir is not None else _repo_root()
+
+    def _anchor_parts(path_obj: Path, anchor: Path) -> Tuple[Path, Tuple[str, ...]]:
+        try:
+            rel = path_obj.relative_to(anchor).parts
+            if rel:
+                return anchor, rel
+        except ValueError:
+            pass
+        try:
+            res_anchor = anchor.resolve()
+        except (OSError, RuntimeError):
+            res_anchor = None
+        if res_anchor is not None:
+            try:
+                rel = path_obj.relative_to(res_anchor).parts
+                if rel:
+                    return res_anchor, rel
+            except ValueError:
+                pass
+            parts = path_obj.parts
+            for idx in range(1, len(parts)):
+                prefix = Path(*parts[:idx])
+                try:
+                    if prefix.resolve() == res_anchor:
+                        return prefix, parts[idx:]
+                except (OSError, RuntimeError):
+                    continue
+        parts = path_obj.parts
+        return (Path(parts[0]) if parts else path_obj.parent), (parts[1:] if len(parts) > 1 else (path_obj.name,))
+
+    anchor_root, rel_parts = _anchor_parts(raw_disk_path, walk_anchor)
+    status, raw_bytes, _detail = read_regular_file_nofollow_anchored(
+        anchor_root, tuple(rel_parts), max_bytes=MAX_CONFIG_BYTES
+    )
+    if status == "missing" and ".." in rel_parts:
+        res_anchor_root, res_rel_parts = _anchor_parts(resolved_disk, walk_anchor)
+        status, raw_bytes, _detail = read_regular_file_nofollow_anchored(
+            res_anchor_root, tuple(res_rel_parts), max_bytes=MAX_CONFIG_BYTES
+        )
+    symlink_parent = status == "symlink_dir"
+    if status == "missing":
+        old_exists, old_read_ok, raw_old = False, True, ""
+    elif status == "ok" and raw_bytes is not None:
+        try:
+            raw_old = raw_bytes.decode("utf-8", errors="strict")
+            old_exists, old_read_ok = True, True
+        except UnicodeDecodeError:
+            old_exists, old_read_ok, raw_old = True, False, ""
+    else:
+        old_exists, old_read_ok, raw_old = True, False, ""
+
+    old_keys: Optional[set[Tuple[str, str, str]]] = None
+    if old_exists and old_read_ok:
+        old_keys = {f.location_key for f in audit_agent_config_text(raw_old, filename=cfg_name)}
+
+    active_norm = normalize_config_path(norm_target)
+    disk_norm = normalize_config_path(str(resolved_disk))
+
+    def _chunk_matcher(ch_path: str) -> Optional[bool]:
+        c_norm, _c_raw, c_res, c_unparsed = _resolve_raw_and_canonical(ch_path)
+        if c_norm is None or c_res is None:
+            return None if c_unparsed else False
+        cn = normalize_config_path(c_norm)
+        cr = normalize_config_path(str(c_res))
+        return (
+            cn == active_norm
+            or cr == disk_norm
+            or cn == disk_norm
+            or cr == active_norm
+        )
+
+    sim_texts, ambiguous = simulate_raw_config_write_candidates(
+        raw_old,
+        old_exists,
+        old_read_ok,
+        args,
+        path_keys=_WRITE_TARGET_ARG_KEYS,
+        target_keys=_EDIT_TARGET_KEYS,
+        replacement_keys=_EDIT_REPLACEMENT_KEYS,
+        chunk_matcher=_chunk_matcher,
+    )
+
+    worst_decision = "allow"
+    worst_findings: List[Any] = []
+    for cand in sim_texts:
+        findings = audit_agent_config_text(cand, filename=cfg_name)
+        if not findings:
+            continue
+        if is_subset_remediation_allowed(old_keys, findings):
+            continue
+        dec = enforcement_decision(findings)
+        if dec == "deny":
+            worst_decision = "deny"
+            worst_findings = findings
+            break
+        if dec == "force_ask" and worst_decision != "deny":
+            worst_decision = "force_ask"
+            worst_findings = findings
+
+    if worst_decision == "deny":
+        summary = "; ".join(f"[{f.rule_id}] {f.message}" for f in worst_findings[:3])
+        return (
+            "deny",
+            f"[Harness MCP Config Shield] Blocked insecure write to `{Path(cfg_name).name}`: {summary} "
+            "(GEMINI.md Rule 12).",
+        )
+    if worst_decision == "force_ask":
+        summary = "; ".join(f"[{f.rule_id}] {f.message}" for f in worst_findings[:3])
+        return (
+            "force_ask",
+            f"[Harness MCP Config Shield] Risky agent/MCP config write to `{Path(cfg_name).name}` requires "
+            f"explicit human confirmation: {summary} (GEMINI.md Rule 12).",
+        )
+    if ambiguous or symlink_parent:
+        return (
+            "force_ask",
+            f"[Harness MCP Config Shield] Could not deterministically verify edit to agent/MCP config "
+            f"`{Path(cfg_name).name}` (unmatched edit, symlink, or >2 MiB/unreadable file); "
+            "confirm manually (GEMINI.md Rule 12).",
+        )
+    return None

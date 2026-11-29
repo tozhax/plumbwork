@@ -64,10 +64,16 @@ class PorterBridge:
             self.integrity_monitor = FileIntegrityMonitor(self.target_dir, os_adapter=self.os_adapter)
             self.snapshot_engine = SnapshotEngine(self.target_dir, os_adapter=self.os_adapter, locker=self.locker)
 
-    def inspect_content(self, raw_content: str, name: str = "incoming_rule") -> Dict[str, Any]:
+    def inspect_content(
+        self,
+        raw_content: str,
+        name: str = "incoming_rule",
+        *,
+        source_identifier: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Runs the 4-dimensional suitability analysis on raw rule content."""
         analyzer = SuitabilityAnalyzer(harness_root=self.target_dir)
-        report = analyzer.analyze(raw_content, source_identifier=name)
+        report = analyzer.analyze(raw_content, source_identifier=source_identifier or name)
         sanitized = ConstitutionalSanitizer.sanitize_for_import(raw_content)
 
         violations = [issue.message for issue in report.issues if issue.severity == "CRITICAL"]
@@ -143,11 +149,14 @@ class PorterBridge:
 
     def inspect_source(self, source_path_or_url: str) -> Dict[str, Any]:
         """Loads and inspects an external file path, local ZIP archive, or URL with strict SSRF protection."""
+        import stat
         import urllib.parse
+        from porter.mcp_audit import MAX_CONFIG_BYTES
         from porter.net import safe_fetch_url
 
         raw_content = ""
         source_name = "external_rule"
+        source_id: Optional[str] = None
         is_zip = self._is_zip_source(source_path_or_url)
 
         if source_path_or_url.startswith(("http://", "https://")):
@@ -159,17 +168,38 @@ class PorterBridge:
             parsed = urllib.parse.urlparse(source_path_or_url)
             raw_content = safe_fetch_url(source_path_or_url, user_agent=f"PlumbGuard/{PORTER_VERSION}")
             source_name = Path(parsed.path).name or "remote_rule"
+            source_id = parsed.path or source_name
         else:
             p = Path(source_path_or_url).resolve()
-            if not p.is_file():
+            if not p.exists():
                 raise FileNotFoundError(f"Source file not found: {source_path_or_url}")
             if is_zip or p.suffix.lower() == ".zip":
+                if not p.is_file():
+                    raise FileNotFoundError(f"Source file not found: {source_path_or_url}")
                 return self._inspect_zip_archive(p)
-            with open(p, "r", encoding="utf-8", errors="replace") as f:
-                raw_content = f.read()
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(p, flags)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise FileNotFoundError(f"Source path is not a regular file: {source_path_or_url}")
+            except BaseException:
+                os.close(fd)
+                raise
+            with os.fdopen(fd, "rb") as f:
+                raw_bytes = f.read(MAX_CONFIG_BYTES + 1)
+            if len(raw_bytes) > MAX_CONFIG_BYTES:
+                raise ValueError(f"Source file exceeds {MAX_CONFIG_BYTES}-byte inspection cap: {source_path_or_url}")
+            if b"\x00" in raw_bytes:
+                raise ValueError(f"Source file contains embedded NUL bytes (binary content rejected): {source_path_or_url}")
+            try:
+                raw_content = raw_bytes.decode("utf-8", errors="strict")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"Source file is not valid UTF-8: {exc}") from exc
             source_name = p.stem
+            source_id = str(p)
 
-        return self.inspect_content(raw_content, name=source_name)
+        return self.inspect_content(raw_content, name=source_name, source_identifier=source_id)
 
     def stage_and_ingest(
         self,

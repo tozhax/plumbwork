@@ -41,7 +41,7 @@
     "ui-plugin-navigation"
   ],
   "last_audit_timestamp": "2026-11-28T12:48:00+03:00",
-  "last_skills_audit_timestamp": "2026-11-28T12:48:00+03:00",
+  "last_skills_audit_timestamp": "2026-11-29T15:00:00+03:00",
   "skills_audit_interval_hours": 72,
   "status": "synchronized",
   "tracked_repositories": {
@@ -127,6 +127,34 @@
         "skills/harness/references/test-design.md",
         "ui-refinery",
         "skills/harness/references/multi-agent-orchestration.md"
+      ]
+    },
+    "safe-anything": {
+      "repo": "erkamyaman/safe-anything",
+      "branch": "main",
+      "track": "release",
+      "last_synced_commit": "v1.1.0",
+      "target_skills": [
+        "skills/audit/references/security-review.md"
+      ]
+    },
+    "unslop-anything": {
+      "repo": "erkamyaman/unslop-anything",
+      "branch": "main",
+      "track": "release",
+      "last_synced_commit": "v3.2.0",
+      "target_skills": [
+        "ui-refinery"
+      ]
+    },
+    "rea-games": {
+      "repo": "erkamyaman/rea-games",
+      "branch": "main",
+      "track": "release",
+      "last_synced_commit": "v1.1.0",
+      "target_skills": [
+        "renew",
+        "game-engineering"
       ]
     }
   }

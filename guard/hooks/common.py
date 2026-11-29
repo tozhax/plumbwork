@@ -1070,6 +1070,8 @@ _WRITE_TARGET_ARG_KEYS = (
     "file_path",
     "filePath",
     "path",
+    "file",
+    "File",
     "AbsolutePath",
     "absolute_path",
     "absolutePath",

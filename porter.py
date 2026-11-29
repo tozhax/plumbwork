@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import sys
 import urllib.parse
 from pathlib import Path
@@ -30,6 +31,7 @@ from porter.archive import inspect_zip
 from porter.emitters import EMITTERS, EmitterConflictError
 from porter.frontmatter import FrontmatterError, dump_frontmatter, parse_frontmatter_block, split_frontmatter
 from porter.manifest import ManifestEngine, default_harness_root, is_installed_hybrid_root
+from porter.mcp_audit import MAX_CONFIG_BYTES
 from porter.net import safe_fetch_url
 
 
@@ -38,13 +40,31 @@ def _harness_root() -> Path:
 
 
 def fetch_target_content(target: str) -> str:
-    """Reads content from a local path or a remote HTTP(S) URL with SSRF protection."""
+    """Reads content from a local regular file (bounded at 2 MiB, strict UTF-8) or remote HTTP(S) URL with SSRF protection."""
     if target.startswith(("http://", "https://")):
         return safe_fetch_url(target, user_agent=f"Plumb-Porter/{PORTER_VERSION}")
     path = Path(target).resolve()
     if not path.exists():
         raise FileNotFoundError(f"Target path does not exist: {target}")
-    return path.read_text(encoding="utf-8", errors="ignore")
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise IsADirectoryError(f"Target path is not a regular file: {target}")
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as fh:
+        raw = fh.read(MAX_CONFIG_BYTES + 1)
+    if len(raw) > MAX_CONFIG_BYTES:
+        raise ValueError(f"Target file '{target}' exceeds {MAX_CONFIG_BYTES}-byte inspection cap.")
+    if b"\x00" in raw:
+        raise ValueError(f"Target file '{target}' contains embedded NUL bytes (binary content rejected).")
+    try:
+        return raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"Target file '{target}' is not valid UTF-8: {exc}") from exc
 
 
 def _is_live_config(path: Path) -> bool:

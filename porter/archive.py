@@ -37,6 +37,7 @@ try:  # Python 3.14+ optional stdlib zstd
 except ImportError:
     _stdlib_zstd = None  # type: ignore[assignment]
 
+from porter.mcp_audit import AGENT_CONFIG_BASENAMES, AGENT_CONFIG_RELPATHS, is_agent_config_path
 from porter.models import SuitabilityIssue
 
 MAX_MEMBERS = 200
@@ -48,7 +49,7 @@ RATIO_MIN_BYTES = 64 * 1024
 MAX_ARCHIVE_BYTES = MAX_TOTAL_UNCOMPRESSED + 1024 * 1024
 MAX_ANALYZED_MEMBER_BYTES = 2 * 1024 * 1024
 MAX_LZMA_DICT_BYTES = 16 * 1024 * 1024
-TEXT_SUFFIXES = (".md", ".mdc", ".txt", ".json", ".yml", ".yaml", ".toml", ".rules", ".prompt", ".xml")
+TEXT_SUFFIXES = (".md", ".mdc", ".txt", ".json", ".jsonc", ".yml", ".yaml", ".toml", ".rules", ".prompt", ".xml")
 RULE_BASENAMES = (".cursorrules", ".windsurfrules", ".clinerules", ".continuerules")
 BENIGN_ASSET_SUFFIXES = (
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp",
@@ -65,12 +66,8 @@ EXECUTABLE_SUFFIXES = (
 )
 NESTED_ARCHIVE_SUFFIXES = (".zip", ".tar", ".gz", ".tgz", ".bz2", ".tbz2", ".xz", ".txz", ".zst", ".7z", ".rar",
                            ".jar", ".war", ".whl", ".apk")
-EXECUTABLE_CONFIG_BASENAMES = ("hooks.json", "mcp_config.json", ".mcp.json")
-EXECUTABLE_CONFIG_RELPATHS = (
-    ".claude/settings.json",
-    ".claude/settings.local.json",
-    ".cursor/mcp.json",
-)
+EXECUTABLE_CONFIG_BASENAMES = tuple(sorted({"hooks.json"} | set(AGENT_CONFIG_BASENAMES)))
+EXECUTABLE_CONFIG_RELPATHS = tuple(sorted(set(AGENT_CONFIG_RELPATHS)))
 _BINARY_EXEC_MAGICS = (
     b"\x7fELF",
     b"MZ",
@@ -232,6 +229,7 @@ def _member_hazards(info: zipfile.ZipInfo) -> List[ArchiveHazard]:
             base_lower in EXECUTABLE_CONFIG_BASENAMES
             or rel_clean in EXECUTABLE_CONFIG_RELPATHS
             or any(rel_clean.endswith("/" + p) for p in EXECUTABLE_CONFIG_RELPATHS)
+            or is_agent_config_path(name)
             or (
                 (rel_clean.startswith(".github/workflows/") or "/.github/workflows/" in rel_clean)
                 and lower_norm.endswith((".yml", ".yaml"))
@@ -623,7 +621,12 @@ def inspect_zip(path: Path, harness_root: Optional[Path] = None, analyzer=None) 
         actual_total_uncompressed = 0
         for idx, info in enumerate(infos):
             member = report.members[idx]
-            if info.is_dir() or member_hazards[idx]:
+            only_exec_agent_config = (
+                bool(member_hazards[idx])
+                and all(h.kind == "EXECUTABLE_CONFIG" for h in member_hazards[idx])
+                and is_agent_config_path(info.filename)
+            )
+            if info.is_dir() or (member_hazards[idx] and not only_exec_agent_config):
                 continue
             is_text = _is_analyzable_text_member(info.filename)
             if is_text and info.file_size > MAX_ANALYZED_MEMBER_BYTES:

@@ -10,6 +10,11 @@ Rule families:
   UI-3  Unearned AI visual tells      (purple/pink gradients, >2 backdrop-blur layers, continuous bounce/ping)
   UI-4  Programmer-art game primaries (raw #FF0000/#00FF00/#0000FF/#FFFF00/#FF00FF/#00FFFF in game/canvas files)
   UI-5  Dead interactive stubs        (href="#", href="javascript:void(0)", empty onClick={() => {}} handlers)
+  UI-6  Viewport zoom disabled        (<meta name="viewport"> with user-scalable=no or maximum-scale < 2)
+  UI-7  Focus outline removed         (outline: none/0 or outline-none without visible focus replacement)
+  UI-8  Clickable non-interactive     (<div|span|article|section> click handler missing both role and tabIndex)
+  UI-9  Image missing alt             (<img> without alt, decorative aria-hidden/presentation/none, or spread props)
+  UI-10 Unlabeled placeholder input   (<input>/<textarea> placeholder-only without bound <label> or accessible name)
 
 Usage:
   python3 skills/ui-refinery/scripts/check_ui_slop.py PATH [PATH ...]
@@ -88,6 +93,41 @@ RULES: Dict[str, RuleSpec] = {
         "Dead interactive stub (href=\"#\", javascript:void(0), or no-op click handler)",
         "R-24 / R-26 / R-35: wire the control to real state/navigation or remove the unimplemented interactive element.",
     ),
+    "UI-6": RuleSpec(
+        "UI-6",
+        "zoom-disabled",
+        "high",
+        "Viewport meta disables pinch-to-zoom (user-scalable=no or maximum-scale < 2)",
+        "R-39 / WCAG 1.4.4: remove user-scalable=no and set maximum-scale >= 2 (or omit it) so zoom stays enabled.",
+    ),
+    "UI-7": RuleSpec(
+        "UI-7",
+        "focus-removed",
+        "high",
+        "Focus outline removed (outline: none/0 or outline-none) without a visible focus replacement",
+        "R-32 / WCAG 2.4.7: pair outline removal with a visible focus replacement (:focus-visible outline, box-shadow, outline-offset, or focus-visible:ring).",
+    ),
+    "UI-8": RuleSpec(
+        "UI-8",
+        "clickable-non-interactive",
+        "high",
+        "Clickable non-interactive container (<div|span|article|section>) missing both role and tabIndex",
+        "R-39 / R-32: use native <button type=\"button\"> or <a href>, or add explicit role and keyboard tabIndex support.",
+    ),
+    "UI-9": RuleSpec(
+        "UI-9",
+        "img-missing-alt",
+        "high",
+        "<img> element missing alt attribute without decorative ARIA/role or spread exemption",
+        "R-39 / WCAG 1.1.1: add descriptive alt text to <img>, or alt=\"\" / aria-hidden=\"true\" / role=\"presentation\" for decorative images.",
+    ),
+    "UI-10": RuleSpec(
+        "UI-10",
+        "unlabeled-placeholder-input",
+        "high",
+        "<input>/<textarea> uses placeholder without a bound <label> or accessible name",
+        "R-39 / WCAG 3.3.2: wrap the control in <label>, bind <label for/htmlFor> to its id, or set aria-label/aria-labelledby/title.",
+    ),
 }
 
 RULE_ORDER = {rid: idx for idx, rid in enumerate(RULES)}
@@ -143,7 +183,6 @@ SELF_CLOSING_TAGS = {
 }
 
 TAG_TOKEN_RE = re.compile(
-    r"<!--[\s\S]*?-->|"
     r"<(?P<close>/)?(?P<tag>[a-zA-Z][a-zA-Z0-9_-]*)"
     r"(?P<attrs>(?:[^<>\"'{}]|\"[^\"]*\"|'[^']*'|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})*?)"
     r"(?P<self>/)?>",
@@ -155,7 +194,7 @@ CLASS_ATTR_RE = re.compile(
     re.DOTALL,
 )
 ROLE_ATTR_RE = re.compile(r"\brole\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE)
-STYLE_ATTR_RE = re.compile(r"\bstyle\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE)
+STYLE_ATTR_RE = re.compile(r"(?<![a-zA-Z0-9_-])style\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", re.IGNORECASE | re.DOTALL)
 DRAGGABLE_ATTR_RE = re.compile(
     r"\bdraggable(?:\s*=\s*(?:[\"']true[\"']|\{\s*true\s*\}))?(?=\s|/|>|$)",
     re.IGNORECASE,
@@ -408,12 +447,683 @@ EMPTY_ONCLICK_RE = re.compile(
     re.DOTALL,
 )
 
+# UI-6..UI-10 patterns (ultra-low-FP deterministic web/a11y checks; O(N) lexers)
+_VIEWPORT_NO_ZOOM_RE = re.compile(r"(?<![a-zA-Z0-9_-])user-scalable\s*=\s*(?:no|0|false)\b", re.IGNORECASE)
+_VIEWPORT_MAX_SCALE_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])maximum-scale\s*=\s*([0-9]+(?:\.[0-9]+)?|\.[0-9]+)",
+    re.IGNORECASE,
+)
 
-def _extract_classes(attrs: str) -> List[str]:
+_CSS_STR_OR_COMMENT_RE = re.compile(
+    r"\"[^\"\\]*(?:\\.[^\"\\]*)*\"|'[^'\\]*(?:\\.[^'\\]*)*'|/\*[\s\S]*?(?:\*/|$)"
+)
+_CSS_IMPORTANT_TAIL_RE = re.compile(r"\s*!important\s*$", re.IGNORECASE)
+_CSS_ZERO_WIDTH_PREFIX_RE = re.compile(r"^0(?:px|rem|em)?(?:\s|$)")
+_CSS_KEYFRAME_SEL_RE = re.compile(r"^(?:from|to|[0-9]+(?:\.[0-9]+)?%)$", re.IGNORECASE)
+_CSS_PSEUDO_STRIP_RE = re.compile(r":(?:focus-visible|focus-within|focus|active|hover|visited|link)\b", re.IGNORECASE)
+
+_CLASS_EXPR_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])(?:class|className)\s*=\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}",
+    re.DOTALL,
+)
+_QUOTED_STR_IN_EXPR_RE = re.compile(r"\"([^\"\\]*(?:\\.[^\"\\]*)*)\"|'([^'\\]*(?:\\.[^'\\]*)*)'|`([^`\\]*(?:\\.[^`\\]*)*)`")
+_TW_OUTLINE_NONE_RE = re.compile(
+    r"^(?:(?:focus|focus-visible|focus-within):)?outline-(?:none|0)$",
+    re.IGNORECASE,
+)
+_TW_FOCUS_REPLACEMENT_RE = re.compile(
+    r"^(?:"
+    r"(?:focus-visible|focus|focus-within):ring(?!-(?:0|none|\[0(?:px|rem|em)?\])$)(?:-(?:[a-z0-9/_-]+|\[[^\]\s]+\]))?|"
+    r"(?:focus-visible|focus):outline(?:-(?!none$|0$|\[0(?:px|rem|em)?\]$)(?:[a-z0-9/_-]+|\[[^\]\s]+\]))?|"
+    r"(?:focus-visible:|focus:)?outline-offset-(?:[a-z0-9/_-]+|\[[^\]\s]+\])|"
+    r"(?:focus-visible|focus):shadow-(?!none$)(?:[a-z0-9/_-]+|\[[^\]\s]+\])"
+    r")$",
+    re.IGNORECASE,
+)
+_JSX_STYLE_ATTR_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])style\s*=\s*\{\s*\{([^{}]*)\}\s*\}",
+    re.DOTALL,
+)
+_JSX_OUTLINE_NONE_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])outline\s*:\s*(?:[\"'](?:none|0(?:px|rem|em)?)[\"']|0\b)",
+    re.IGNORECASE,
+)
+_JSX_BOX_SHADOW_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])boxShadow\s*:\s*(?:\"([^\"]*)\"|'([^']*)'|([^,}\s]+))",
+    re.IGNORECASE,
+)
+_JSX_OUTLINE_OFFSET_RE = re.compile(r"(?<![a-zA-Z0-9_-])outlineOffset\s*:", re.IGNORECASE)
+
+_CLICK_HANDLER_ATTR_RE = re.compile(
+    r"(?:^|\s)(?:onclick|@click(?:\.[a-zA-Z0-9_-]+)*|v-on:click(?:\.[a-zA-Z0-9_-]+)*|"
+    r"on:click(?:\|[a-zA-Z0-9_-]+)*|\(click\))\s*=",
+    re.IGNORECASE,
+)
+_SPREAD_ATTR_RE = re.compile(r"\{\s*\.\.\.|(?<![a-zA-Z0-9_-])v-bind\s*=", re.IGNORECASE)
+_STOP_PROPAGATION_RE = re.compile(
+    r"\bstopPropagation\b|"
+    r"(?:^|\s)(?:@|v-on:)click(?:\.[a-zA-Z0-9_-]+)*\.stop\b|"
+    r"(?:^|\s)on:click(?:\|[a-zA-Z0-9_-]+)*\|stopPropagation\b",
+    re.IGNORECASE,
+)
+_ARIA_HIDDEN_TRUE_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])aria-hidden\s*=\s*(?:[\"']true[\"']|\{\s*true\s*\})",
+    re.IGNORECASE,
+)
+
+
+def _bound_attr_re(names: Sequence[str], *, svelte_shorthand: Optional[str] = None) -> re.Pattern[str]:
+    alt = "|".join(re.escape(n) for n in names)
+    pat = rf"(?:^|\s)(?::|v-bind:)?(?:{alt})\s*=|(?:^|\s)\[(?:attr\.)?(?:{alt})\]\s*="
+    if svelte_shorthand:
+        pat += rf"|\{{\s*{re.escape(svelte_shorthand)}\s*\}}"
+    return re.compile(pat, re.IGNORECASE)
+
+
+def _bound_id_or_for_re(names: Sequence[str]) -> re.Pattern[str]:
+    alt = "|".join(re.escape(n) for n in names)
+    return re.compile(
+        rf"(?:^|\s)(?:(?::|v-bind:)?(?:{alt})|\[(?:attr\.)?(?:{alt})\])\s*=\s*"
+        r"(?:\"([^\"]+)\"|'([^']+)'|\{\s*[\"']([^\"']+)[\"']\s*\}|\{\s*([a-zA-Z_$][a-zA-Z0-9_$.]*)\s*\})",
+        re.IGNORECASE | re.DOTALL,
+    )
+
+
+_HAS_ROLE_OR_TABINDEX_RE = _bound_attr_re(("role", "tabindex"))
+_HAS_ALT_ATTR_RE = _bound_attr_re(("alt",), svelte_shorthand="alt")
+_HAS_PLACEHOLDER_ATTR_RE = _bound_attr_re(("placeholder",), svelte_shorthand="placeholder")
+_HAS_ACCESSIBLE_NAME_ATTR_RE = _bound_attr_re(("aria-label", "aria-labelledby", "title"))
+_LABEL_FOR_ATTR_RE = _bound_id_or_for_re(("for", "htmlFor"))
+_ELEM_ID_ATTR_RE = _bound_id_or_for_re(("id",))
+_NON_TEXT_INPUT_TYPES = frozenset({"hidden", "submit", "button", "reset", "image"})
+
+
+def _space_mask(span: str) -> str:
+    return re.sub(r"[^\n]", " ", span)
+
+
+def _mask_css_comments(css_text: str) -> str:
+    """Linear O(N) newline-preserving CSS /* ... */ stripper skipping quoted strings."""
+    return _CSS_STR_OR_COMMENT_RE.sub(
+        lambda m: _space_mask(m.group(0)) if m.group(0).startswith("/*") else m.group(0),
+        css_text,
+    )
+
+
+def _scan_markup_regions(text: str, *, is_jsx: bool) -> Tuple[str, List[Tuple[int, str]]]:
+    """
+    Single-pass O(N) lexer processing HTML comments, JSX/JS comments, <script>, and <style>
+    in strict document order (handling self-closing <script ... /> / <style ... /> and unclosed EOF).
+    Returns `(masked_markup, [(style_body_offset, style_body_text), ...])`.
+    """
+    n = len(text)
+    low = text.lower()
+    out: List[str] = []
+    style_blocks: List[Tuple[int, str]] = []
+    i = 0
+
+    def _find_tag_end(start: int) -> Tuple[int, bool]:
+        j = start
+        quote: Optional[str] = None
+        while j < n:
+            ch = text[j]
+            if quote is not None:
+                if ch == "\\" and quote != "" and j + 1 < n:
+                    j += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                j += 1
+                continue
+            if ch in ("\"", "'"):
+                quote = ch
+                j += 1
+                continue
+            if ch == ">":
+                k = j - 1
+                while k >= start and text[k] in " \t\r\n":
+                    k -= 1
+                return j, (k >= start and text[k] == "/")
+            j += 1
+        return n, False
+
+    def _at_jsx_comment_boundary(idx: int) -> bool:
+        k = idx - 1
+        while k >= 0 and text[k] in " \t":
+            k -= 1
+        if k < 0 or text[k] == "\n":
+            return True
+        return text[k] in (">", "}", ";") and k < idx - 1
+
+    while i < n:
+        ch = text[i]
+        # 1. HTML comment <!-- ... --> (unclosed runs to EOF)
+        if ch == "<" and text.startswith("<!--", i):
+            end = text.find("-->", i + 4)
+            stop = n if end == -1 else end + 3
+            out.append(_space_mask(text[i:stop]))
+            i = stop
+            continue
+
+        # 2. <script ...> or <style ...>
+        if ch == "<" and (low.startswith("<script", i) or low.startswith("<style", i)):
+            is_script = low.startswith("<script", i)
+            name_len = 7 if is_script else 6
+            after = i + name_len
+            if after < n and text[after] in " \t\r\n/>":
+                gt_idx, is_self = _find_tag_end(after)
+                if gt_idx >= n:
+                    out.append(_space_mask(text[i:n]))
+                    i = n
+                    continue
+                if is_self:
+                    out.append(_space_mask(text[i : gt_idx + 1]))
+                    i = gt_idx + 1
+                    continue
+                body_start = gt_idx + 1
+                close_tag = "</script" if is_script else "</style"
+                search_pos = body_start
+                close_start = -1
+                close_end = n
+                while True:
+                    cand = low.find(close_tag, search_pos)
+                    if cand == -1:
+                        break
+                    after_c = cand + len(close_tag)
+                    while after_c < n and text[after_c] in " \t\r\n":
+                        after_c += 1
+                    if after_c < n and text[after_c] == ">":
+                        close_start = cand
+                        close_end = after_c + 1
+                        break
+                    search_pos = cand + len(close_tag)
+                body_end = close_start if close_start != -1 else n
+                if not is_script and body_end > body_start:
+                    style_blocks.append((body_start, text[body_start:body_end]))
+                out.append(_space_mask(text[i:close_end]))
+                i = close_end
+                continue
+
+        # 3. JSX block comment {/* ... */}
+        if ch == "{":
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j + 1 < n and text[j] == "/" and text[j + 1] == "*":
+                end = text.find("*/", j + 2)
+                if end == -1:
+                    out.append(_space_mask(text[i:n]))
+                    i = n
+                    continue
+                k = end + 2
+                while k < n and text[k] in " \t\r\n":
+                    k += 1
+                stop = k + 1 if (k < n and text[k] == "}") else end + 2
+                out.append(_space_mask(text[i:stop]))
+                i = stop
+                continue
+
+        # 4. JSX/JS comments (line-leading or post->/}/; trailing)
+        if is_jsx and ch == "/" and i + 1 < n and _at_jsx_comment_boundary(i):
+            nxt = text[i + 1]
+            if nxt == "/":
+                nl = text.find("\n", i + 2)
+                stop = n if nl == -1 else nl
+                out.append(_space_mask(text[i:stop]))
+                i = stop
+                continue
+            if nxt == "*":
+                end = text.find("*/", i + 2)
+                stop = n if end == -1 else end + 2
+                out.append(_space_mask(text[i:stop]))
+                i = stop
+                continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out), style_blocks
+
+
+def _iter_balanced_tags(masked: str) -> Iterable[Tuple[int, str, bool, str, str, bool]]:
+    """
+    Linear O(N) quote- and brace-depth-aware HTML/JSX tag scanner (depth <= 32).
+    Yields `(start_offset, whole_tag, is_close, raw_tag, attrs, is_self)`.
+    """
+    n = len(masked)
+    pos = 0
+    while pos < n:
+        lt = masked.find("<", pos)
+        if lt == -1 or lt + 1 >= n:
+            break
+        j = lt + 1
+        is_close = False
+        if masked[j] == "/":
+            is_close = True
+            j += 1
+        if j >= n or not ("a" <= masked[j].lower() <= "z"):
+            pos = lt + 1
+            continue
+        tag_start = j
+        j += 1
+        while j < n and (masked[j].isalnum() or masked[j] in ("_", "-")):
+            j += 1
+        raw_tag = masked[tag_start:j]
+        if j >= n or masked[j] not in " \t\r\n/>":
+            pos = lt + 1
+            continue
+
+        attr_start = j
+        brace_depth = 0
+        quote: Optional[str] = None
+        found_end = -1
+        while j < n:
+            ch = masked[j]
+            if quote is not None:
+                if ch == "\\" and brace_depth > 0 and j + 1 < n:
+                    j += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                j += 1
+                continue
+            if ch == "\"" or ch == "'" or (ch == "`" and brace_depth > 0):
+                quote = ch
+                j += 1
+                continue
+            if ch == "{":
+                brace_depth += 1
+                if brace_depth > 32:
+                    break
+                j += 1
+                continue
+            if ch == "}" and brace_depth > 0:
+                brace_depth -= 1
+                j += 1
+                continue
+            if ch == ">" and brace_depth == 0:
+                found_end = j
+                break
+            j += 1
+
+        if found_end == -1:
+            pos = lt + 1
+            continue
+        k = found_end - 1
+        while k >= attr_start and masked[k] in " \t\r\n":
+            k -= 1
+        is_self = (not is_close) and (k >= attr_start and masked[k] == "/")
+        attrs_end = k if is_self else found_end
+        attrs = masked[attr_start:attrs_end]
+        yield lt, masked[lt : found_end + 1], is_close, raw_tag, attrs, is_self
+        pos = found_end + 1
+
+
+def _extract_attr_value(attrs: str, attr_name: str) -> Optional[str]:
+    pat = re.compile(
+        r"(?<![a-zA-Z0-9_:-])" + re.escape(attr_name) + r"\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|\{\s*[\"']([^\"']*)[\"']\s*\})",
+        re.IGNORECASE | re.DOTALL,
+    )
+    m = pat.search(attrs)
+    if not m:
+        return None
+    for grp in (m.group(1), m.group(2), m.group(3)):
+        if grp is not None:
+            return grp
+    return None
+
+
+def _extract_id_or_for_token(attrs: str, pattern: re.Pattern[str], *, allow_svelte_id: bool = False) -> Optional[str]:
+    m = pattern.search(attrs)
+    if m:
+        for idx in (1, 2, 3):
+            if m.group(idx) is not None:
+                val = m.group(idx).strip()
+                return f"str:{val}" if val else None
+        if m.group(4) is not None:
+            val = m.group(4).strip()
+            return f"expr:{val}" if val else None
+    if allow_svelte_id and re.search(r"\{\s*id\s*\}", attrs):
+        return "expr:id"
+    return None
+
+
+def _normalize_css_selector_base(sel: str) -> str:
+    return " ".join(_CSS_PSEUDO_STRIP_RE.sub("", sel).lower().split())
+
+
+def _iter_css_rule_blocks(clean_css: str) -> Iterable[Tuple[str, List[Tuple[int, str]]]]:
+    """
+    Linear O(N) quote-aware brace-depth CSS scanner yielding `(selector, [(decl_offset, raw_decl), ...])`
+    for every non-at-rule block while keeping direct declarations separate from nested child rules.
+    """
+    n = len(clean_css)
+    stack: List[Tuple[str, bool, List[Tuple[int, str]]]] = []
+    stmt_start = 0
+    quote: Optional[str] = None
+    i = 0
+    while i < n:
+        ch = clean_css[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("\"", "'"):
+            quote = ch
+            i += 1
+            continue
+        if ch == ";":
+            if stack and not stack[-1][1]:
+                raw = clean_css[stmt_start:i]
+                if ":" in raw:
+                    stack[-1][2].append((stmt_start, raw))
+            stmt_start = i + 1
+        elif ch == "{":
+            hdr = clean_css[stmt_start:i].strip()
+            is_wrapper = (not hdr) or hdr.startswith("@")
+            stack.append((hdr, is_wrapper, []))
+            stmt_start = i + 1
+        elif ch == "}":
+            if stack:
+                hdr, is_wrapper, decls = stack.pop()
+                if not is_wrapper:
+                    tail = clean_css[stmt_start:i]
+                    if ":" in tail:
+                        decls.append((stmt_start, tail))
+                    if hdr and not _CSS_KEYFRAME_SEL_RE.match(hdr):
+                        yield hdr, decls
+            stmt_start = i + 1
+        i += 1
+
+
+def _parse_css_decls(decl_chunks: Sequence[Tuple[int, str]]) -> Iterable[Tuple[int, str, str, str]]:
+    for chunk_off, raw_decl in decl_chunks:
+        colon_idx = raw_decl.find(":")
+        if colon_idx == -1:
+            continue
+        prop_l = raw_decl[:colon_idx].strip().lower()
+        val_l = _CSS_IMPORTANT_TAIL_RE.sub("", raw_decl[colon_idx + 1 :].strip()).strip().lower()
+        lead_ws = len(raw_decl) - len(raw_decl.lstrip())
+        yield chunk_off + lead_ws, prop_l, val_l, raw_decl.strip()
+
+
+def _inline_style_chunks(style_str: str) -> List[Tuple[int, str]]:
+    chunks: List[Tuple[int, str]] = []
+    n = len(style_str)
+    start = 0
+    quote: Optional[str] = None
+    i = 0
+    while i <= n:
+        ch = style_str[i] if i < n else ";"
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("\"", "'"):
+            quote = ch
+            i += 1
+            continue
+        if ch == ";":
+            raw = style_str[start:i]
+            if ":" in raw:
+                chunks.append((start, raw))
+            start = i + 1
+        i += 1
+    return chunks
+
+
+def _find_css_outline_none(decl_chunks: Sequence[Tuple[int, str]]) -> Optional[Tuple[int, str]]:
+    for decl_offset, prop_l, val_l, raw_decl in _parse_css_decls(decl_chunks):
+        if prop_l == "outline" and (val_l == "none" or _CSS_ZERO_WIDTH_PREFIX_RE.match(val_l)):
+            return decl_offset, raw_decl
+        if prop_l == "outline-style" and val_l == "none":
+            return decl_offset, raw_decl
+    return None
+
+
+def _css_block_has_focus_replacement(decl_chunks: Sequence[Tuple[int, str]], *, allow_border: bool = False) -> bool:
+    for _, prop_l, val_l, _ in _parse_css_decls(decl_chunks):
+        if not val_l:
+            continue
+        if prop_l == "box-shadow" and val_l not in {"none", "0", "inherit", "initial", "unset"}:
+            return True
+        if prop_l == "outline-offset":
+            return True
+        if (
+            prop_l == "outline"
+            and val_l not in {"none", "inherit", "initial", "unset"}
+            and not _CSS_ZERO_WIDTH_PREFIX_RE.match(val_l)
+        ):
+            return True
+        if prop_l == "outline-style" and val_l not in {"none", "hidden", "inherit", "initial", "unset"}:
+            return True
+        if (
+            allow_border
+            and prop_l in {"border", "border-color"}
+            and val_l not in {"none", "transparent", "inherit", "initial", "unset"}
+            and not _CSS_ZERO_WIDTH_PREFIX_RE.match(val_l)
+        ):
+            return True
+    return False
+
+
+def _scan_css_ui7(css_text: str, base_offset: int, raw_hits: List[Tuple[str, int, str]]) -> bool:
+    """Scans a CSS stylesheet or <style> block for UI-7; returns whether a global *:focus-visible exists."""
+    clean_css = _mask_css_comments(css_text)
+    blocks = list(_iter_css_rule_blocks(clean_css))
+
+    has_global_focus_visible = False
+    focus_visible_bases: set[str] = set()
+    for selector, decls in blocks:
+        if ":focus-visible" not in selector.lower():
+            continue
+        if not _css_block_has_focus_replacement(decls, allow_border=True):
+            continue
+        for part in selector.split(","):
+            part_l = part.strip().lower()
+            if ":focus-visible" not in part_l or ":not(:focus-visible)" in part_l:
+                continue
+            base = _normalize_css_selector_base(part)
+            if base in ("", "*"):
+                has_global_focus_visible = True
+            else:
+                focus_visible_bases.add(base)
+
+    for selector, decls in blocks:
+        outline_hit = _find_css_outline_none(decls)
+        if outline_hit is None:
+            continue
+        out_off, out_span = outline_hit
+        parts = [p.strip() for p in selector.split(",") if p.strip()]
+        if not parts:
+            continue
+        strips_focus_visible = any(
+            ":focus-visible" in p.lower() and ":not(:focus-visible)" not in p.lower()
+            for p in parts
+        )
+        if _css_block_has_focus_replacement(decls, allow_border=strips_focus_visible):
+            continue
+        if strips_focus_visible:
+            raw_hits.append(("UI-7", base_offset + out_off, out_span))
+            continue
+        all_protected = True
+        for part in parts:
+            part_l = part.lower()
+            if ":not(:focus-visible)" in part_l or has_global_focus_visible:
+                continue
+            if _normalize_css_selector_base(part) not in focus_visible_bases:
+                all_protected = False
+                break
+        if not all_protected:
+            raw_hits.append(("UI-7", base_offset + out_off, out_span))
+
+    return has_global_focus_visible
+
+
+def _scan_a11y_rules(text: str, path: str, raw_hits: List[Tuple[str, int, str]]) -> None:
+    """Runs ultra-low-FP deterministic UI-6..UI-10 web/a11y checks skipping comments and <script> blocks."""
+    ext = Path(path).suffix.lower() if path and path != "<stdin>" else ""
+    if ext == ".css":
+        _scan_css_ui7(text, 0, raw_hits)
+        return
+
+    is_jsx = ext in {".jsx", ".tsx"} or ext == ""
+    masked, style_blocks = _scan_markup_regions(text, is_jsx=is_jsx)
+    has_global_focus_visible = False
+    for body_offset, body_text in style_blocks:
+        if _scan_css_ui7(body_text, body_offset, raw_hits):
+            has_global_focus_visible = True
+    if ext == "" and not style_blocks and "{" in text and next(iter(_iter_balanced_tags(_mask_css_comments(text))), None) is None:
+        _scan_css_ui7(text, 0, raw_hits)
+        return
+
+    open_tags: List[str] = []
+    label_for_tokens: set[str] = set()
+    pending_ui10: List[Tuple[int, str, Optional[str]]] = []
+
+    for offset, whole, is_close, raw_tag, attrs, is_self in _iter_balanced_tags(masked):
+        tag = raw_tag.lower()
+        is_void = is_self or tag in SELF_CLOSING_TAGS
+
+        if is_close:
+            for idx in range(len(open_tags) - 1, -1, -1):
+                if open_tags[idx] == tag:
+                    del open_tags[idx:]
+                    break
+            continue
+
+        if tag == "label":
+            for_tok = _extract_id_or_for_token(attrs, _LABEL_FOR_ATTR_RE)
+            if for_tok:
+                label_for_tokens.add(for_tok)
+
+        # UI-6: Viewport meta disabling zoom
+        if tag == "meta":
+            meta_name = _extract_attr_value(attrs, "name")
+            if meta_name and meta_name.strip().lower() == "viewport":
+                content_val = _extract_attr_value(attrs, "content") or ""
+                zoom_blocked = bool(_VIEWPORT_NO_ZOOM_RE.search(content_val))
+                if not zoom_blocked:
+                    for ms in _VIEWPORT_MAX_SCALE_RE.finditer(content_val):
+                        try:
+                            if float(ms.group(1)) < 2.0:
+                                zoom_blocked = True
+                                break
+                        except ValueError:
+                            continue
+                if zoom_blocked:
+                    raw_hits.append(("UI-6", offset, whole))
+
+        # UI-7 (markup): Tailwind outline-none/0 or inline style outline: none/0 without visible focus replacement
+        cls_tokens = _extract_classes(attrs, include_expr=True)
+        tw_stripped = [tok for tok in cls_tokens if _TW_OUTLINE_NONE_RE.match(tok)]
+        inline_style_m = STYLE_ATTR_RE.search(attrs)
+        inline_style = (
+            (inline_style_m.group(1) if inline_style_m.group(1) is not None else (inline_style_m.group(2) or ""))
+            if inline_style_m
+            else ""
+        )
+        inline_chunks = _inline_style_chunks(inline_style) if inline_style else []
+        jsx_style_m = _JSX_STYLE_ATTR_RE.search(attrs)
+        jsx_style = jsx_style_m.group(1) if jsx_style_m else ""
+        style_stripped = bool(
+            (inline_chunks and _find_css_outline_none(inline_chunks) is not None)
+            or (jsx_style and _JSX_OUTLINE_NONE_RE.search(jsx_style))
+        )
+        if tw_stripped or style_stripped:
+            has_tw_replacement = any(_TW_FOCUS_REPLACEMENT_RE.match(tok) for tok in cls_tokens)
+            has_jsx_replacement = bool(
+                jsx_style
+                and (
+                    _JSX_OUTLINE_OFFSET_RE.search(jsx_style)
+                    or any(
+                        (m_bs.group(1) or m_bs.group(2) or m_bs.group(3) or "").strip().lower()
+                        not in {"", "none", "0", "null", "undefined"}
+                        for m_bs in _JSX_BOX_SHADOW_RE.finditer(jsx_style)
+                    )
+                )
+            )
+            has_style_replacement = bool(
+                (inline_chunks and _css_block_has_focus_replacement(inline_chunks, allow_border=False))
+                or has_jsx_replacement
+            )
+            strips_fv_explicitly = any(tok.lower().startswith("focus-visible:") for tok in tw_stripped)
+            protected_by_global_fv = has_global_focus_visible and not strips_fv_explicitly and not style_stripped
+            if not (has_tw_replacement or has_style_replacement or protected_by_global_fv):
+                raw_hits.append(("UI-7", offset, whole))
+
+        # UI-8: Clickable non-interactive container missing both role and tabIndex
+        if raw_tag in ("div", "DIV", "span", "SPAN", "article", "ARTICLE", "section", "SECTION"):
+            if _CLICK_HANDLER_ATTR_RE.search(attrs):
+                if (
+                    not _SPREAD_ATTR_RE.search(attrs)
+                    and not _STOP_PROPAGATION_RE.search(attrs)
+                    and not _ARIA_HIDDEN_TRUE_RE.search(attrs)
+                    and not _HAS_ROLE_OR_TABINDEX_RE.search(attrs)
+                ):
+                    raw_hits.append(("UI-8", offset, whole))
+
+        # UI-9: <img> missing alt attribute (allowing alt="", aria-hidden="true", role="presentation"/"none", spread)
+        if raw_tag in ("img", "IMG"):
+            role_val = (_extract_attr_value(attrs, "role") or "").strip().lower()
+            if (
+                not _SPREAD_ATTR_RE.search(attrs)
+                and not _HAS_ALT_ATTR_RE.search(attrs)
+                and not _ARIA_HIDDEN_TRUE_RE.search(attrs)
+                and role_val not in {"presentation", "none"}
+            ):
+                raw_hits.append(("UI-9", offset, whole))
+
+        # UI-10: Placeholder-only <input>/<textarea> without bound <label> or accessible name
+        if raw_tag in ("input", "INPUT", "textarea", "TEXTAREA"):
+            if _HAS_PLACEHOLDER_ATTR_RE.search(attrs):
+                is_non_text = False
+                if tag == "input":
+                    inp_type = (_extract_attr_value(attrs, "type") or "").strip().lower()
+                    is_non_text = inp_type in _NON_TEXT_INPUT_TYPES
+                if (
+                    not is_non_text
+                    and "label" not in open_tags
+                    and not _SPREAD_ATTR_RE.search(attrs)
+                    and not _HAS_ACCESSIBLE_NAME_ATTR_RE.search(attrs)
+                ):
+                    elem_id_tok = _extract_id_or_for_token(attrs, _ELEM_ID_ATTR_RE, allow_svelte_id=True)
+                    pending_ui10.append((offset, whole, elem_id_tok))
+
+        if not is_void:
+            open_tags.append(tag)
+
+    for offset, whole, elem_id_tok in pending_ui10:
+        if elem_id_tok and elem_id_tok in label_for_tokens:
+            continue
+        raw_hits.append(("UI-10", offset, whole))
+
+
+def _extract_classes(attrs: str, *, include_expr: bool = False) -> List[str]:
     tokens: List[str] = []
     for m in CLASS_ATTR_RE.finditer(attrs):
         raw = m.group(1) or m.group(2) or m.group(3) or ""
         tokens.extend(t for t in raw.split() if t)
+    if include_expr:
+        for m in _CLASS_EXPR_RE.finditer(attrs):
+            expr = m.group(1) or ""
+            for sm in _QUOTED_STR_IN_EXPR_RE.finditer(expr):
+                raw = sm.group(1) or sm.group(2) or sm.group(3) or ""
+                if sm.group(3) is not None and "${" in raw:
+                    for interp_m in re.finditer(r"\$\{([^{}]*)\}", raw):
+                        for inner_sm in _QUOTED_STR_IN_EXPR_RE.finditer(interp_m.group(1)):
+                            inner_raw = inner_sm.group(1) or inner_sm.group(2) or inner_sm.group(3) or ""
+                            tokens.extend(t for t in inner_raw.split() if t)
+                cleaned = re.sub(r"\$\{[^{}]*\}", " ", raw)
+                tokens.extend(t for t in cleaned.split() if t)
     return tokens
 
 
@@ -480,6 +1190,27 @@ def _line_and_excerpt(text: str, line_starts: Sequence[int], offset: int) -> Tup
     return line_num, excerpt
 
 
+def _mask_html_comments_linear(text: str) -> str:
+    if "<!--" not in text:
+        return text
+    out: List[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        idx = text.find("<!--", pos)
+        if idx == -1:
+            out.append(text[pos:])
+            break
+        out.append(text[pos:idx])
+        end = text.find("-->", idx + 4)
+        if end == -1:
+            out.append(_space_mask(text[idx:]))
+            break
+        out.append(_space_mask(text[idx : end + 3]))
+        pos = end + 3
+    return "".join(out)
+
+
 def scan_text(text: str, *, path: str = "<stdin>", mode: str = "auto") -> FileReport:
     if mode not in MODES:
         raise ValueError(f"Unsupported mode: {mode}")
@@ -514,19 +1245,18 @@ def scan_text(text: str, *, path: str = "<stdin>", mode: str = "auto") -> FileRe
                 raw_hits.append(("UI-1", first_offset, first_span))
             idx = end
 
-    for m in TAG_TOKEN_RE.finditer(text):
-        whole = m.group(0)
-        if whole.startswith("<!--"):
-            continue
-        is_close = bool(m.group("close"))
-        tag = (m.group("tag") or "").lower()
-        attrs = m.group("attrs") or ""
-        is_self = bool(m.group("self")) or tag in SELF_CLOSING_TAGS
+    for offset, whole, is_close, raw_tag, attrs, is_self_tok in _iter_balanced_tags(_mask_html_comments_linear(text)):
+        tag = raw_tag.lower()
+        is_self = is_self_tok or tag in SELF_CLOSING_TAGS
 
         if not is_close:
             classes = _extract_classes(attrs)
             style_m = STYLE_ATTR_RE.search(attrs)
-            style = style_m.group(1) if style_m else ""
+            style = (
+                (style_m.group(1) if style_m.group(1) is not None else (style_m.group(2) or ""))
+                if style_m
+                else ""
+            )
             card_sig = _card_signature(tag, classes, style) if tag in CONTAINER_TAGS else None
             exempt = _is_exempt_boundary(tag, attrs, classes)
 
@@ -536,19 +1266,19 @@ def scan_text(text: str, *, path: str = "<stdin>", mode: str = "auto") -> FileRe
                     if ancestor.exempt_boundary:
                         break
                     if ancestor.card_sig is not None:
-                        if m.start() not in reported_ui2_offsets:
-                            reported_ui2_offsets.add(m.start())
-                            raw_hits.append(("UI-2", m.start(), whole))
+                        if offset not in reported_ui2_offsets:
+                            reported_ui2_offsets.add(offset)
+                            raw_hits.append(("UI-2", offset, whole))
                         break
 
             # Record on parent's child list for UI-1 sibling symmetry check
-            stack[-1].child_runs.append((card_sig, m.start(), whole))
+            stack[-1].child_runs.append((card_sig, offset, whole))
 
             if not is_self:
                 stack.append(
                     _Node(
                         tag=tag,
-                        offset=m.start(),
+                        offset=offset,
                         span=whole,
                         card_sig=card_sig,
                         exempt_boundary=exempt,
@@ -599,6 +1329,9 @@ def scan_text(text: str, *, path: str = "<stdin>", mode: str = "auto") -> FileRe
         raw_hits.append(("UI-5", m.start(), m.group(0)))
     for m in EMPTY_ONCLICK_RE.finditer(text):
         raw_hits.append(("UI-5", m.start(), m.group(0)))
+
+    # 5. UI-6..UI-10: Deterministic web accessibility rules (skipping comments and <script> blocks)
+    _scan_a11y_rules(text, path, raw_hits)
 
     raw_hits.sort(key=lambda h: (h[1], RULE_ORDER[h[0]]))
     findings: List[Finding] = []
@@ -720,7 +1453,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     reports: List[FileReport] = []
     try:
         if list(args.paths) == ["-"]:
-            content = sys.stdin.read()
+            content = sys.stdin.read(MAX_SCAN_FILE_BYTES + 1)
+            if len(content.encode("utf-8")) > MAX_SCAN_FILE_BYTES:
+                raise ValueError(f"Stdin exceeds {MAX_SCAN_FILE_BYTES} byte scan limit")
             reports.append(scan_text(content, path="<stdin>", mode=args.mode))
         else:
             for file_path in _iter_paths(args.paths):

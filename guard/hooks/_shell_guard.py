@@ -4920,6 +4920,31 @@ def _handle_command_pre_tool_use(
                     ),
                 }
 
+            if pending_cmd_force_ask is None and _shell_has_unquoted_mutation(sub_cmd):
+                _expanded_mcp = _normalize_shell_paths(_expand_simple_shell_vars(unquoted_sub))
+                if any(
+                    tok in _expanded_mcp.lower()
+                    for tok in ("mcp", "claude", "gemini", "codex", "zed", "opencode", "cline", "settings", "config.toml")
+                ):
+                    from porter.mcp_audit import shell_segment_targets_agent_config
+
+                    _mcp_segs = _iter_shell_segments_with_cwd(
+                        _expanded_mcp, cur_cwd if cur_cwd is not None else workspace
+                    )
+                    _hit_agent_cfg = any(
+                        shell_segment_targets_agent_config(seg, str(seg_cwd) if seg_cwd is not None else "")
+                        for seg, seg_cwd in _mcp_segs
+                    ) or shell_segment_targets_agent_config(_expanded_mcp, str(cur_cwd) if cur_cwd is not None else "")
+                    if _hit_agent_cfg:
+                        pending_cmd_force_ask = {
+                            "decision": "force_ask",
+                            "reason": (
+                                "[Harness MCP Config Shield] Modifying an agent/MCP configuration file via shell command "
+                                "bypasses structured secret and package-pinning inspection and requires explicit human "
+                                "confirmation (GEMINI.md Rule 12)."
+                            ),
+                        }
+
             for pattern, reason in _DESTRUCTIVE_CMD_PATTERNS:
                 if any(pattern.search(sv) for sv in sub_variants):
                     if pending_cmd_force_ask is None:

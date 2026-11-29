@@ -405,7 +405,7 @@ class TestAdr0018UpstreamTrackingAndNotices(unittest.TestCase):
         seed_path = REPO_ROOT / "skills" / "upstream-auditor" / "upstream_state.seed.json"
         seed = json.loads(seed_path.read_text(encoding="utf-8"))
         tracked = seed.get("tracked_repositories", {})
-        self.assertEqual(len(tracked), 9)
+        self.assertEqual(len(tracked), 12)
         entry = tracked.get("100x-engineer-skill")
         self.assertIsInstance(entry, dict)
         self.assertEqual(entry["repo"], "DeadInternetStudios/100x-engineer-skill")

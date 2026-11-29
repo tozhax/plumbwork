@@ -10,7 +10,7 @@ description: >-
 
 # ui-refinery
 
-> **Upstream Attribution (MIT):** Adapted from [miqdadbadjuber/anti-slop](https://github.com/miqdadbadjuber/anti-slop) (MIT License, Copyright (c) 2026 Miqdad Badjuber), [bendrape1-byte/silk-design](https://github.com/bendrape1-byte/silk-design) (MIT License, Copyright (c) 2026 Ben Drape), and [DeadInternetStudios/100x-engineer-skill](https://github.com/DeadInternetStudios/100x-engineer-skill) (MIT License, Copyright (c) 2026 Dead Internet Studios; multi-viewport DOM matrix taxonomy), modified and extended for this harness. Full license notices ship in `THIRD_PARTY_NOTICES.md`.
+> **Upstream Attribution (MIT):** Adapted from [miqdadbadjuber/anti-slop](https://github.com/miqdadbadjuber/anti-slop) (MIT License, Copyright (c) 2026 Miqdad Badjuber), [bendrape1-byte/silk-design](https://github.com/bendrape1-byte/silk-design) (MIT License, Copyright (c) 2026 Ben Drape), [DeadInternetStudios/100x-engineer-skill](https://github.com/DeadInternetStudios/100x-engineer-skill) (MIT License, Copyright (c) 2026 Dead Internet Studios; multi-viewport DOM matrix taxonomy), and [erkamyaman/unslop-anything](https://github.com/erkamyaman/unslop-anything) (MIT License, Copyright (c) 2026 Erkam Yaman; `UI-6`–`UI-10` web accessibility checks and native mobile reference taxonomy), modified and extended for this harness. Full license notices ship in `THIRD_PARTY_NOTICES.md`.
 
 > UI Refinery: Design, Copy, Accessibility, Motion & Comment Quality Filter
 
@@ -28,7 +28,11 @@ description: >-
 > 2. **AFTER** the project is finished. I will audit what exists: a numbered findings list with priorities, you pick which numbers to fix, then I fix and report.
 
 - **Mode 1 (During):** follow the rules while generating. This prevents slop from the start and ends with the Delivery Gate. Use it when building new UI.
-- **Mode 2 (After):** audit an already-finished project. Produce a numbered findings list in `ui-refinery/audit-001-YYYY-MM-DD.md` (numbers keep rising). Each finding cites the violated rule (R-XX) and a one-line reason. Priority follows the rule tier: Hard Gate = HIGH, Purpose-Gate = MEDIUM, Quality Locks = LOW. Do not modify anything until the user approves specific numbers; numbers not mentioned are not touched. Then fix the approved items and write a follow-up report.
+- **Mode 2 (After):** audit an already-finished project. First assign a **Null-Action UI Triage** verdict grounded in `GEMINI.md` Rule 8 (Null-Action Invariant) — never invent defects on already-healthy interfaces, and never issue waivers for `Group 1: Hard Gate` (no waiver files; Hard Gate stays absolute):
+  - **`Pass — Healthy (No-Op)`:** `0` `Hard Gate` failures, `0` `check_ui_slop.py` findings (`UI-1`–`UI-10`, when web markup/CSS is present), and `0` unmotivated `Purpose-Gate` or `Quality Locks` defects across working states and contrast; report no UI changes required and label optional stylistic trade-offs strictly as options, not flaws.
+  - **`Targeted Fix`:** `1–3` localized defects across `<= 2` screens/components (including isolated `Hard Gate`, unmotivated `Purpose-Gate`, or `Quality Locks`-only findings) on a sound overall visual identity; write only those verified `file:line` findings to `ui-refinery/audit-001-YYYY-MM-DD.md` (rising sequence) without disturbing healthy sections.
+  - **`Overhaul`:** `>= 4` `Hard Gate` failures, or systemic slop clusters spanning `>= 3` domains/screens (layout, contrast, copy, and interactivity); produce the full numbered findings list in `ui-refinery/audit-001-YYYY-MM-DD.md` (rising sequence).
+  When findings exist, cite the violated rule (`R-XX`) and a one-line proof; priority follows rule tier (`Hard Gate = HIGH`, `Purpose-Gate = MEDIUM`, `Quality Locks = LOW`). Do not modify files until the user approves specific numbers; untouched numbers stay unmodified.
 
 > **Three steps run in both modes, whatever else is driving the session.** Another skill or planning workflow, a brainstorm or a spec, may lead the work, but it never replaces these: settle direction before building (R-37), ask before creating any asset (R-23), and run the Delivery Gate before delivering. Naming a process is not the same as running it.
 
@@ -97,98 +101,15 @@ Anything presented as fact (testimonials, statistics, security claims) is real a
 
 These are the most common patterns found in AI-generated designs. Use this table to **audit** your output: scan for clusters, then ask each one "what does this serve?" A single pattern from this list is fine if it serves a purpose, unless a **Hard Gate** rule in Part 2 forbids it (R-02, R-03, R-17, R-18, R-23 to R-28, R-32 to R-40). What makes a design slop is many of these appearing together with no reason. This is a **diagnostic scan, not a ban list**: Part 1 itself bans nothing, but the Hard Gate rules in Part 2 are absolute, and every other pattern must pass the purpose test (Part 2, Purpose-Gate group).
 
-### Visual & Color
-
-| Pattern | Telltale Signs |
-|---------|---------------|
-| **Generic Blue-Purple Gradient** | Blue to Purple, Blue to Cyan, Purple to Pink, full-page colored glow background |
-| **Excessive Glassmorphism** | Blur on navbar, cards, modals, sidebar all at once |
-| **Excessive Border Radius** | Every element is pill-shaped: buttons, inputs, cards, badges, modals |
-| **Overly Soft Shadows** | Every component has a large shadow, the whole page feels like it's floating |
-| **Glow Everywhere** | Glow on cards, buttons, icons, badges, backgrounds, and borders all at once |
-| **AI Default Palette** | Harsh or rainbow gradients, purple-and-black schemes, neon accents, pastel blocks, radial orbs, used as the default color treatment |
-| **Background Grid** | Grid squares, blueprint lines, graph paper, dot grids, thin horizontal/vertical lines |
-| **Too Much Decoration / Trend-Stacking** | Blob, mesh gradient, glow, noise, pattern, grid with no purpose, especially when multiple trends are stacked (e.g. Glassmorphism + Mesh Gradient + Glow + Monospace + Grid + Rounded UI) |
-| **Dark Mode Default for No Reason** | Entire page is dark just because it looks "tech", with no branding consideration |
-| **Too Many Colors in Palette** | Using 5-7 different colors on one page without a clear design system |
-| **Excessive Accent Color** | One accent color on buttons, icons, badges, links, lines, backgrounds, and glows |
-| **Sterile Default** | Flat white/near-white, thin grey borders, small radius, no texture, generic font, no identity. The "safe result" of over-filtering without direction |
-| **Skeleton Preview as Product Shot** | Grey placeholder bars / skeleton blocks used as the "product screenshot" in the hero or feature areas |
-
-### Layout & Components
-
-| Pattern | Telltale Signs |
-|---------|---------------|
-| **Monotonous Layout** | Hero, Subtitle, 2 CTAs, Screenshot, Feature Grid, Testimonials, FAQ, CTA, Footer |
-| **Copy-Paste Feature Cards** | Identical size, height, icon, layout, and padding across all cards |
-| **Bento Grid** | A mosaic of differently-sized cards filling a section, the default "app-like" layout |
-| **Fake Terminal Window** | A styled terminal window with typed-out commands as the hero or feature visual |
-| **Uniform Spacing** | Padding, margin, and element gaps are identical across every section |
-| **Broken Mobile** | Horizontal overflow, cards clipping off-screen, broken navbar, colliding text |
-| **Template Animations** | Every element uses Fade Up, Fade In, Floating, Scale, Bounce |
-| **"How It Works" Always 3 Steps** | Round icon + number 1, 2, 3 + short text, always three steps, always the same |
-| **"Trusted By" Logo Bar** | Row of generic company logos placed directly below the hero |
-| **"Most Popular" Pricing Card** | Middle tier always highlighted with a capsule badge |
-| **3 Pricing Tiers** | Always three columns whatever the real pricing structure, with the middle tier highlighted |
-| **4-Column Template Footer** | Product / Company / Resources / Legal columns with no variation |
-| **Uniform Section Rhythm** | Every section is the same composition: centered title + subtitle + identical card grid, with no variation between sections |
-| **Alternating Background Only** | The only variation between sections is flipping the background color every other section |
-
-### Copywriting & Content
-
-| Pattern | Telltale Signs |
-|---------|---------------|
-| **Em Dash (—)** | "Fast, secure — and built for developers." |
-| **Generic CTAs** | Get Started, Learn More, Try Now, Explore, Discover |
-| **AI Marketing Buzzwords** | AI Powered, Revolutionary, Next Generation, Seamless, Cutting Edge |
-| **Fake Statistics** | 10K+ Users, 99.9% Uptime, 500M Requests, 120+ Countries |
-| **Fake Testimonials** | AI avatars, random names, random job titles, fictional reviews |
-| **Fabricated Trust Claims** | "SOC 2 compliant", "ISO 27001", "Enterprise-grade security", "300% faster" for a product with no such evidence |
-| **Demo Without a Product** | Sells a product that is never shown working: no real demo, no Terms of Service, no Privacy Policy |
-
-### Decorative Elements
-
-| Pattern | Telltale Signs |
-|---------|---------------|
-| **Generic AI Icons** | Sparkle, Star, Magic, Lightning, Diamond, Cube, Robot, AI Orb |
-| **Lucide Icons** | Every icon from the same thin-stroke rounded library (Lucide or a clone), the default icon-set look |
-| **Colored Left Stripe** | A thin colored vertical bar on the left edge of cards, rows, or section headers, as decoration |
-| **Small Arrows (→ / ↗)** | Placed on almost every button as pure decoration |
-| **AI Capsule Badges** | Pill shape, thin border, glow, small dot, uppercase, containing: "AI Powered", "Beta", "New" |
-| **Eyebrow Badge Above the Headline** | A small pill parked directly above the H1, often with a dot and a thin border, holding a category label the headline already says |
-| **Generic AI Typography** | Large monospace headings, HOW IT WORKS uppercase with wide tracking |
-| **Typeface Chosen Without Reason** | Font picked because it's the AI default, not because it fits brand character. Popular fonts like Inter are still valid if there's a reason |
-| **Generic Illustrations** | Undraw, Storyset, or 3D blob characters with no real connection to the product |
-
-### Functionality & Content
-
-| Pattern | Telltale Signs |
-|---------|---------------|
-| **Non-Functional Interactive Elements** | Buttons do nothing, dropdowns won't open, forms cannot submit |
-| **Missing States** | No loading state, no error state, no empty state, no success state |
-| **Decorative Search Bar** | A search input that cannot actually search anything |
-| **Fake Interactive Demos** | Sliders that don't slide, tabs that don't switch, toggles that don't toggle |
-| **Empty Content Placeholders** | Text that just says "Coming soon" or "Placeholder text" |
-| **No Dark Mode Consideration** | Building dark mode by inverting colors without checking contrast or visual balance |
-| **No Reduced-Motion Support** | Animations run regardless of the user's `prefers-reduced-motion` setting |
-
-### Identity & Originality
-
-| Pattern | Telltale Signs |
-|---------|---------------|
-| **Generic SaaS Clone** | Looks like Linear, Stripe, or Vercel, but without the precision or brand identity |
-| **Missing Brand Personality** | Could be any product in any industry, nothing makes it uniquely itself |
-| **No Point of View** | The design makes no statement: safe, corporate, and completely forgettable |
-
-### Accessibility
-
-| Pattern | Telltale Signs |
-|---------|---------------|
-| **Low-Contrast Text** | Light grey on white, dark grey on black, colored text on colored background |
-| **Unfocused Focus States** | Outline removed with no custom focus indicator replacing it |
-| **Small Click/Touch Targets** | Buttons and links smaller than 44x44px on mobile |
-| **Non-Keyboard Navigable** | Can only be used with a mouse, broken Tab order, keyboard traps |
-| **Missing Alt Text / ARIA** | Images have no alt text, icon buttons have no aria-label |
+| Domain | Common AI Slop Clusters | Deep-Dive Reference |
+|--------|-------------------------|---------------------|
+| **Visual & Color** | Generic blue-purple/pink gradients, stacked glassmorphism, uniform pill radii, floating shadows/glow everywhere, decorative grid backgrounds, trend-stacking, unmotivated dark mode, 5–7 unfocused colors, sterile white-and-thin-grey default, skeleton preview as product shot | [references/ui.md](./references/ui.md) |
+| **Layout & Components** | Monotonous landing stack, 3+ identical copy-paste feature cards, default bento grid, fake terminal hero, uniform section spacing/rhythm, broken mobile overflow, template scroll animations, 3-step "How It Works", logo bars, 3-tier pricing with "Most Popular" badge, 4-column template footer | [references/ui.md](./references/ui.md), [references/layoutmobile.md](./references/layoutmobile.md) |
+| **Copywriting & Content** | Em-dash hype cadence, generic CTAs ("Get Started", "Learn More"), buzzwords ("AI Powered", "Seamless", "Revolutionary"), fake statistics ("10K+ Users", "99.9% Uptime"), fake testimonials, fabricated SOC 2/ISO/speed claims, demo without a real product | [references/copywriting.md](./references/copywriting.md) |
+| **Decorative Elements** | Sparkle/robot/orb AI icons, monotonous thin-stroke icon spam, colored left stripes on every card, decorative button arrows (`→`/`↗`), "AI Powered"/"New" capsule badges, redundant eyebrow pills above H1, unmotivated monospace headings, stock Undraw/3D blob art | [references/ui.md](./references/ui.md) |
+| **Functionality & States** | Dead buttons/links/search bars, missing loading/empty/error/success states, fake demos, "Coming soon" placeholders, naive dark-mode inversion, missing `prefers-reduced-motion` support | Part 2 (`R-24`–`R-27`, `R-34`, `R-39`) |
+| **Identity & Originality** | Uninspired Linear/Stripe/Vercel clone, missing brand personality, safe corporate template with no point of view, second-order monochrome card-stack default | Part 3 (`Liveliness Toolkit`), [references/native-mobile.md](./references/native-mobile.md) |
+| **Accessibility** | Low-contrast text, stripped focus outlines (`outline: none`), zoom lock (`user-scalable=no`), `< 44×44px` tap targets, clickable non-interactive `<div>`/`<span>`, missing `<img>` `alt`, placeholder-only unlabeled inputs, broken Tab order | [references/human-a11y.md](./references/human-a11y.md), [references/native-mobile.md](./references/native-mobile.md) |
 
 ---
 
@@ -448,7 +369,7 @@ plumb-guard ui-slop <file_or_dir> --mode game --summary
 python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py <file_or_dir> --mode auto
 ```
 
-The scanner deterministically flags cloned 3+ sibling card grids (`UI-1`), nested card-in-card boxification (`UI-2`), unearned AI gradient/blur/bounce tells (`UI-3`), raw programmer-art RGB primaries in game canvases (`UI-4`), and dead anchors or no-op button stubs (`UI-5`).
+The scanner deterministically flags cloned 3+ sibling card grids (`UI-1`), nested card-in-card boxification (`UI-2`), unearned AI gradient/blur/bounce tells (`UI-3`), raw programmer-art RGB primaries in game canvases (`UI-4`), dead anchors or no-op button stubs (`UI-5`), viewport zoom locks (`UI-6`), stripped focus outlines without visible replacement (`UI-7`), clickable non-interactive containers lacking `role` and `tabIndex` (`UI-8`), `<img>` tags missing `alt` (`UI-9`), and placeholder-only unlabeled `<input>`/`<textarea>` controls (`UI-10`). For native iOS/Android/React Native/Flutter codebases, load [references/native-mobile.md](./references/native-mobile.md).
 
 ### Optional Live Multi-Viewport DOM Matrix (`check_ui_matrix.py`)
 
@@ -482,7 +403,7 @@ Before delivering any UI work, evaluate against the 4 delivery blocks. Every ite
 - [ ] Performance mechanisms satisfied: explicit media dimensions, eager `fetchpriority="high"` hero image, pinned non-blocking scripts (`GEMINI.md` Rule 12, except the host-required isolated `generative_ui` Tailwind allowance), and zero unmeasured Web Vitals claims (R-40, R-36)
 
 ### Block 2: Purpose-Gate & Positive Geometric Locks
-- [ ] Deterministic UI slop scanner (`plumb-guard ui-slop` or `python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py`) exits with `0` findings (`UI-1` through `UI-5`)
+- [ ] Deterministic UI slop scanner (`plumb-guard ui-slop` or `python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py`) exits with `0` findings (`UI-1` through `UI-10`)
 - [ ] Anti-Boxification respected: at most 1 primary bordered card group per viewport, zero nested `card-in-card` containers (`UI-2`)
 - [ ] Sibling Symmetry Cap respected: at most 2 identical-width sibling cards side by side; 3+ items use `55%–65%` focal + `35%–45%` support topology (`R-14`, `UI-1`)
 - [ ] No decorative icons filling space without meaning (R-04) and no unearned glowing borders or glassmorphism overload (R-10, R-13, `UI-3`)
@@ -495,7 +416,7 @@ Before delivering any UI work, evaluate against the 4 delivery blocks. Every ite
 ### Block 4: Craftsmanship & Quality Locks
 - [ ] Consistent border radius and spacing scale across all components (R-05, R-11)
 - [ ] Clear visual hierarchy with a single primary CTA per view (R-15)
-- [ ] Distinct domain identity verified: consistent typography tokens (max 2 font families per `DESIGN.md` §4), explicit Domain Archetype alignment (`UTILITY`, `EDITORIAL`, or `GAME & INTERACTIVE`), and zero generic template placeholders (`UI-1`–`UI-5`)
+- [ ] Distinct domain identity verified: consistent typography tokens (max 2 font families per `DESIGN.md` §4), explicit Domain Archetype alignment (`UTILITY`, `EDITORIAL`, or `GAME & INTERACTIVE`), and zero generic template placeholders (`UI-1`–`UI-10`)
 
 ---
 
@@ -506,6 +427,7 @@ Load only the specific reference module needed for the active task:
 - **Copywriting & De-AI Prose (`/copy-polish`):** [references/copywriting.md](./references/copywriting.md) + `~/.gemini/config/skills/ui-refinery/scripts/check_synthetic_markers.py`
 - **WCAG AA Contrast & Keyboard A11y (`/a11y-check`):** [references/human-a11y.md](./references/human-a11y.md) + `~/.gemini/config/skills/ui-refinery/scripts/contrast-check.py` & `~/.gemini/config/skills/ui-refinery/scripts/contrast-mcp.py`
 - **Mobile Overflow & Tap Targets (`/mobile-layout`):** [references/layoutmobile.md](./references/layoutmobile.md) + `~/.gemini/config/skills/ui-refinery/scripts/check_ui_matrix.py` (optional Python Playwright)
+- **Native Mobile UI (SwiftUI / UIKit / Compose / RN / Flutter):** [references/native-mobile.md](./references/native-mobile.md) (plus optional pinned `unslop-anything` `v3.2.0` pre-scan)
 - **Code-Comment Hygiene (`/code-comments`):** [references/code-comments.md](./references/code-comments.md)
 - **Kinetic Showcase Motion — `MOTION 3` (`/motion-physics`):** [references/motion-physics.md](./references/motion-physics.md) (`references/motion-physics/assets/`, `references/motion-physics/references/`, `references/motion-physics/templates/`)
 

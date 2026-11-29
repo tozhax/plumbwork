@@ -488,7 +488,7 @@ def reconcile_state_with_seed(state: Dict[str, Any], seed: Dict[str, Any]) -> Tu
 
 class UpstreamAuditorBridge:
     """
-    Proactively checks the 9 tracked community repositories and active model status
+    Proactively checks the 12 tracked community repositories and active model status
     without requiring LLM token expenditure.
     """
 
@@ -642,6 +642,34 @@ class UpstreamAuditorBridge:
                         "skills/harness/references/test-design.md",
                         "ui-refinery",
                         "skills/harness/references/multi-agent-orchestration.md",
+                    ],
+                },
+                "safe-anything": {
+                    "repo": "erkamyaman/safe-anything",
+                    "branch": "main",
+                    "track": "release",
+                    "last_synced_commit": "v1.1.0",
+                    "target_skills": [
+                        "skills/audit/references/security-review.md",
+                    ],
+                },
+                "unslop-anything": {
+                    "repo": "erkamyaman/unslop-anything",
+                    "branch": "main",
+                    "track": "release",
+                    "last_synced_commit": "v3.2.0",
+                    "target_skills": [
+                        "ui-refinery",
+                    ],
+                },
+                "rea-games": {
+                    "repo": "erkamyaman/rea-games",
+                    "branch": "main",
+                    "track": "release",
+                    "last_synced_commit": "v1.1.0",
+                    "target_skills": [
+                        "renew",
+                        "game-engineering",
                     ],
                 },
             },

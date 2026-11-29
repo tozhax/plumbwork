@@ -1436,7 +1436,7 @@ def _load_ui_slop_scanner() -> Any:
 
 def validate_ui_slop_content(norm_path: str, content: str) -> List[str]:
     """
-    Runs check_ui_slop.py (`UI-1`–`UI-5`, mode='auto' detecting game/editorial/utility)
+    Runs check_ui_slop.py (`UI-1`–`UI-10`, mode='auto' detecting game/editorial/utility)
     on modified non-test UI/HTML/game prototype files.
     """
     if not norm_path.lower().endswith(_UI_SLOP_EXTENSIONS) or norm_path.startswith(

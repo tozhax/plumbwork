@@ -94,6 +94,80 @@ def read_regular_file_nofollow(
     return "ok", raw, None
 
 
+def read_regular_file_nofollow_anchored(
+    anchor_dir: Path,
+    rel_parts: Tuple[str, ...],
+    max_bytes: int,
+) -> Tuple[str, Optional[bytes], Optional[str]]:
+    """
+    Traverses intermediate directories beneath `anchor_dir` without following symlinks
+    (`O_DIRECTORY | O_NOFOLLOW` `dir_fd` chain on POSIX; `os.lstat` fallback on Windows)
+    and reads the final regular file via `read_regular_file_nofollow(..., dir_fd=...)`.
+    Returns `(status, raw_bytes, detail)` where `status` adds `"symlink_dir"` for symlinked parents.
+    """
+    if not rel_parts:
+        return "error", None, "empty relative path"
+    use_dir_fd = (
+        hasattr(os, "O_DIRECTORY")
+        and hasattr(os, "O_NOFOLLOW")
+        and os.open in getattr(os, "supports_dir_fd", ())
+    )
+    if use_dir_fd:
+        try:
+            cur_fd = os.open(os.fspath(anchor_dir), os.O_RDONLY | os.O_DIRECTORY)
+        except (FileNotFoundError, NotADirectoryError):
+            return "missing", None, None
+        except OSError as exc:
+            return "error", None, str(exc)
+        cur_path = anchor_dir
+        try:
+            for seg in rel_parts[:-1]:
+                cur_path = cur_path / seg
+                try:
+                    next_fd = os.open(seg, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur_fd)
+                except FileNotFoundError:
+                    return "missing", None, None
+                except NotADirectoryError:
+                    try:
+                        if stat.S_ISLNK(os.lstat(cur_path).st_mode):
+                            return "symlink_dir", None, str(cur_path)
+                    except OSError:
+                        pass
+                    return "missing", None, None
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP:
+                        return "symlink_dir", None, str(cur_path)
+                    try:
+                        if stat.S_ISLNK(os.lstat(cur_path).st_mode):
+                            return "symlink_dir", None, str(cur_path)
+                    except OSError:
+                        pass
+                    return "error", None, str(exc)
+                os.close(cur_fd)
+                cur_fd = next_fd
+            return read_regular_file_nofollow(Path(rel_parts[-1]), max_bytes=max_bytes, dir_fd=cur_fd)
+        finally:
+            try:
+                os.close(cur_fd)
+            except OSError:
+                pass
+
+    cur_path = anchor_dir
+    for seg in rel_parts[:-1]:
+        cur_path = cur_path / seg
+        try:
+            st = os.lstat(cur_path)
+        except FileNotFoundError:
+            return "missing", None, None
+        except OSError as exc:
+            return "error", None, str(exc)
+        if stat.S_ISLNK(st.st_mode):
+            return "symlink_dir", None, str(cur_path)
+        if not stat.S_ISDIR(st.st_mode):
+            return "missing", None, None
+    return read_regular_file_nofollow(cur_path / rel_parts[-1], max_bytes=max_bytes)
+
+
 def is_safe_regular_subpath(base_dir: Path, rel_path: Path, *, check_owner: bool = True) -> bool:
     """
     Verifies `base_dir / rel_path` is a regular file with no symlink `base_dir` or subpath

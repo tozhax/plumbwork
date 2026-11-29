@@ -2737,7 +2737,7 @@ class TestW4Tier3AuditRemediationAndRegressionSeam(_IsolatedHybridEnvMixin, unit
             with zipfile.ZipFile(zpath, "r") as zf:
                 znames = set(zf.namelist())
             self.assertIn(f"{pack_name}/LICENSE", znames)
-            if pack_name in ("ui-refinery", "rust-suite"):
+            if pack_name in ("ui-refinery", "rust-suite", "game-engineering"):
                 self.assertIn(f"{pack_name}/THIRD_PARTY_NOTICES.md", znames)
                 self.assertIn("[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)", readme_txt)
             else:
@@ -2820,11 +2820,12 @@ class TestW4Tier3AuditRemediationAndRegressionSeam(_IsolatedHybridEnvMixin, unit
         self.assertTrue(any("LICENSE" in e for e in res_no_lic_file.errors), res_no_lic_file.errors)
         (ge_dir / "LICENSE").write_text(root_license_lf, encoding="utf-8")
 
-        (ge_dir / "THIRD_PARTY_NOTICES.md").write_text("# Stray\n", encoding="utf-8")
-        res_stray_notice = validate_plugin_dir(ge_dir, expected_pack="game-engineering")
+        ms_dir = out_root / "media-studio"
+        (ms_dir / "THIRD_PARTY_NOTICES.md").write_text("# Stray\n", encoding="utf-8")
+        res_stray_notice = validate_plugin_dir(ms_dir, expected_pack="media-studio")
         self.assertFalse(res_stray_notice.ok)
         self.assertTrue(any("Unexpected THIRD_PARTY_NOTICES.md" in e for e in res_stray_notice.errors), res_stray_notice.errors)
-        (ge_dir / "THIRD_PARTY_NOTICES.md").unlink()
+        (ms_dir / "THIRD_PARTY_NOTICES.md").unlink()
 
         anti_dir = out_root / "ui-refinery"
         orig_anti_notices = (anti_dir / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
@@ -3679,10 +3680,11 @@ class TestW2UiRefineryThirdPartyPreservationAndCredits(_IsolatedHybridEnvMixin, 
         self.assertIn("Upstream Attribution (MIT)", motion_head)
         self.assertIn("bendrape1-byte/silk-design", motion_head)
 
-        # 2. ui-refinery and rust-suite READMEs place ## Upstream Credits & Attribution between Included components & Standalone installation
+        # 2. Packs with third-party upstreams place ## Upstream Credits & Attribution between Included components & Standalone installation
         expected_credits = {
-            "ui-refinery": ("miqdadbadjuber/anti-slop", "bendrape1-byte/silk-design"),
+            "ui-refinery": ("miqdadbadjuber/anti-slop", "bendrape1-byte/silk-design", "erkamyaman/unslop-anything"),
             "rust-suite": ("erkamyaman/rust-anything",),
+            "game-engineering": ("erkamyaman/rea-games",),
         }
         for pack_name, upstreams in expected_credits.items():
             pdir = out_root / pack_name
@@ -3717,7 +3719,7 @@ class TestW2UiRefineryThirdPartyPreservationAndCredits(_IsolatedHybridEnvMixin, 
             readme_path.write_text(orig_readme, encoding="utf-8")
 
         # 3. Clean packs without third-party upstreams omit ## Upstream Credits & Attribution
-        for clean_pack in ("media-studio", "game-engineering"):
+        for clean_pack in ("media-studio",):
             clean_readme = (out_root / clean_pack / "README.md").read_text(encoding="utf-8")
             self.assertNotIn("## Upstream Credits & Attribution", clean_readme)
 
@@ -3883,8 +3885,8 @@ class TestW3PlumbworkCutoverSeams(unittest.TestCase):
         from guard.plugins import PLUGIN_AUTHOR, PLUGIN_HOMEPAGE, PLUGIN_REPOSITORY
         from porter import __version__ as porter_version
 
-        self.assertEqual(guard_version, "3.1.0")
-        self.assertEqual(porter_version, "3.1.0")
+        self.assertEqual(guard_version, "3.2.0")
+        self.assertEqual(porter_version, "3.2.0")
         self.assertEqual(APP_NAME, "plumbwork")
         self.assertEqual(CONSTITUTION_RULE_REL, "rules/plumbwork-constitution.md")
         self.assertEqual(PLUGIN_REPOSITORY, "https://github.com/tozhax/plumbwork")

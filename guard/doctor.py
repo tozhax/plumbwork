@@ -669,6 +669,90 @@ def _check_hybrid_plugins(root: Path, warnings: List[str], infos: List[str]) -> 
             )
 
 
+def _check_mcp_and_agent_configs(
+    base_root: Path,
+    warnings: List[str],
+    *,
+    is_global: bool = False,
+) -> None:
+    """
+    Audits canonical MCP and AI-agent config files under `base_root` without following any
+    symlinked intermediate directory or file (`os.lstat` walk + `read_regular_file_nofollow`).
+    """
+    from guard.paths import read_regular_file_nofollow_anchored
+    from porter.mcp_audit import (
+        CANONICAL_WORKSPACE_CONFIG_RELPATHS,
+        MAX_CONFIG_BYTES,
+        audit_agent_config_text,
+    )
+
+    relpaths: List[str] = ["mcp_config.json"] if is_global else list(CANONICAL_WORKSPACE_CONFIG_RELPATHS)
+    # Also include any additional `.claude/settings*.json` files via O_DIRECTORY | O_NOFOLLOW when available
+    if not is_global:
+        claude_dir = base_root / ".claude"
+        try:
+            if hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"):
+                c_fd = os.open(os.fspath(claude_dir), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    c_names = sorted(os.listdir(c_fd))
+                finally:
+                    os.close(c_fd)
+            else:
+                st_c = os.lstat(claude_dir)
+                c_names = (
+                    sorted(e.name for e in claude_dir.iterdir())
+                    if stat.S_ISDIR(st_c.st_mode) and not stat.S_ISLNK(st_c.st_mode)
+                    else []
+                )
+            for name in c_names:
+                name_low = name.lower()
+                if name_low.startswith("settings") and name_low.endswith(".json"):
+                    rel = f".claude/{name}"
+                    if rel not in relpaths:
+                        relpaths.append(rel)
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError as exc:
+            if getattr(exc, "errno", None) != errno.ELOOP:
+                warnings.append(f"Could not inspect agent config directory {claude_dir} ({exc}).")
+
+    reported_symlink_dirs: set[str] = set()
+    for rel in relpaths:
+        parts = Path(rel).parts
+        target = base_root / rel
+        status, raw, detail = read_regular_file_nofollow_anchored(base_root, parts, max_bytes=MAX_CONFIG_BYTES)
+        if status == "missing":
+            continue
+        if status == "symlink_dir":
+            key = detail or str(target.parent)
+            if key not in reported_symlink_dirs:
+                reported_symlink_dirs.add(key)
+                warnings.append(
+                    f"Agent/MCP config directory {key} is a symlink; refusing to follow it during security audit."
+                )
+            continue
+        if status == "symlink":
+            warnings.append(
+                f"Agent/MCP config {target} is a symlink; refusing to follow it during security audit."
+            )
+            continue
+        if status == "oversized":
+            warnings.append(
+                f"Agent/MCP config {target} exceeds the {MAX_CONFIG_BYTES}-byte audit bound ({detail}); inspect manually."
+            )
+            continue
+        if status != "ok" or raw is None:
+            warnings.append(f"Could not safely read agent/MCP config {target} ({status}: {detail}).")
+            continue
+        try:
+            text = raw.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            warnings.append(f"Agent/MCP config {target} is not valid UTF-8 ({exc}); inspect manually.")
+            continue
+        for finding in audit_agent_config_text(text, filename=rel):
+            warnings.append(f"Agent/MCP security [{finding.rule_id}] in {target}: {finding.message}")
+
+
 def _check_plugins_symlinks(root: Path, warnings: List[str]) -> None:
     """Warns if writable `plugins/` (or `.agents/skills/`) or any entry inside it is a symlink (without following symlinks)."""
     for rel_dir, label in (("plugins", "plugins/"), (".agents/skills", ".agents/skills/")):
@@ -1252,6 +1336,7 @@ def diagnose(env: AgentEnvironment, registry: EnvironmentRegistry, sentinel_acti
             )
         else:
             _check_workspace_hooks_collision(root, warnings)
+            _check_mcp_and_agent_configs(root, warnings, is_global=False)
 
     if result.issues:
         warnings.append(f"Governance scope is not fully write-protected ({len(result.issues)} issue(s)); first: {result.issues[0]}")
@@ -1303,6 +1388,7 @@ def diagnose(env: AgentEnvironment, registry: EnvironmentRegistry, sentinel_acti
         _check_hooks_and_runtime_state(root, warnings, infos)
         _check_plugins_symlinks(root, warnings)
         _check_hybrid_plugins(root, warnings, infos)
+        _check_mcp_and_agent_configs(root, warnings, is_global=True)
         _check_legacy_residue(root, warnings)
         missing_ws: List[str] = []
         home_ws: List[str] = []
@@ -1316,6 +1402,7 @@ def diagnose(env: AgentEnvironment, registry: EnvironmentRegistry, sentinel_acti
                 home_ws.append(f"{other.id} ({other_root})")
             else:
                 _check_workspace_hooks_collision(other_root, warnings)
+                _check_mcp_and_agent_configs(other_root, warnings, is_global=False)
         if missing_ws:
             warnings.append(
                 f"Registered environment(s) point to missing workspace directories: {', '.join(missing_ws)} "
