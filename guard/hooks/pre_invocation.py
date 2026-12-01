@@ -63,6 +63,7 @@ from .common import (
     _normalize_markdown_newlines,
     _parse_iso_utc,
     _prune_missing_flight_workspaces,
+    _put_bounded_lru,
     _read_bounded_markdown_checked,
     _read_ledger_checked,
     _read_ledger_safe,
@@ -71,6 +72,7 @@ from .common import (
     _resolve_transcript_path,
     _safe_int,
     _scrub_shell_quotes_and_substitutions,
+    _strip_html_comments,
     _strip_non_user_prose,
     _upstream_seed_candidates,
     _workspaces_from_payload,
@@ -290,13 +292,13 @@ _SKILL_HINTS_RAW: Tuple[Tuple[str, str, str, str], ...] = (
         "skills/game-engineering/SKILL.md",
         (
             rf"(?:{_SLASH_PRE}/game-engineering{_SLASH_POST}|{_PATH_WORD_PRE}(?:"
-            r"game\s+loop|fixed[- ]timestep|game\s+dev(?:elopment)?|canvas\s+game|webgl\s+game|webgpu\s+game|"
+            r"game\s+loop|fixed[- ]timestep|game\s+dev(?:elopment)?|game\s+prototype|single[- ]file\s+(?:html\s+)?games?|html\s+games?|canvas\s+game|webgl\s+game|webgpu\s+game|"
             r"(?:2d|3d|phaser|godot|unity|unreal|pixi(?:\.js)?|three(?:\.js)?|browser|arcade|indie|platformer|roguelike)\s+games?|"
             r"build(?:ing)?\s+(?:a\s+|an\s+|this\s+)?game\b|frame\s+accumulator|seeded\s+(?:prng|rng)|deterministic\s+game|"
             r"collision\s+detection|game\s+physics|entity\s+state\s+machine|"
-            r"oyun\s+(?:geliştir(?:me)?|yap\w*|tasarla\w*|kodla\w*|motoru|fiziğ\w*|fizik\w*|döngü\w*)|"
+            r"oyun\s+(?:geliştir(?:me)?|yap\w*|tasarla\w*|kodla\w*|prototip\w*|motoru|fiziğ\w*|fizik\w*|döngü\w*)|"
             r"sabit\s+(?:timestep|zaman\s+adımı)|fizik\s+döngüsü|çarpışma\s+(?:algılama|sistemi|testi)|"
-            r"(?:canvas|webgl|tarayıcı|2d|3d|2b|3b|arcade|platform)\s+oyun\w*"
+            r"(?:canvas|webgl|tarayıcı|html|tek\s+dosya(?:lık)?(?:\s+html)?|2d|3d|2b|3b|arcade|platform)\s+oyun\w*"
             rf"){_PATH_WORD_POST})"
         ),
         "fixed-timestep simulation loop, zero per-frame allocation, seeded PRNG & MODE: GAME vitality",
@@ -362,12 +364,12 @@ _SKILL_HINTS_RAW: Tuple[Tuple[str, str, str, str], ...] = (
         (
             rf"(?:{_SLASH_PRE}/vibecoder?{_SLASH_POST}|{_PATH_WORD_PRE}(?:"
             r"vibecoder|vibe\s*coding|rapid\s+prototyp(?:e|ing)|single[- ]file\s+(?:html\s+)?prototyp(?:e|ing)|"
-            r"game\s+prototype|interactive\s+(?:prototype|sandbox)|(?:audio|sound|visual)\s+synthesizer|creative\s+studio\s+prototype|"
-            r"fikrim\s+var|hızlı\s+prototip|oyun\s+prototipi|etkileşimli\s+kum\s+havuzu|ses\s+sentezleyici|"
-            r"yaratıcı\s+stüdyo\s+prototip(?:i)?|tek\s+dosya(?:lık)?\s+(?:html|prototip|oyun|stüdyo)|prototip\s+üret"
+            r"interactive\s+(?:prototype|sandbox)|(?:audio|sound|visual)\s+synthesizer|creative\s+studio\s+prototype|"
+            r"fikrim\s+var|hızlı\s+prototip|etkileşimli\s+kum\s+havuzu|ses\s+sentezleyici|"
+            r"yaratıcı\s+stüdyo\s+prototip(?:i)?|tek\s+dosya(?:lık)?\s+(?:html(?!\s+oyun\w*)|prototip|stüdyo)|prototip\s+üret"
             rf"){_PATH_WORD_POST})"
         ),
-        "3-question Vibe-Grill & zero-friction single-file rich HTML app, game & creative sandbox prototyping",
+        "3-question Vibe-Grill & zero-friction single-file rich HTML app & creative sandbox prototyping",
     ),
     (
         "ui-refinery",
@@ -426,7 +428,7 @@ _SKILL_HINTS_RAW: Tuple[Tuple[str, str, str, str], ...] = (
     ),
     (
         "code-comments",
-        "skills/ui-refinery/references/code-comments.md",
+        "skills/ui-refinery/SKILL.md",
         (
             rf"(?:{_SLASH_PRE}/code-comments{_SLASH_POST}|{_PATH_WORD_PRE}(?:"
             r"code-comments|clean\s+comments|comment\s+hygiene|remove\s+slop\s+comments|"
@@ -448,7 +450,7 @@ _SKILL_HINTS_RAW: Tuple[Tuple[str, str, str, str], ...] = (
     ),
     (
         "visualizer",
-        "skills/technical-writing/references/visualizer.md",
+        "skills/technical-writing/SKILL.md",
         (
             rf"(?:{_SLASH_PRE}/visualizer{_SLASH_POST}|{_PATH_WORD_PRE}(?:"
             r"visualize\s+(?:architecture|workflow|state|codebase|journey)|architecture\s+diagram|mermaid\s+diagram|sequence\s+diagram|"
@@ -480,12 +482,12 @@ _SKILL_HINTS_RAW: Tuple[Tuple[str, str, str, str], ...] = (
         "database-migrations",
         "skills/database-migrations/SKILL.md",
         (
-            rf"{_PATH_WORD_PRE}(?:"
+            rf"(?:{_SLASH_PRE}/database-migrations{_SLASH_POST}|{_PATH_WORD_PRE}(?:"
             r"schema\s+migration|database\s+migration|zero[- ]downtime\s+migration|database\s+rollback|alter\s+table|"
             r"veritabanı\s+göç\w*|şema\s+göç\w*|migrasyon\s+yaz\w*|"
             r"(?:veritabanı|veritabani|şema|sema|tablo|sql|prisma|drizzle|alembic|django|knex|typeorm)\s+migration\w*|"
             r"migration\s+(?:yaz\w*|oluştur\w*|olustur\w*|ekle\w*|hazırla\w*|hazirla\w*|geri\s+al\w*)"
-            rf"){_PATH_WORD_POST}"
+            rf"){_PATH_WORD_POST})"
         ),
         "expand-migrate-contract schema changes, lock timeouts & rollback safety",
     ),
@@ -510,16 +512,6 @@ _SKILL_HINTS_RAW: Tuple[Tuple[str, str, str, str], ...] = (
             rf"){_PATH_WORD_POST})"
         ),
         "pre-deployment security checklist for secrets, transport headers & cloud boundaries",
-    ),
-    (
-        "chisle",
-        "skills/chisle/SKILL.md",
-        (
-            rf"(?:{_SLASH_PRE}/chisle{_SLASH_POST}|{_PATH_WORD_PRE}(?:"
-            r"chisle\s+mode|activate\s+chisle|chislify"
-            rf"){_PATH_WORD_POST})"
-        ),
-        "terse zero-fluff prose & YAGNI/ladder-first engineering mode",
     ),
     (
         "harness",
@@ -548,16 +540,6 @@ _SKILL_HINTS_RAW: Tuple[Tuple[str, str, str, str], ...] = (
             rf"){_PATH_WORD_POST})"
         ),
         "skip on Tier 1 (<20 lines); for Tier 2+ features/endpoints/services follow SKILL.md §3.B verification gates, tasks.md & auditor handoffs",
-    ),
-    (
-        "unlazy",
-        "skills/harness/references/unlazy.md",
-        (
-            rf"(?:{_SLASH_PRE}[/\$]unlazy{_SLASH_POST}|{_PATH_WORD_PRE}(?:"
-            r"tree\s+\d+|do\s+not\s+stop\s+until\s+it\s+is\s+done|bitene\s+kadar\s+durma"
-            rf"){_PATH_WORD_POST})"
-        ),
-        "Tier-3 deep completion engine with Depth Tree & reverification gates",
     ),
     (
         "upstream-auditor",
@@ -859,8 +841,6 @@ _DISTINCTIVE_SKILL_SLUGS = frozenset({
     "porter",
     "sweetspot",
     "vibecoder",
-    "chisle",
-    "unlazy",
     "marathon",
     "rustify",
 })
@@ -1187,9 +1167,129 @@ _CTX_DEFAULT_STEP_BURN = 12_000
 _CTX_MIN_STEP_BURN = 6_000
 _CTX_MAX_STEP_BURN = 40_000
 
+class _RetroAdvisory:
+    """Internal constants, patterns, and snapshot/ledger helpers for `0`-token `/retro` advisories."""
+
+    KEY = "__retro_advisory__"
+    ENTRY_THRESHOLD = 3
+    COOLDOWN_SECONDS = 86_400
+    MAX_WORKSPACES = 50
+    MAX_REVIEWED_DIGESTS = 500
+    DATED_HEADING_RE = _LazyRegex(
+        r"(?m)^[^\S\r\n]*#{2,3}[^\S\r\n]+(\d{4}-\d{2}-\d{2})(?:[^\S\r\n]*[:—–-][^\S\r\n]*|[^\S\r\n]+)([^\r\n]+)"
+    )
+    TR_PROMPT_HINT_RE = _LazyRegex(
+        r"[çğıöşüÇĞİÖŞÜ]|(?i:(?<!['’])\b(?:ve|bir|bu|icin|ile|nasil|nedir|devam|yap|ekle|duzelt|guncelle|oku|uygula|kontrol)\b)"
+    )
+
+    @staticmethod
+    def inspect_handoff_complete_tag(ws: Path) -> str:
+        handoff_path = ws / "HANDOFF.md"
+        try:
+            if not os.path.lexists(handoff_path):
+                return ""
+            if os.path.islink(handoff_path):
+                sys.stderr.write(f"[Harness PreInvocation] Skipping symlinked `{handoff_path}` in retro advisory.\n")
+                return ""
+        except OSError as exc:
+            sys.stderr.write(f"[Harness PreInvocation] Cannot stat `{handoff_path}`: {exc}\n")
+            return ""
+        h_ok, h_raw = _read_bounded_markdown_checked(handoff_path)
+        if not h_ok:
+            sys.stderr.write(f"[Harness PreInvocation] Failed to read `{handoff_path}` for retro advisory.\n")
+            return ""
+        if not h_raw:
+            return ""
+        if "\x00" in h_raw:
+            sys.stderr.write(f"[Harness PreInvocation] Skipping binary/NUL `{handoff_path}` in retro advisory.\n")
+            return ""
+        h_clean = _strip_html_comments(_FENCE_RE.sub(" ", _normalize_markdown_newlines(h_raw)))
+        if _HANDOFF_IN_PROGRESS_RE.search(h_clean):
+            return ""
+        if not _HANDOFF_COMPLETE_RE.search(h_clean):
+            return ""
+        cm = _CAMPAIGN_ID_RE.search(h_clean)
+        if cm:
+            return f"complete:{cm.group(1).strip()}"
+        return f"complete:sha:{hashlib.sha256(h_clean.strip().encode('utf-8')).hexdigest()[:12]}"
+
+    @classmethod
+    def collect_snapshots(cls, workspaces: Sequence[Path]) -> List[Tuple[str, str, List[str], str]]:
+        snaps: List[Tuple[str, str, List[str], str]] = []
+        seen_keys: set[str] = set()
+        for ws in workspaces:
+            try:
+                if not ws.is_dir():
+                    continue
+                ws_key = str(ws.resolve())
+            except (OSError, RuntimeError) as exc:
+                sys.stderr.write(f"[Harness PreInvocation] Skipping unreadable workspace `{ws}` in retro advisory: {exc}\n")
+                continue
+            if ws_key in seen_keys:
+                continue
+            seen_keys.add(ws_key)
+            digests = _extract_mistakes_entry_digests(ws)
+            if not digests:
+                continue
+            complete_tag = cls.inspect_handoff_complete_tag(ws)
+            snaps.append((ws_key, ws.name or ws_key, digests, complete_tag))
+        return snaps
+
+    @classmethod
+    def normalize_record(cls, raw_rec: Any, ws_key: str) -> Dict[str, Any]:
+        if raw_rec is None:
+            return {}
+        if not isinstance(raw_rec, dict):
+            sys.stderr.write(f"[Harness PreInvocation] Ignoring non-dict retro_advisory record for `{ws_key}`.\n")
+            return {}
+        clean: Dict[str, Any] = {}
+        raw_rev = raw_rec.get("reviewed_digests")
+        if raw_rev is not None:
+            if isinstance(raw_rev, list):
+                valid_rev = [d for d in raw_rev if isinstance(d, str)]
+                if len(valid_rev) != len(raw_rev):
+                    sys.stderr.write(f"[Harness PreInvocation] Dropping non-string reviewed_digests entries for `{ws_key}`.\n")
+                clean["reviewed_digests"] = valid_rev[: cls.MAX_REVIEWED_DIGESTS]
+            else:
+                sys.stderr.write(f"[Harness PreInvocation] Ignoring non-list reviewed_digests for `{ws_key}`.\n")
+        for str_key in ("reviewed_complete_tag", "last_retro_ts", "last_notified_sig", "last_notified_ts"):
+            val = raw_rec.get(str_key)
+            if val is None:
+                continue
+            if isinstance(val, str):
+                if str_key in ("last_retro_ts", "last_notified_ts") and val and _parse_iso_utc(val) is None:
+                    sys.stderr.write(f"[Harness PreInvocation] Ignoring unparseable `{str_key}` in retro_advisory for `{ws_key}`.\n")
+                    continue
+                clean[str_key] = val
+            else:
+                sys.stderr.write(f"[Harness PreInvocation] Ignoring non-string `{str_key}` in retro_advisory for `{ws_key}`.\n")
+        return clean
+
+    @classmethod
+    def upsert_ledger(cls, ledger: Dict[str, Any], ws_key: str, rec: Dict[str, Any]) -> None:
+        ledger.pop(ws_key, None)
+        ledger[ws_key] = rec
+        if len(ledger) > cls.MAX_WORKSPACES:
+            for existing_key in list(ledger):
+                if len(ledger) <= cls.MAX_WORKSPACES:
+                    break
+                if existing_key == ws_key:
+                    continue
+                try:
+                    if not os.path.exists(existing_key):
+                        del ledger[existing_key]
+                except OSError:
+                    continue
+        while len(ledger) > cls.MAX_WORKSPACES:
+            oldest = next(iter(ledger))
+            if oldest == ws_key:
+                break
+            del ledger[oldest]
+            sys.stderr.write(f"[Harness PreInvocation] Evicted oldest workspace `{oldest}` from retro_advisory.json cap.\n")
+
 _HEAVY_WORKFLOW_SLASH_RE = _LazyRegex(
     rf"{_SLASH_PRE}[/\$](?:"
-    r"audit|audit-upstream|rustify|rust-harden|renew|marathon|unlazy|deep-grill|"
+    r"audit|audit-upstream|rustify|rust-harden|renew|marathon|deep-grill|"
     r"refactoring|sweetspot|optimize|game-engineering|media-studio|database-migrations|"
     r"rea|harness|verify|gate|run-gate"
     rf"){_SLASH_POST}",
@@ -1611,6 +1711,250 @@ def _evaluate_predictive_handoff_advisory(
         f"exceeds ~{rem_k}K headroom (burn ~{burn_k}K/step). Consider a clean HANDOFF.md window for heavy work."
     )
     return (1, _CTX_HANDOFF_TIER1_KEY, tier1_md)
+
+
+def _extract_mistakes_entry_digests(ws: Path) -> Optional[List[str]]:
+    """
+    Bounded, symlink-safe extraction of dated incident heading digests (`##/### YYYY-MM-DD: ...`)
+    from `<ws>/MISTAKES.md`, ignoring fenced code blocks and HTML comments. Never mutates files.
+    """
+    mistakes_path = ws / "MISTAKES.md"
+    try:
+        if not os.path.lexists(mistakes_path):
+            return None
+        if os.path.islink(mistakes_path):
+            sys.stderr.write(f"[Harness PreInvocation] Skipping symlinked `{mistakes_path}` in retro advisory.\n")
+            return None
+    except OSError as exc:
+        sys.stderr.write(f"[Harness PreInvocation] Cannot stat `{mistakes_path}`: {exc}\n")
+        return None
+    ok, raw = _read_bounded_markdown_checked(mistakes_path)
+    if not ok:
+        sys.stderr.write(f"[Harness PreInvocation] Failed to read `{mistakes_path}` for retro advisory.\n")
+        return None
+    if not raw:
+        return None
+    if "\x00" in raw:
+        sys.stderr.write(f"[Harness PreInvocation] Skipping binary/NUL `{mistakes_path}` in retro advisory.\n")
+        return None
+    cleaned = _strip_html_comments(_FENCE_RE.sub(" ", _normalize_markdown_newlines(raw)))
+    seen_counts: Dict[str, int] = {}
+    digests: List[str] = []
+    truncated = False
+    for match in _RetroAdvisory.DATED_HEADING_RE.finditer(cleaned):
+        date_str = match.group(1).strip()
+        title_norm = " ".join(match.group(2).split())
+        if not title_norm:
+            continue
+        if len(digests) >= _RetroAdvisory.MAX_REVIEWED_DIGESTS:
+            truncated = True
+            break
+        norm = f"{date_str}: {title_norm}"
+        occ = seen_counts.get(norm, 0) + 1
+        seen_counts[norm] = occ
+        digests.append(hashlib.sha256(f"{norm}#{occ}".encode("utf-8")).hexdigest()[:16])
+    if truncated:
+        sys.stderr.write(
+            f"[Harness PreInvocation] Capped `{mistakes_path}` retro digest window at "
+            f"{_RetroAdvisory.MAX_REVIEWED_DIGESTS} entries.\n"
+        )
+    return digests if digests else None
+
+
+def _commit_retro_advisory_state(pending: Dict[str, Any]) -> bool:
+    """
+    Atomically commits a pending `/retro` watermark or notification throttle record to
+    `state_dir()/retro_advisory.json` under its own file lock (never nested inside `hook_hints.json`).
+    Returns True on success, False on lock/read/write failure or concurrent cooldown race.
+    """
+    retro_file = state_dir() / "retro_advisory.json"
+    kind = pending.get("kind")
+    try:
+        with file_lock(retro_file, timeout=HOOK_LOCK_TIMEOUT):
+            ledger_ok, ledger = _read_ledger_checked(retro_file)
+            if not ledger_ok:
+                sys.stderr.write(f"[Harness PreInvocation] Quarantine/read fallback on `{retro_file}`.\n")
+                return False
+            if kind == "watermark":
+                now_iso = str(pending["now_iso"])
+                for ws_key, digests, complete_tag in pending["updates"]:
+                    ws_rec = _RetroAdvisory.normalize_record(ledger.get(ws_key), ws_key)
+                    ws_rec["reviewed_digests"] = list(digests[: _RetroAdvisory.MAX_REVIEWED_DIGESTS])
+                    if complete_tag:
+                        ws_rec["reviewed_complete_tag"] = complete_tag
+                    else:
+                        ws_rec.pop("reviewed_complete_tag", None)
+                    ws_rec["last_retro_ts"] = now_iso
+                    ws_rec.pop("last_notified_sig", None)
+                    ws_rec.pop("last_notified_ts", None)
+                    _RetroAdvisory.upsert_ledger(ledger, ws_key, ws_rec)
+                try:
+                    atomic_write_json(retro_file, ledger)
+                    return True
+                except OSError as exc:
+                    sys.stderr.write(f"[Harness PreInvocation] Failed to write `{retro_file}`: {exc}\n")
+                    return False
+            if kind == "notify":
+                ws_key = str(pending["ws_key"])
+                current_sig = str(pending["sig"])
+                now_iso = str(pending["now_iso"])
+                now = pending["now"]
+                ws_rec = _RetroAdvisory.normalize_record(ledger.get(ws_key), ws_key)
+                prev_sig = ws_rec.get("last_notified_sig")
+                prev_ts = _parse_iso_utc(ws_rec.get("last_notified_ts"))
+                if prev_sig == current_sig and prev_ts is not None:
+                    age_s = (now - prev_ts).total_seconds()
+                    if 0 <= age_s < _RetroAdvisory.COOLDOWN_SECONDS:
+                        return False
+                ws_rec["last_notified_sig"] = current_sig
+                ws_rec["last_notified_ts"] = now_iso
+                _RetroAdvisory.upsert_ledger(ledger, ws_key, ws_rec)
+                try:
+                    atomic_write_json(retro_file, ledger)
+                    return True
+                except OSError as exc:
+                    sys.stderr.write(f"[Harness PreInvocation] Failed to write `{retro_file}`: {exc}\n")
+                    return False
+            return False
+    except (OSError, TimeoutError) as exc:
+        sys.stderr.write(
+            f"[Harness PreInvocation] Failed to lock `{retro_file}` ({type(exc).__name__}): {exc}\n"
+        )
+        return False
+
+
+def _evaluate_retro_advisory(
+    workspaces: Sequence[Path],
+    scan_text: str,
+    explicit_text: str,
+    matched: Sequence[Tuple[str, str, str]],
+    seen_turns: Dict[str, int],
+    *,
+    now_utc: Optional[datetime] = None,
+    snapshots: Optional[Sequence[Tuple[str, str, List[str], str]]] = None,
+    commit: bool = True,
+    pending_out: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[Tuple[str, str]]:
+    """
+    Evaluates workspace `MISTAKES.md` unreviewed incident accumulation (`>= 3` new dated entries
+    since last `/retro`, or unreviewed `HANDOFF.md` `Status: [COMPLETE]` with `>= 1` unreviewed
+    incident). Returns `(_RetroAdvisory.KEY, user_markdown)` for `0`-token operator delivery
+    (`systemMessage: ""`), or `None` when silent, throttled, latched, missing/corrupt, or
+    explicitly invoking `/retro` / `$retro`.
+    """
+    _ = matched  # Watermark updates require explicit `/retro` or `$retro` tokens, never loose prose hints.
+    is_retro_invocation = _has_explicit_slash_command(explicit_text, ("retro",))
+    if not is_retro_invocation and _RetroAdvisory.KEY in seen_turns:
+        return None
+
+    ws_snaps = list(snapshots) if snapshots is not None else _RetroAdvisory.collect_snapshots(workspaces)
+    if not ws_snaps:
+        return None
+
+    if now_utc is None:
+        now = datetime.now(timezone.utc)
+    elif now_utc.tzinfo is None:
+        now = now_utc.replace(tzinfo=timezone.utc)
+    else:
+        now = now_utc.astimezone(timezone.utc)
+    now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if is_retro_invocation:
+        wm_payload: Dict[str, Any] = {
+            "kind": "watermark",
+            "now_iso": now_iso,
+            "updates": [(ws_key, digests, complete_tag) for ws_key, _ws_name, digests, complete_tag in ws_snaps],
+        }
+        if commit:
+            _commit_retro_advisory_state(wm_payload)
+        elif pending_out is not None:
+            pending_out.append(wm_payload)
+        return None
+
+    retro_file = state_dir() / "retro_advisory.json"
+    if commit:
+        try:
+            with file_lock(retro_file, timeout=HOOK_LOCK_TIMEOUT):
+                ledger_ok, ledger = _read_ledger_checked(retro_file)
+        except (OSError, TimeoutError) as exc:
+            sys.stderr.write(
+                f"[Harness PreInvocation] Failed to lock `{retro_file}` ({type(exc).__name__}): {exc}\n"
+            )
+            return None
+    else:
+        ledger_ok, ledger = _read_ledger_checked(retro_file)
+    if not ledger_ok:
+        sys.stderr.write(f"[Harness PreInvocation] Quarantine/read fallback on `{retro_file}`.\n")
+        return None
+
+    multi_ws = len(workspaces) > 1
+    is_tr = bool(_RetroAdvisory.TR_PROMPT_HINT_RE.search(scan_text))
+    for ws_key, ws_name, entry_digests, complete_tag in ws_snaps:
+        ws_rec = _RetroAdvisory.normalize_record(ledger.get(ws_key), ws_key)
+        reviewed = set(ws_rec.get("reviewed_digests") or ())
+        unreviewed = [d for d in entry_digests if d not in reviewed]
+        unreviewed_count = len(unreviewed)
+        if unreviewed_count == 0:
+            continue
+
+        triggered_by_count = unreviewed_count >= _RetroAdvisory.ENTRY_THRESHOLD
+        has_unreviewed_complete = bool(complete_tag) and complete_tag != ws_rec.get("reviewed_complete_tag")
+        triggered_by_complete = has_unreviewed_complete
+        if not (triggered_by_count or triggered_by_complete):
+            continue
+
+        effective_complete_tag = complete_tag if has_unreviewed_complete else ""
+        sig_payload = json.dumps(
+            {
+                "unreviewed": unreviewed[: _RetroAdvisory.MAX_REVIEWED_DIGESTS],
+                "complete": effective_complete_tag,
+            },
+            sort_keys=True,
+        )
+        current_sig = hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()[:16]
+        prev_sig = ws_rec.get("last_notified_sig")
+        prev_ts = _parse_iso_utc(ws_rec.get("last_notified_ts"))
+        if prev_sig == current_sig and prev_ts is not None:
+            age_s = (now - prev_ts).total_seconds()
+            if 0 <= age_s < _RetroAdvisory.COOLDOWN_SECONDS:
+                continue
+
+        notify_payload: Dict[str, Any] = {
+            "kind": "notify",
+            "ws_key": ws_key,
+            "sig": current_sig,
+            "now_iso": now_iso,
+            "now": now,
+        }
+        if commit:
+            if not _commit_retro_advisory_state(notify_payload):
+                return None
+        elif pending_out is not None:
+            pending_out.append(notify_payload)
+
+        ws_label = f" ({ws_name})" if multi_ws else ""
+        if triggered_by_count and not has_unreviewed_complete:
+            notice_md = (
+                f"[Retro Hatırlatıcı] MISTAKES.md{ws_label} içinde son /retro sonrasında {unreviewed_count} yeni kayıt birikti; "
+                "tekrarlayan örüntüleri taramak için uygun bir anda /retro çalıştırabilirsiniz."
+                if is_tr
+                else (
+                    f"[Retro Advisory] {unreviewed_count} new incident entries accumulated in MISTAKES.md{ws_label} since the "
+                    "last /retro; run /retro when convenient to review recurring patterns."
+                )
+            )
+        else:
+            notice_md = (
+                f"[Retro Hatırlatıcı] Kampanya tamamlandı ([COMPLETE]) ve MISTAKES.md{ws_label} içinde incelenmemiş "
+                f"{unreviewed_count} kayıt var; uygun bir anda /retro çalıştırabilirsiniz."
+                if is_tr
+                else (
+                    f"[Retro Advisory] Campaign marked [COMPLETE] with {unreviewed_count} unreviewed MISTAKES.md{ws_label} "
+                    "incident(s); run /retro when convenient."
+                )
+            )
+        return (_RetroAdvisory.KEY, notice_md)
+    return None
 
 def _acknowledge_interrupted_flight(workspace: Path, expected_seq: int, conv_id: str = "") -> None:
     """Marks the matching `"in_flight"` crash record as `"interrupted_notified"` without touching sibling records."""
@@ -3060,6 +3404,8 @@ def _collect_invocation_skill_hints(
         skill_candidates.append((-priority, table_idx, skill_name, rel_path, summary))
     if any(c[2] == "rustify" for c in skill_candidates):
         skill_candidates = [c for c in skill_candidates if not (c[2] == "rust-harden" and c[0] == 0)]
+    if any(c[2] == "game-engineering" for c in skill_candidates):
+        skill_candidates = [c for c in skill_candidates if not (c[2] == "vibecoder" and c[0] == 0)]
     if any(c[2] == "vibecoder" for c in skill_candidates) and not _HEAVY_WORKFLOW_PROSE_RE.search(scan_text):
         h_guards = getattr(_collect_invocation_skill_hints, "_harness_guards", None)
         has_gate_phrase = bool(h_guards and h_guards[0].search(scan_text))
@@ -3288,6 +3634,17 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
     matched: List[Tuple[str, str, str]] = []
     matched_routes: List[Tuple[str, str]] = []
     ctx_advisory: Optional[Tuple[int, str, str]] = None
+    retro_advisory: Optional[Tuple[str, str]] = None
+    pending_retro: List[Dict[str, Any]] = []
+    retro_snapshots: Optional[List[Tuple[str, str, List[str], str]]] = None
+    if workspaces and not is_aux_readonly and not is_short_or_continuation and not is_mid_turn:
+        try:
+            retro_snapshots = _RetroAdvisory.collect_snapshots(workspaces)
+        except Exception as exc:
+            sys.stderr.write(
+                f"[Harness PreInvocation] Non-fatal retro snapshot error ({type(exc).__name__}): {exc}\n"
+            )
+            retro_snapshots = None
     turn_cache: Dict[str, Any] = {}
     prompt_hash = hashlib.sha256(explicit_text.encode("utf-8")).hexdigest()[:12]
     current_sig = f"{step_idx}:{prompt_hash}"
@@ -3340,12 +3697,7 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                 serialized_fast: Dict[str, Any] = {k: seen_turns[k] for k in sorted(seen_turns)}
                 serialized_fast["__turn__"] = turn_num
                 serialized_fast["__last_sig__"] = last_sig
-                if conv_id in ledger:
-                    del ledger[conv_id]
-                ledger[conv_id] = serialized_fast
-                while len(ledger) > 50:
-                    oldest = next(iter(ledger))
-                    del ledger[oldest]
+                _put_bounded_lru(ledger, conv_id, serialized_fast, 50)
                 try:
                     atomic_write_json(hints_file, ledger)
                 except OSError as exc:
@@ -3436,6 +3788,29 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                     ctx_advisory = None
                 if ctx_advisory is not None:
                     new_keys.add(ctx_advisory[1])
+                if workspaces:
+                    try:
+                        if retro_snapshots is None:
+                            retro_snapshots = _RetroAdvisory.collect_snapshots(workspaces)
+                        if retro_snapshots:
+                            retro_advisory = _evaluate_retro_advisory(
+                                workspaces,
+                                scan_text,
+                                explicit_text,
+                                matched,
+                                seen_turns,
+                                snapshots=retro_snapshots,
+                                commit=False,
+                                pending_out=pending_retro,
+                            )
+                    except Exception as exc:
+                        sys.stderr.write(
+                            f"[Harness PreInvocation] Non-fatal retro advisory error ({type(exc).__name__}): {exc}\n"
+                        )
+                        retro_advisory = None
+                        pending_retro.clear()
+                    if retro_advisory is not None:
+                        new_keys.add(retro_advisory[0])
 
             new_keys |= {m[0] for m in matched} | {r[0] for r in matched_routes} | ctx_keys
             for key in new_keys:
@@ -3447,12 +3822,7 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                 serialized["__turn__"] = turn_num
                 serialized["__last_sig__"] = last_sig
                 # Bound ledger size to the 50 most recent conversations
-                if conv_id in ledger:
-                    del ledger[conv_id]
-                ledger[conv_id] = serialized
-                while len(ledger) > 50:
-                    oldest = next(iter(ledger))
-                    del ledger[oldest]
+                _put_bounded_lru(ledger, conv_id, serialized, 50)
                 try:
                     atomic_write_json(hints_file, ledger)
                 except OSError as exc:
@@ -3461,6 +3831,9 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
 
             if ctx_advisory is not None and not hints_persisted:
                 ctx_advisory = None
+            if retro_advisory is not None and not hints_persisted:
+                retro_advisory = None
+                pending_retro = [item for item in pending_retro if item.get("kind") != "notify"]
 
             if pending_acks and hints_persisted:
                 for ack_ws, ack_seq_val in pending_acks:
@@ -3514,7 +3887,14 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                 _turn_cache=turn_cache,
             )
 
-    if not recovery_msgs and not matched and not matched_routes and ctx_advisory is None:
+    for pending_item in pending_retro:
+        if pending_item.get("kind") == "watermark":
+            _commit_retro_advisory_state(pending_item)
+        elif pending_item.get("kind") == "notify":
+            if not _commit_retro_advisory_state(pending_item):
+                retro_advisory = None
+
+    if not recovery_msgs and not matched and not matched_routes and ctx_advisory is None and retro_advisory is None:
         return {}
 
     parts: List[str] = list(recovery_msgs)
@@ -3539,12 +3919,17 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
     inject_steps: List[Dict[str, Any]] = []
     if parts:
         inject_steps.append({"systemMessage": {"systemMessage": " ".join(parts)}})
+    user_md_notices: List[str] = []
     if ctx_advisory is not None and ctx_advisory[0] == 1:
+        user_md_notices.append(ctx_advisory[2])
+    if retro_advisory is not None:
+        user_md_notices.append(retro_advisory[1])
+    if user_md_notices:
         inject_steps.append(
             {
                 "systemMessage": {
                     "systemMessage": "",
-                    "metadata": {"user_markdown": ctx_advisory[2]},
+                    "metadata": {"user_markdown": "\n\n".join(user_md_notices)},
                 }
             }
         )

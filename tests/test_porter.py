@@ -554,6 +554,7 @@ class TestExportParityExtended(unittest.TestCase):
                 "MISTAKES.template.md",
                 "REPOSTATE.template.md",
                 "SECURITY_POSTURE.template.md",
+                "chisle.SKILL.template.md",
                 "procoder.SKILL.template.md",
                 "vulkan.SKILL.template.md",
             ],
@@ -569,6 +570,7 @@ class TestExportParityExtended(unittest.TestCase):
                     "MISTAKES.template.md",
                     "REPOSTATE.template.md",
                     "SECURITY_POSTURE.template.md",
+                    "chisle.SKILL.template.md",
                     "procoder.SKILL.template.md",
                     "vulkan.SKILL.template.md",
                 ):

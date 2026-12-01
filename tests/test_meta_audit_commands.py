@@ -74,13 +74,13 @@ class TestSlashCommandResolution(unittest.TestCase):
 
     def test_pass3_rejects_do_not_stop_as_deactivation_condition(self):
         (self.root / "skills" / "harness" / "references").mkdir(parents=True)
-        (self.root / "skills" / "harness" / "references" / "unlazy.md").write_text(
-            "# Unlazy\n\n## Mutual Exclusion\n"
-            "* Trigger exclusively on Tier 3 tasks alongside `harness`; do not stop until it is done.\n",
+        (self.root / "skills" / "harness" / "references" / "marathon.md").write_text(
+            "# Marathon\n\n## Mutual Exclusion\n"
+            "* Trigger exclusively on Tier 3 tasks alongside `harness`; do not stop marathon until it is done.\n",
             encoding="utf-8")
         engine = MetaAuditEngine(self.root)
         engine.pass3_directive_collision_and_mutex()
-        warnings = [f for f in engine.findings if "unlazy" in f.target]
+        warnings = [f for f in engine.findings if "marathon" in f.target]
         self.assertEqual(len(warnings), 1)
         self.assertIn("deactivation", warnings[0].message)
 

@@ -303,7 +303,6 @@ class TestAntigravityV232ModelAndBuiltinSeed(unittest.TestCase):
         for rel_doc in (
             "skills/harness/references/multi-agent-orchestration.md",
             "skills/harness/references/marathon.md",
-            "skills/harness/references/unlazy/references/dispatch.md",
         ):
             doc_txt = (REPO_ROOT / rel_doc).read_text(encoding="utf-8")
             with self.subTest(doc=rel_doc):

@@ -69,7 +69,7 @@ class TestFableW3SkillsAndAgents(unittest.TestCase):
         from porter.frontmatter import parse_frontmatter
         from scripts.meta_audit import MetaAuditEngine
 
-        explicit_only = {"audit", "retro", "chisle", "upstream-auditor"}
+        explicit_only = {"audit", "data-analysis", "database-migrations", "renew", "retro", "upstream-auditor"}
         auto_routed_sample = {"harness", "diagnosing-bugs", "refactoring", "sweetspot", "ui-refinery"}
 
         for name in sorted(explicit_only):

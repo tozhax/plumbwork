@@ -142,7 +142,7 @@ PLUGIN_CATALOG: Dict[str, PluginSpec] = {
         suggested_prompts=(
             "Audit this UI component and CSS for visual slop, mobile overflow, and WCAG AA contrast",
             "Scan this draft documentation or landing copy for synthetic AI markers and rewrite cleanly",
-            "Prototype a self-contained single-file HTML interactive tool or game using /vibecoder",
+            "Prototype a self-contained single-file HTML interactive tool or creative sandbox using /vibecoder",
         ),
         extra_files=(("DESIGN.md", "skills/ui-refinery/references/DESIGN.md"),),
         mcp_server_name="contrast",

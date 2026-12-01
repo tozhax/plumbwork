@@ -191,7 +191,7 @@ class TestAgyHooksFacadeParity(unittest.TestCase):
 
         skill_hints = agy_hooks.SKILL_HINTS
         eco_hints = agy_hooks.ECOSYSTEM_ROUTING_HINTS
-        self.assertGreaterEqual(len(skill_hints), 34)
+        self.assertGreaterEqual(len(skill_hints), 32)
         self.assertGreaterEqual(len(eco_hints), 6)
         for s_name, s_rel, s_rx, s_summary in skill_hints:
             self.assertIsInstance(s_name, str)

@@ -420,6 +420,17 @@ Before delivering any UI work, evaluate against the 4 delivery blocks. Every ite
 
 ---
 
+## Code-Comment Hygiene (`/code-comments`)
+
+Apply alongside the core Delivery Gate on UI tasks—or standalone on non-UI files and `harness` §3.A active-diff polish (skipping the UI Delivery Gate, Three Dials, and `ui-refinery/audit-*.md` file output)—when cleaning or reviewing code comments (`GEMINI.md` Rule 18 scope guardrail: modify comments **only** within the active diff or files explicitly targeted by the user; never alter executable code, identifiers, imports, formatting, or unrelated comments outside scope):
+
+- **Strip Comments That Add Nothing (R-31):** Remove decorative ASCII/box banners and ALL CAPS dividers (`// === AUTH ===`), comments that restate the next line or signature (`// Initialize count`, signature-echo JSDoc), step-by-step workflow narration (`// Step 1: Validate`), empty category labels (`// Main logic`, `// Note: This is important`), vague placeholders (`// TODO: Improve this`), decorative emoji (`// ✅`, `// 🚀`), and habitual block end markers (`} // end if`).
+- **Keep Comments Concise and Natural:** Cut over-explained multi-line rationales down to one line (two at most only when the second adds a distinct fact) in short, sentence-case developer voice; prefer one comment per logical block over line-by-line narration. Keep platform traps, silent-failure constraints, protocol rules, and active ticket/CVE workarounds; drop narrative version history.
+- **Preserve Real Information (Never Strip):** Always retain comments explaining business logic/intent, architectural decisions, security considerations, performance trade-offs, concurrency behavior, protocol details, API contracts, workarounds, edge cases/assumptions, licensing/legal notices, public API docstrings, doctest `>>>` blocks, and machine-interpreted directives (`// SAFETY:`, `// INFALLIBLE:`, `//go:build`, `//go:embed`, `# -*- coding:`, targeted `# noqa: <code>`, `@ts-expect-error`).
+- **Checklist (All Must Pass):** Every comment adds non-obvious information (`R-31`), avoids banners/restatements/narration/empty labels/vague TODOs/emoji/end markers, stays one-to-two concise sentence-case lines per logical block, and leaves all executable code untouched.
+
+---
+
 ## On-Demand Deep-Dive Modules (`references/` & `scripts/`)
 
 Load only the specific reference module needed for the active task:
@@ -428,7 +439,6 @@ Load only the specific reference module needed for the active task:
 - **WCAG AA Contrast & Keyboard A11y (`/a11y-check`):** [references/human-a11y.md](./references/human-a11y.md) + `~/.gemini/config/skills/ui-refinery/scripts/contrast-check.py` & `~/.gemini/config/skills/ui-refinery/scripts/contrast-mcp.py`
 - **Mobile Overflow & Tap Targets (`/mobile-layout`):** [references/layoutmobile.md](./references/layoutmobile.md) + `~/.gemini/config/skills/ui-refinery/scripts/check_ui_matrix.py` (optional Python Playwright)
 - **Native Mobile UI (SwiftUI / UIKit / Compose / RN / Flutter):** [references/native-mobile.md](./references/native-mobile.md) (plus optional pinned `unslop-anything` `v3.2.0` pre-scan)
-- **Code-Comment Hygiene (`/code-comments`):** [references/code-comments.md](./references/code-comments.md)
 - **Kinetic Showcase Motion — `MOTION 3` (`/motion-physics`):** [references/motion-physics.md](./references/motion-physics.md) (`references/motion-physics/assets/`, `references/motion-physics/references/`, `references/motion-physics/templates/`)
 
 

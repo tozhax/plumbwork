@@ -470,7 +470,7 @@ def read_json_strict(path: Path) -> Any:
         return None
     try:
         return json.loads(text)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         raise CorruptStateError(f"{path} is not valid JSON ({e})") from e
 
 

@@ -53,30 +53,6 @@
         "ui-refinery"
       ]
     },
-    "Chisle": {
-      "repo": "JayPokale/Chisle",
-      "branch": "main",
-      "last_synced_commit": "2f927e7",
-      "target_skills": [
-        "chisle"
-      ]
-    },
-    "unlazy": {
-      "repo": "Leonxlnx/unlazy",
-      "branch": "main",
-      "last_synced_commit": "1667149",
-      "target_skills": [
-        "skills/harness/references/unlazy.md"
-      ]
-    },
-    "silk-design": {
-      "repo": "bendrape1-byte/silk-design",
-      "branch": "main",
-      "last_synced_commit": "0f530f0",
-      "target_skills": [
-        "skills/ui-refinery/references/motion-physics.md"
-      ]
-    },
     "everything-claude-code": {
       "repo": "affaan-m/everything-claude-code",
       "branch": "main",

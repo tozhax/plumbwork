@@ -27,10 +27,10 @@ back, and a file it could not check is never reported as clean.
 
 - **Activation:** EXCLUSIVELY when the repository contains a `.procoder/` directory, an `AGENTS.md`
   mandates procoder, or the user explicitly invokes procoder inside a `.procoder/` workspace.
-- **Relationship with `harness`, `unlazy`, `marathon`, and `vibecoder`:** procoder replaces the harness Tier 3 scaffolding (sprint chain in `.procoder/` instead
-  of `tasks.md`/`HANDOFF.md` or `.unlazy/` depth tree) while keeping every harness verification gate; it is never combined with `unlazy`, `marathon`, or `vibecoder`.
+- **Relationship with `harness`, `marathon`, and `vibecoder`:** procoder replaces the harness Tier 3 scaffolding (sprint chain in `.procoder/` instead
+  of `tasks.md`/`HANDOFF.md`) while keeping every harness verification gate; it is never combined with `marathon` or `vibecoder`.
 - **Deactivation:** ends when the work leaves the `.procoder/` repository or the user says "stop procoder";
-  an active `chisle` mode suspends procoder ceremonies.
+  an active opt-in `chisle` mode suspends procoder ceremonies.
 
 ## The contract
 

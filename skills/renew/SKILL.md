@@ -1,5 +1,6 @@
 ---
 name: renew
+disable-model-invocation: true
 description: >-
   Generational legacy software and classic game modernization, runtime/UI porting, and unbuildable codebase revival
   preserving domain behavior and save/file compatibility. Invoke with /renew or on "eski programı/oyunu yenile",

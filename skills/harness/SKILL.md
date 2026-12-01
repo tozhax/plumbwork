@@ -2,9 +2,9 @@
 name: harness
 description: >-
   Autonomous engineering harness, computational verification gates, artifact lifecycle (spec/plan/tasks/ADR),
-  poka-yoke design, seam test design, dependency upgrades, multi-window marathon planning, and Tier-3 Depth Tree
-  execution. Invoke with /harness, /verify, /gate, /run-gate, /marathon, /unlazy, /adr, /mistake-proofing,
-  /dependency-upgrade, or /test-design. Not for zero-spec single-file HTML discovery prototypes (use 'vibecoder').
+  poka-yoke design, seam test design, dependency upgrades, and multi-window marathon planning. Invoke with /harness,
+  /verify, /gate, /run-gate, /marathon, /adr, /mistake-proofing, /dependency-upgrade, or /test-design. Not for
+  zero-spec single-file HTML discovery prototypes (use 'vibecoder').
 ---
 
 # Harness: Autonomous Software Engineering Scaffolding & Verification Gate
@@ -33,7 +33,7 @@ Classify every task into one operational tier before writing code:
   * *Scope:* >8 files, cross-system architectural migrations, schema redesigns, or authentication protocol overhauls.
   * *Procedure:* Run all Tier 2 gates plus `deep-grill` and an ADR (`~/.gemini/config/skills/harness/references/adr.md`).
   * *Verification:* Verify call-graph reachability and dispatch all 7 independent code auditors before delivery (plus `meta-auditor` on harness governance changes).
-  * *Deep Fan-Out:* Use `~/.gemini/config/skills/harness/references/unlazy.md` (Depth Tree) or opt-in `~/.gemini/config/templates/procoder.SKILL.template.md` in `.procoder/` repos.
+  * *Multi-Window & Opt-In:* Use `~/.gemini/config/skills/harness/references/marathon.md`, `native_swarm` (§5.F), or opt-in `~/.gemini/config/templates/procoder.SKILL.template.md`.
 * **Vertical Slices & Target Verification:**
   * Deliver narrow, end-to-end demoable slices within one context window.
   * Verify exact target service, bound port, and database/environment instance before editing or migrating.
@@ -118,7 +118,7 @@ Review the full diff across four passes before running final gates:
 1. **Completeness Pass:** Every scoped requirement and `AC-1..N` is implemented with zero stubs or deferred items.
 2. **Domain & Seam Review Pass:** Verify public seam contracts, types, and boundary invariants (`~/.gemini/config/skills/harness/references/mistake-proofing.md`).
 3. **Defect & Resilience Hunt Pass:** Hunt unhandled edge cases, silent error swallowing, race conditions, and resource leaks.
-4. **Surgical Polish Pass:** Verify naming clarity, comment hygiene (`~/.gemini/config/skills/ui-refinery/references/code-comments.md`), and zero unrelated edits (`GEMINI.md` Rule 18).
+4. **Surgical Polish Pass:** Verify naming clarity, comment hygiene (`~/.gemini/config/skills/ui-refinery/SKILL.md` `/code-comments`), and zero unrelated edits (`GEMINI.md` Rule 18).
 
 ### B. Sequential Verification Pipeline
 
@@ -165,6 +165,7 @@ Maintain four aligned artifacts for Tier 2/3 tasks:
 * **Opt-In Root Ledgers:** Create only when requested (`~/.gemini/config/templates/REPOSTATE.template.md`, `~/.gemini/config/templates/DECISIONS.template.md`, `~/.gemini/config/templates/ARCHITECTURE.template.md`).
 * **Opt-In Security Template:** Create `SECURITY_POSTURE.md` only on request (`~/.gemini/config/templates/SECURITY_POSTURE.template.md`).
 * **Opt-In Domain Templates:** Copy `~/.gemini/config/templates/vulkan.SKILL.template.md` or `~/.gemini/config/templates/procoder.SKILL.template.md` to `.agents/skills/` on request.
+* **Opt-In Presentation Template:** Copy `~/.gemini/config/templates/chisle.SKILL.template.md` (`chisle`) to `.agents/skills/` when terse response formatting is desired.
 * **`tasks.md`:** Workspace-root execution checklist with quad-classified items and `## Authorized Test Modifications`.
 * **`walkthrough.md`:** Delivery record with `Deviations`, `Not verified`, `Surprises`, and `Follow-ups`.
 * **`HANDOFF.md`:** Written from `~/.gemini/config/templates/HANDOFF.template.md` for Rule 13 or `marathon` boundaries.
@@ -261,19 +262,18 @@ Full contracts, role specs, and swarm mechanics: [references/multi-agent-orchest
 * **First Production Version from a `vibecoder` Prototype:**
   * Treat promotion as Tier 3 regardless of file count (optionally via `~/.gemini/config/skills/harness/references/marathon.md`).
   * Read `PRODUCT.md` (or embedded `<script type="application/json" id="vibecoder-promotion-spec">` Section 1F), surface implicit choices in `AC-1..N`, and enforce `ui-refinery` Delivery Gate.
-  * For `"mode": "game"` prototypes, co-load `~/.gemini/config/skills/game-engineering/SKILL.md` and `~/.gemini/config/skills/media-studio/SKILL.md` when external audio or sprite assets are added.
+  * For legacy `"mode": "game"` prototypes (new games use `game-engineering`), co-load `~/.gemini/config/skills/game-engineering/SKILL.md` and `~/.gemini/config/skills/media-studio/SKILL.md` for external assets.
 
 ---
 
 ## 7. Triggers, Invocations & Reference Modules
 
-* **Slash Commands:** `/harness`, `/verify`, `/gate`, `/run-gate`, `/marathon`, `/unlazy`, `/adr`, `/mistake-proofing`, `/dependency-upgrade`, `/test-design`.
+* **Slash Commands:** `/harness`, `/verify`, `/gate`, `/run-gate`, `/marathon`, `/adr`, `/mistake-proofing`, `/dependency-upgrade`, `/test-design`.
 * **Natural Language Triggers:** `Run the verification gate`, `Apply harness discipline`, `Verify tests and types before completing`.
 * **On-Demand Reference Modules (`~/.gemini/config/skills/harness/references/`):**
   * **Context Hygiene, Artifacts & Multi-Skill Recipes (`§1`, `§4`):** [references/context-and-artifacts.md](./references/context-and-artifacts.md)
   * **Multi-Agent Orchestration, Pre-Flight Audits & Swarm Topology (`§5`):** [references/multi-agent-orchestration.md](./references/multi-agent-orchestration.md)
   * **Multi-Window Planning (`/marathon`):** [references/marathon.md](./references/marathon.md)
-  * **Tier-3 Depth Tree & Gate Ledgers (`/unlazy`):** [references/unlazy.md](./references/unlazy.md)
   * **Architecture Decision Records (`/adr`):** [references/adr.md](./references/adr.md)
   * **Poka-Yoke Design (`/mistake-proofing`):** [references/mistake-proofing.md](./references/mistake-proofing.md)
   * **Poka-Yoke Catalogs:** [mistake-proofing-hazards.md](./references/mistake-proofing-hazards.md), [mistake-proofing-languages.md](./references/mistake-proofing-languages.md)

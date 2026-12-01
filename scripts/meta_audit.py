@@ -42,7 +42,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-MODE_SKILLS = ("chisle", "marathon", "unlazy", "vibecoder")
+MODE_SKILLS = ("marathon", "vibecoder")
 KNOWN_EXTERNAL_MD = {
     "AGENTS.md", "CLAUDE.md", "CODEX.md", "CONVENTIONS.md", "RULES.md", "GATES.md", "HANDOFF.md",
     "tasks.md", "plan.md", "PLAN.md", "implementation_plan.md", "walkthrough.md", "SKILL.md",
@@ -1628,12 +1628,16 @@ class MetaAuditEngine:
     # ------------------------------------------------------------------
     _CONSOLIDATED_MODE_SKILL_PATHS = {
         "marathon": "skills/harness/references/marathon.md",
-        "unlazy": "skills/harness/references/unlazy.md",
+    }
+    _OPT_IN_MODE_TEMPLATE_PATHS = {
+        "chisle": "templates/chisle.SKILL.template.md",
+        "procoder": "templates/procoder.SKILL.template.md",
     }
 
     def pass3_directive_collision_and_mutex(self) -> None:
         name = "Pass 3 (Directive Collision & Mutex)"
         skills_dir = self.repo_root / "skills"
+        mode_targets: List[Tuple[str, Path, str]] = []
         for skill in MODE_SKILLS:
             resolved_skill = self._skill_md_path(skill)
             if resolved_skill is not None:
@@ -1658,6 +1662,12 @@ class MetaAuditEngine:
                         f"Restore '{rel_f}' or update _CONSOLIDATED_MODE_SKILL_PATHS in scripts/meta_audit.py.",
                     )
                 continue
+            mode_targets.append((skill, f, rel_f))
+        for tmpl_slug, tmpl_rel in self._OPT_IN_MODE_TEMPLATE_PATHS.items():
+            tmpl_f = self.repo_root / tmpl_rel
+            if tmpl_f.is_file():
+                mode_targets.append((tmpl_slug, tmpl_f, tmpl_rel))
+        for skill, f, rel_f in mode_targets:
             content = self._read_text(f)
             section = re.search(r"(?ims)^#+\s*mutual exclusion[^\n]*\n(.*?)(?=^#+\s|\Z)", content)
             body = section.group(1) if section else ""
@@ -1680,7 +1690,7 @@ class MetaAuditEngine:
         thresholds = {}
         from porter.manifest import _read_constitution_text
 
-        for rel in ("GEMINI.md", "rules/plumbwork-constitution.md", "skills/harness/SKILL.md", "skills/harness/references/unlazy.md", "skills/unlazy/SKILL.md"):
+        for rel in ("GEMINI.md", "rules/plumbwork-constitution.md", "skills/harness/SKILL.md"):
             p = self.repo_root / rel
             if p.is_file():
                 doc_txt = (
@@ -2072,6 +2082,17 @@ class MetaAuditEngine:
                         "`DEFAULT_MODEL_COMPACTION_CEILINGS` in `guard/upstream.py` diverges from `upstream_state.seed.json`",
                         "Keep `DEFAULT_MODEL_COMPACTION_CEILINGS` synchronized with `skills/upstream-auditor/upstream_state.seed.json`.",
                     )
+                watcher_path = self.repo_root / "skills" / "upstream-auditor" / "scripts" / "upstream_watcher.py"
+                if watcher_path.is_file():
+                    watcher_src = self._read_text(watcher_path)
+                    if "prune_retired_tracked_repositories" not in watcher_src:
+                        self._add(
+                            "WARNING",
+                            name,
+                            "skills/upstream-auditor/scripts/upstream_watcher.py",
+                            "`upstream_watcher.py` does not share `prune_retired_tracked_repositories` from `guard.upstream`",
+                            "Import `prune_retired_tracked_repositories` from `guard.upstream` to avoid retired-repo list drift.",
+                        )
             except Exception as exc:
                 self._add(
                     "CRITICAL",

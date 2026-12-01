@@ -1273,6 +1273,7 @@ CONSOLIDATED_SKILL_SLUGS: Tuple[str, ...] = (
     "visualizer",
     "security-review",
     "procoder",
+    "chisle",
 )
 
 RELOCATED_SKILL_SCRIPTS: Dict[str, str] = {

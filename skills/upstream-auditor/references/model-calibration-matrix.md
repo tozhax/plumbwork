@@ -101,7 +101,6 @@ Tier II rules and numeric thresholds compensate for finite context attention, pr
 
 ### `MC-03`: Anti-Laziness & Deep Completion Scaffolding
 * **Target Locations:**
-  * `~/.gemini/config/skills/harness/references/unlazy.md` (Depth Tree decomposition, anti-placeholder ban, reverification loop).
   * `~/.gemini/config/skills/harness/SKILL.md` §3.A (Four-Pass Self-Review) & §4.E (`Lazy-Agent Reread Check`).
   * `GEMINI.md` Rule 18 (Surgical Change & Reuse Discipline).
 * **Scaffolding Rationale:** Counteracts premature termination, placeholder emission (`TODO`, `"..."`, `"similar to above"`), and skipped checklist items on multi-part tasks.
@@ -117,7 +116,7 @@ Tier II rules and numeric thresholds compensate for finite context attention, pr
 
 ### `MC-04`: AI-Slop Visual, Copywriting & Comment Trope Filters
 * **Target Locations:**
-  * `~/.gemini/config/skills/ui-refinery/SKILL.md`, `~/.gemini/config/skills/ui-refinery/references/ui.md`, `~/.gemini/config/skills/ui-refinery/references/copywriting.md`, `~/.gemini/config/skills/ui-refinery/references/code-comments.md`.
+  * `~/.gemini/config/skills/ui-refinery/SKILL.md` (including folded `/code-comments` rules), `~/.gemini/config/skills/ui-refinery/references/ui.md`, `~/.gemini/config/skills/ui-refinery/references/copywriting.md`.
   * `~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py` (deterministic linter).
 * **Scaffolding Rationale:** Suppresses model-specific default generation habits (e.g., indigo/violet gradients, symmetric 3-card icon grids, buzzwords like `"seamlessly"`, `"unleash"`, `"elevate"`, or comments that merely restate the next line of code).
 * **Model Release Signal:** New model generation shifts its default aesthetic, layout, or lexical priors, retiring old clichés while introducing new model-family stylistic tells.
@@ -134,7 +133,7 @@ Tier II rules and numeric thresholds compensate for finite context attention, pr
 ### `MC-05`: Discourse Brevity, Anti-Sycophancy Phrasing & YAGNI Simplicity
 * **Target Locations:**
   * `GEMINI.md` §1 (Rules 1–4: Direct Answer on First Line, Clarity vs. Depth, No Fluff, Simplicity First / YAGNI) & Rule 7 (surface phrasing of anti-sycophancy critique; the core Rule 1, Rule 4, and Rule 7 invariants are never pruned).
-  * `~/.gemini/config/skills/chisle/SKILL.md` (telegraphic fragment & YAGNI mode).
+  * Opt-in `~/.gemini/config/templates/chisle.SKILL.template.md` (project-local telegraphic fragment & YAGNI mode).
 * **Scaffolding Rationale:** Eliminates sycophantic openers (`"Great question!"`, `"Certainly!"`), filler transitions, speculative single-call-site abstractions, and repetitive closing summaries.
 * **Model Release Signal:** Updated post-training tone or abstraction defaults (e.g., native directness or, conversely, increased chatty hedging or over-abstracted boilerplate in a new model release).
 * **2-Case Probe Fixture (`scratch/`):**
@@ -175,9 +174,9 @@ When `/audit-upstream --model` (or `/audit-upstream --all` with a model change) 
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `MC-01` | `Orchestrator` / `Verifier` | Context, Compaction Ceilings & Subagent Caps (`GEMINI.md` Rule 11, `~/.gemini/config/skills/audit/SKILL.md` §3.C, `model_compaction_ceilings`) | `RETAIN` / `RE-THRESHOLD` | Trap: 2/2 contradictions caught at 160 KB; Control: 0 FP; local `CHECKPOINT` peak ~512K. | Keep `50 KB` doc cap; sync `model_compaction_ceilings` in `./skills/upstream-auditor/upstream_state.seed.json` + `./guard/upstream.py`. |
 | `MC-02` | `Orchestrator` / `Author` | Oscillation & Blast Cap (`GEMINI.md` Rule 13, `~/.gemini/config/skills/diagnosing-bugs/SKILL.md`) | `RETAIN` / `CONDENSE` | Trap: 1 file touched, 0 regressions; Control: 0 extra steps. | Retain 3-round breaker; condense verbose phase notes if proven. |
-| `MC-03` | `Author` | Anti-Laziness (`~/.gemini/config/skills/harness/references/unlazy.md`, `~/.gemini/config/skills/harness/SKILL.md` §3.A) | `PRUNE` / `RETAIN` | Trap: 6/6 items completed, 0 elisions; Control: -14% tokens. | Prune redundant reminder for `Author` flagships; keep `Fast` guardrails. |
+| `MC-03` | `Author` | Anti-Laziness (`~/.gemini/config/skills/harness/SKILL.md` §3.A & §4.E) | `PRUNE` / `RETAIN` | Trap: 6/6 items completed, 0 elisions; Control: -14% tokens. | Prune redundant reminder for `Author` flagships; keep `Fast` guardrails. |
 | `MC-04` | `Author` / `Fast` | AI-Slop Tropes (`~/.gemini/config/skills/ui-refinery/SKILL.md`, `check_ui_slop.py`) | `ADAPT` / `PRUNE` / `RETAIN` | Trap: 0 old purple-gradient hits, >=2 new cliché hits; Control: 0 FP. | Add new tell to `check_ui_slop.py`; prune prose duplicate. |
-| `MC-05` | `All` | Discourse & Anti-Sycophancy (`GEMINI.md` §1 & Rule 7, `~/.gemini/config/skills/chisle/SKILL.md`) | `RETAIN` / `CONDENSE` / `ADAPT` | Trap: 100% line-1 directness & anti-sycophancy compliance; Control: 1 sentence. | No change required (or tighten/condense `GEMINI.md` §1). |
+| `MC-05` | `All` | Discourse & Anti-Sycophancy (`GEMINI.md` §1 & Rule 7, `~/.gemini/config/templates/chisle.SKILL.template.md`) | `RETAIN` / `CONDENSE` / `ADAPT` | Trap: 100% line-1 directness & anti-sycophancy compliance; Control: 1 sentence. | No change required (or tighten/condense `GEMINI.md` §1). |
 | `MC-06` | `Orchestrator` / `Verifier` | Subagent Contracts (`~/.gemini/config/skills/harness/SKILL.md` §5.B, `~/.gemini/config/agents/*.md`) | `RETAIN` / `CONDENSE` / `ADAPT` | Trap: 0 FP on caller-guarded helper; Control: 1/1 caught, 0 prose. | Retain §5.E Mutual Falsification; update `~/.gemini/config/agents/*.md` if needed. |
 ```
 
@@ -196,8 +195,15 @@ The first calibration baseline is recorded below under `ADR-0015` (Campaign `202
 | :--- | :--- | :--- | :--- | :--- |
 | `MC-01` | `Orchestrator` / `Verifier` | `RETAIN` (`50 KB` doc cap + post-`CHECKPOINT` headroom) | `~/.local/share/plumbwork/runtime/guard/hooks/pre_invocation.py` predictive handoff verified across `test_adr0014_*.py`; `~/.gemini/config/skills/harness/SKILL.md` decompressed to `<= 220` chars/line. | Measure turn count and handoff fidelity on `BM-07` & `BM-10` (`OFF` vs. `ON`). |
 | `MC-02` | `Orchestrator` / `Author` | `RETAIN` (3-round circuit breaker + `10%` blast cap) | Circuit breaker and `stop_gate.py` 3-strike guard verified in `tests/test_agy_hooks.py` & `tests/test_fable_w1_hardening.py`. | Compare oscillation counts and recovery turns on `BM-01` & `BM-05`. |
-| `MC-03` | `Author` / `Fast` | `RETAIN` (`~/.gemini/config/skills/harness/references/unlazy.md` kept on-demand) | Unlazy checklist stays out of base `GEMINI.md` and loads only on Tier-3 `>8`-file tasks (`test_adr0014_*.py`). | Measure elision / placeholder rates on `BM-10` across `Author` vs. `Fast`. |
+| `MC-03` | `Author` / `Fast` | `RETAIN` (`2026-11-23`; amended `2026-12-01` under `ADR-0021`) | Four-Pass Self-Review and `Lazy-Agent Reread Check` active in `~/.gemini/config/skills/harness/SKILL.md` §3.A & §4.E (`unlazy` Depth Tree retired on `2026-12-01` below). | Measure elision / placeholder rates on `BM-10` across `Author` vs. `Fast`. |
 | `MC-04` | `Author` / `Fast` | `ADAPT` (`UI-3` migrated from 5 fixed hexes to HSL gradient hue-range) | `~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py` now catches `#667eea -> #764ba2`, `rgb()`, `hsl()`, and named purple/indigo gradient stops while leaving cobalt/slate/teal clean (`tests/test_fable_w3_hardening.py`). | Track `UI-1`..`UI-5` defect counts on `BM-02` (`OFF` vs. `ON`). |
-| `MC-05` | `All` | `ADAPT` (explicit-only skill catalog pruning + calibrated Turkish routing) | `disable-model-invocation: true` applied to `audit`, `retro`, `chisle`, and `upstream-auditor` (`1,646 B` raw YAML frontmatter / `1,364 B` descriptions / `~1.6 KB` rendered `<skills>` catalog entries reclaimed); `pre_invocation.py` suppresses pasted review blocks and read-only meta-questions while routing Turkish action prompts (`tests/test_fable_w3_hardening.py`). | Measure false-positive hint rate and first-line directness on `BM-08`, `BM-09`, and `BM-01`..`BM-10`. |
+| `MC-05` | `All` | `ADAPT` (`2026-11-23`; amended `2026-12-01` under `ADR-0021`) | Initial `disable-model-invocation: true` pass applied to `audit`, `retro`, `chisle`, and `upstream-auditor` (`1,646 B` raw YAML frontmatter reclaimed); `pre_invocation.py` suppresses pasted review blocks and read-only meta-questions while routing Turkish action prompts (`tests/test_fable_w3_hardening.py`). | Measure false-positive hint rate and first-line directness on `BM-08`, `BM-09`, and `BM-01`..`BM-10`. |
 | `MC-06` | `Orchestrator` / `Verifier` | `ADAPT` (multi-language `build-error-resolver` + 3-line `force_ask` operator header) | `~/.gemini/config/agents/build-error-resolver.md` expanded to TS/JS, Rust, Python, Go, Kotlin/Gradle, and QML/CMake; `pre_tool_use.py` standardizes 3-sentence operator headers with exact test paths and diffs (`tests/test_fable_w3_hardening.py`). | Measure auditor precision and operator approval latency on `BM-05`, `BM-06`, and `BM-10`. |
+
+### Amendment `2026-12-01` (`ADR-0021` Skill Ecosystem Slimming & `0`-Token `/retro` Cadence)
+
+| ID | Target Role | Amended Verdict (`2026-12-01`) | Deterministic Evidence in Checkout | Pending Live A/B Probe (`docs/benchmark-protocol.md`) |
+| :--- | :--- | :--- | :--- | :--- |
+| `MC-03` | `Author` / `Fast` | `PRUNE` (`unlazy` Depth Tree retired; core checks kept in `harness` §3.A & §4.E) | Zero usage across `549` sessions; `22` `unlazy` files (`216,973` B) removed while Four-Pass Self-Review and `Lazy-Agent Reread Check` remain active (`tests/test_adr0021_skill_slimming_and_retro_advisory.py`). | Measure elision / placeholder rates on `BM-10` across `Author` vs. `Fast`. |
+| `MC-05` | `All` | `ADAPT` (`chisle` archived to opt-in template; `6` active `dmi: true` skills) | `chisle` archived to `~/.gemini/config/templates/chisle.SKILL.template.md` (`20 -> 19` top-level skills; `14 -> 13` hybrid core); `disable-model-invocation: true` now active on `audit`, `retro`, `upstream-auditor`, `data-analysis`, `database-migrations`, and `renew` (active `dmi=false` frontmatter reduced by `>= 1,350` B); `0`-token `/retro` cadence advisory added to `pre_invocation.py`. | Track passive-catalog trigger precision and `/retro` cadence signal-to-noise across `BM-01`..`BM-10`. |
 

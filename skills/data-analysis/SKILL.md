@@ -1,5 +1,6 @@
 ---
 name: data-analysis
+disable-model-invocation: true
 description: >-
   Data science, statistical analysis, exploratory data analysis, and Jupyter notebook (.ipynb) verification: row-count
   accounting, train/test anti-leakage, baseline-first modeling, and honest chart scaling. Invoke with /data-analysis or

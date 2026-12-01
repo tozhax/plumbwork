@@ -604,14 +604,20 @@ class TestPass1BHooksAndWorkflowSandbox(SandboxCase):
             self.assertIn("injectSteps", res, phrase)
             self.assertIn("`sweetspot`", res["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-        # Prototype prompt matching both 2d game & oyun prototipi must co-route vibecoder and game-engineering (H-17)
+        # Game prototype prompts now delegate exclusively to game-engineering (ADR-0021), while creative sandboxes route to vibecoder
         res_proto = agy_hooks.handle_pre_invocation(
             {"conversationId": "vibe-suppress-1", "prompt": "Tarayıcıda çalışan 2d oyun ve oyun prototipi tasarlayalım."}
         )
         self.assertIn("injectSteps", res_proto)
         msg = res_proto["injectSteps"][0]["systemMessage"]["systemMessage"]
-        self.assertIn("`vibecoder`", msg)
         self.assertIn("`game-engineering`", msg)
+        self.assertNotIn("`vibecoder`", msg)
+
+        res_sandbox = agy_hooks.handle_pre_invocation(
+            {"conversationId": "vibe-sandbox-1", "prompt": "Etkileşimli kum havuzu ve tek dosya HTML prototip üret."}
+        )
+        self.assertIn("injectSteps", res_sandbox)
+        self.assertIn("`vibecoder`", res_sandbox["injectSteps"][0]["systemMessage"]["systemMessage"])
 
 
 class TestPass1CStopBoundaryConcurrencyAndScanners(SandboxCase):

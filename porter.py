@@ -241,7 +241,7 @@ def cmd_import(args: argparse.Namespace) -> int:
 
     if target_type == "skill" and name.lower() in CONSOLIDATED_SKILL_SLUGS and not args.overwrite:
         print(
-            f"Error: skill '{name}' overlaps a consolidated ADR-0009 / archived ADR-0014 skill slug. Use --overwrite to force import.",
+            f"Error: skill '{name}' overlaps a consolidated ADR-0009 / archived ADR-0014 / ADR-0021 skill slug. Use --overwrite to force import.",
             file=sys.stderr,
         )
         return 1

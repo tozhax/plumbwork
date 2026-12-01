@@ -1,13 +1,18 @@
 ---
 name: chisle
-disable-model-invocation: true
+license: MIT
 description: >-
-  Maximum-efficiency dev mode: terse zero-fluff prose and YAGNI/ladder-first code decisions. Trigger: /chisle;
-  deactivate: "stop chisle" / "normal mode". Use EXCLUSIVELY on "chisle mode", "activate chisle", "chislify", or
-  /chisle; not for multi-window planning (use 'harness' marathon) or single-file prototypes (use 'vibecoder').
+  Opt-in project-local maximum-efficiency dev mode: terse zero-fluff prose and YAGNI/ladder-first code decisions.
+  Copy to .agents/skills/chisle/SKILL.md when desired. Trigger: /chisle; deactivate: "stop chisle" / "normal mode".
+  Use EXCLUSIVELY on "chisle mode", "activate chisle", "chislify", or /chisle; not for multi-window planning (use
+  'harness' marathon) or single-file prototypes (use 'vibecoder').
 ---
 
 # Chisle
+
+> **Upstream Attribution (MIT):** Adapted from [JayPokale/Chisle](https://github.com/JayPokale/Chisle) (MIT License, Copyright (c) 2026 Jay Pokale), modified for this harness. Full license notices ship in `THIRD_PARTY_NOTICES.md`.
+
+Copy this portable template to `.agents/skills/chisle/SKILL.md` in repositories where you want opt-in telegraphic prose and YAGNI/ladder-first code compression. Keep `templates/chisle.SKILL.template.md` opt-in so unrelated repositories incur zero global skill-catalog overhead.
 
 Maximum signal and minimum noise: write less, ship less, mean more.
 
@@ -17,12 +22,12 @@ Active on every response. No drift back to verbose over-building. Still active i
 Off only when one of the deactivation triggers in the next section occurs. One mode: no levels to pick.
 
 ## Mutual Exclusion and Mode Precedence
-- **Activation (Trigger):** `/chisle` or the explicit chisle keywords in the description (`"chisle mode"`, `"activate chisle"`, `"chislify"`).
+- **Activation (Trigger):** `"/chisle"` or the explicit chisle keywords in the description (`"chisle mode"`, `"activate chisle"`, `"chislify"`).
 - **Scope of priority:** chisle governs prose compression and YAGNI/ladder-first code minimality (`GEMINI.md` Rule 4) within the active scope. It never
   overrides the `harness` verification gates, locked Acceptance Criteria (`AC-1..N`), the Tier 2/3 artifact requirements (`implementation_plan.md`, `tasks.md`) of `GEMINI.md`, Rule 5/8's Delivery Block, or Rule 2's demand for
   depth on architectural and root-cause questions.
-- **Suspend Scaffolding Ceremony:** While `chisle` is active, `unlazy` (Depth Tree) and opt-in project-local `procoder` (`~/.gemini/config/templates/procoder.SKILL.template.md`) sprint ceremonies are suspended. Tier 2/3 `implementation_plan.md` and `tasks.md` remain mandatory, written in terse bullet form; produce the minimal working diff.
-- **Deactivation (single definition):** "stop chisle", `/chisle off`, an explicit `/unlazy` invocation (unlazy supersedes chisle), or "normal mode" (which resets `chisle` presentation/prose style to standard `harness` prose without canceling an active `marathon` or `unlazy` execution ledger unless explicitly named).
+- **Suspend Scaffolding Ceremony:** While `chisle` is active, opt-in project-local `procoder` (`~/.gemini/config/templates/procoder.SKILL.template.md`) sprint ceremonies are suspended. Tier 2/3 `implementation_plan.md` and `tasks.md` remain mandatory, written in terse bullet form; produce the minimal working diff.
+- **Deactivation (single definition):** `"stop chisle"`, `"/chisle off"`, or `"normal mode"` (which resets `chisle` presentation/prose style to standard `harness` prose without canceling an active `marathon` execution ledger unless explicitly named).
 
 ## Relationship with Engineering Harness
 Chisle is an efficiency, terse communication, and YAGNI code filter; it is NOT an execution scaffold that replaces verification gates.
@@ -134,6 +139,6 @@ Never lazy about understanding. Ladder shortens solution, never the reading.
 
 ## Boundaries
 
-Code/commits/PRs: write normal. "stop chisle" or "normal mode": revert. Level persists until changed or session end.
+Code/commits/PRs: write normal. `"stop chisle"`, `"/chisle off"`, or `"normal mode"`: revert. Mode persists until deactivated or session end.
 
 Shortest path to done. Fewest words to say it.

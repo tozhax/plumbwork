@@ -353,6 +353,37 @@ class _FenceStripper(_LazyRegex):
 
 _FENCE_RE = _FenceStripper(r"(?ms)^[ \t]{0,3}(`{3,}(?!`)|~{3,}(?!~)).*?^[ \t]{0,3}\1[ \t]*$")
 
+
+def _strip_html_comments(text: str, repl: str = " ") -> str:
+    """Linear-time HTML comment stripper (`<!-- ... -->`) avoiding O(N^2) regex backtracking on unclosed openers."""
+    if not text or "<!--" not in text:
+        return text
+    out: List[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        start = text.find("<!--", pos)
+        if start == -1:
+            out.append(text[pos:])
+            break
+        end = text.find("-->", start + 4)
+        if end == -1:
+            out.append(text[pos:])
+            break
+        out.append(text[pos:start])
+        if repl:
+            out.append(repl)
+        pos = end + 3
+    return "".join(out)
+
+
+def _put_bounded_lru(ledger: Dict[str, Any], key: str, value: Any, max_entries: int = 50) -> None:
+    """Upserts `key` as the most-recent entry in `ledger` and evicts oldest entries beyond `max_entries`."""
+    ledger.pop(key, None)
+    ledger[key] = value
+    while len(ledger) > max_entries:
+        del ledger[next(iter(ledger))]
+
 _PASTED_RE = _LazyRegex(r"(?s)<pasted_content\b[^<>]*>.*?</pasted_content[^<>]*>")
 
 _INLINE_CODE_RE = _LazyRegex(r"`[^`\n]+`")
@@ -743,18 +774,67 @@ def _is_auxiliary_readonly_context(payload: Dict[str, Any], cleaned_prompt: str 
         return True
     return False
 
-def _read_ledger_checked(path: Path, *, quarantine: bool = True) -> Tuple[bool, Dict[str, Any]]:
-    """Reads a JSON dict ledger, optionally quarantining corrupt state, and reports whether inspection succeeded."""
+def _read_ledger_checked(
+    path: Path,
+    *,
+    quarantine: bool = True,
+    max_bytes: int = 2 * 1024 * 1024,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Reads a bounded non-symlink JSON dict ledger, optionally quarantining corrupt state, and reports whether inspection succeeded."""
     try:
-        data = read_json_strict(path)
-    except (CorruptStateError, UnicodeDecodeError):
+        path_str = os.fspath(path)
+        if "\x00" in path_str:
+            return False, {}
+        lst = os.lstat(path_str)
+    except FileNotFoundError:
+        return True, {}
+    except (OSError, TypeError, ValueError):
+        return False, {}
+    if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+        return False, {}
+    if lst.st_size > max_bytes:
         if quarantine:
             move_aside(path, tag="corrupt")
         return False, {}
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(path_str, flags)
+    except FileNotFoundError:
+        return True, {}
+    except (OSError, TypeError, ValueError):
+        return False, {}
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            return False, {}
+        fh = os.fdopen(fd, "rb")
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return False, {}
+    try:
+        with fh:
+            raw_bytes = fh.read(max_bytes + 1)
     except OSError:
         return False, {}
-    if data is None:
-        return True, {}
+    if len(raw_bytes) > max_bytes:
+        if quarantine:
+            move_aside(path, tag="corrupt")
+        return False, {}
+    try:
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except (ValueError, RecursionError, UnicodeDecodeError):
+        if quarantine:
+            move_aside(path, tag="corrupt")
+        return False, {}
     if not isinstance(data, dict):
         if quarantine:
             move_aside(path, tag="corrupt")

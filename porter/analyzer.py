@@ -36,21 +36,25 @@ _CONSOLIDATED_SKILL_DESCRIPTIONS: Dict[str, Tuple[str, str]] = {
     "copy-polish": ("ui-refinery", "Copywriting, tone, de-AI prose rewrites, and synthetic markers (consolidated into ui-refinery)"),
     "a11y-check": ("ui-refinery", "Accessibility, WCAG AA contrast verification, and component states (consolidated into ui-refinery)"),
     "mobile-layout": ("ui-refinery", "Mobile layout, horizontal overflow, tap targets, and responsive reflow (consolidated into ui-refinery)"),
-    "code-comments": ("ui-refinery", "Code-comment hygiene removing generic AI-slop comments (consolidated into ui-refinery)"),
+    "code-comments": ("ui-refinery", "Code-comment hygiene removing generic AI-slop comments (folded into ui-refinery SKILL.md per ADR-0021)"),
     "motion-physics": ("ui-refinery", "Kinetic motion, smooth-scrolling, fluid typography, and MOTION 3 toolkit (consolidated into ui-refinery)"),
     "marathon": ("harness", "Multi-window goal planning, window partitioning, and HANDOFF.md orchestration (consolidated into harness)"),
-    "unlazy": ("harness", "Tier-3 deep completion engine, Depth Tree, and acceptance gates (consolidated into harness)"),
+    "unlazy": ("harness", "Retired Tier-3 Depth Tree engine (retired per ADR-0021; superseded by harness, marathon, and native_swarm)"),
     "architecture-decision-records": ("harness", "Architecture Decision Records in docs/adr/ for Tier 3 decisions (consolidated into harness)"),
     "mistake-proofing": ("harness", "Poka-yoke compile/parse-time interface and state-machine design (consolidated into harness)"),
     "dependency-upgrade": ("harness", "Behavior-preserving dependency, framework, and runtime version upgrades (consolidated into harness)"),
     "test-design": ("harness", "Seam-based test design, independent expected values, and boundary mocks (consolidated into harness)"),
-    "visualizer": ("technical-writing", "Architecture, flow, state-machine, and journey diagrams via Mermaid or generative_ui (consolidated into technical-writing)"),
+    "visualizer": ("technical-writing", "Architecture, flow, state-machine, and journey diagrams via Mermaid or generative_ui (folded into technical-writing SKILL.md per ADR-0021)"),
     "security-review": ("audit", "Pre-deployment security verification checklist for secrets, headers, and transport boundaries (consolidated into audit)"),
 }
 _ARCHIVED_SKILL_TEMPLATES: Dict[str, Tuple[str, str]] = {
     "procoder": (
         "procoder.SKILL.template.md",
         "Project-local .procoder/ sprint, backlog, and commit-gate workflow (archived as opt-in templates/procoder.SKILL.template.md per ADR-0014)",
+    ),
+    "chisle": (
+        "chisle.SKILL.template.md",
+        "Opt-in project-local terse zero-fluff prose and YAGNI/ladder-first dev mode (archived as opt-in templates/chisle.SKILL.template.md per ADR-0021)",
     ),
 }
 

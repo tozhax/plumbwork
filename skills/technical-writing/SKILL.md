@@ -54,11 +54,24 @@ When authoring release notes or `CHANGELOG.md` entries:
 
 ## 5. Architecture, Flow & State-Machine Visualization (`/visualizer`)
 
-When diagramming specifications, codebases, state loops, or user journeys (`--arch`, `--code`, `--flow`, `--spec`, `--loop`, `--journey`), load [references/visualizer.md](./references/visualizer.md) to select the matching Mermaid or isolated `generative_ui` lens.
+Choose what to draw, not everything. Rendering belongs to Mermaid (simple cases) or the built-in `generative_ui` skill (interactive cases); this section selects the lens, grounding, grouping, and medium:
+
+| Lens | Question it answers | Typical inputs | Flag |
+|---|---|---|---|
+| **Structure** | What are the parts and what depends on what? | architectures, module/import graphs, data models | `--arch`, `--code` |
+| **Flow** | In what order do things happen for one trigger? | request lifecycles, pipelines, CI/CD | `--flow` |
+| **State & rules** | Under which condition does the system move to which state? | specs, permission/pricing rules, game or growth loops | `--spec`, `--loop` |
+| **Journey** | What does a user action trigger behind the screen? | onboarding, checkout, report generation | `--journey` |
+
+- **Lens Selection:** Pick one primary lens (at most one secondary). Without a flag, infer the lens from the user's question, state it in one line, and offer the others.
+- **Grounding:** For `--code`, never infer dependencies from memory; run a small scratch AST/import scan in `<appDataDir>/brain/<conversation-id>/scratch/` (or inline stdout) emitting the real graph as JSON—never leaving temp files in the repository—and draw from that data. For specs, cite the clause behind every node, state, and transition; mark uncited rules as assumptions.
+- **Readability Defaults:** Aim for `<= 9` top-level nodes per view (group larger systems into `4–7` expandable clusters; keep flat only for strictly linear pipelines). Give each node a short title plus one tag, move details into a side panel or list below, and encode semantic meaning only with WCAG AA contrast (`DESIGN.md`).
+- **Medium Selection:** Use Mermaid (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, `erDiagram`) for simple single-scenario views (`<= 9` nodes); hand multi-scenario or C4/spec-simulator views to `generative_ui` (respecting `GEMINI.md` Rule 15c widget-isolation limits, or falling back to grouped multi-diagram Mermaid / standalone inline SVG on exported hosts without `generative_ui`); never use generated raster images for logical diagrams where labels and arrows must be exact.
+- **Delivery:** State the lens and scope in one line, deliver the diagram, and list anything deliberately omitted or assumed (plus cluster names when the system was grouped).
 
 ## 6. Delivery Checklist
 
-Before delivering technical documentation, verify:
+Before delivering technical documentation (standalone in-chat `/visualizer` diagrams follow §5 Delivery above and skip file-based Diataxis and `synthetic-markers <file>` checks), verify:
 - [ ] Each section follows a single Diataxis mode (Tutorial, How-To, Reference, or Explanation) without mode mixing.
 - [ ] Every documented CLI flag, configuration key, and function signature was verified against the codebase source of truth.
 - [ ] Code snippets and structured configuration blocks were executed or syntax-parsed, or declared under `Not verified` (`GEMINI.md` Rule 8).

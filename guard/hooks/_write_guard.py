@@ -30,6 +30,7 @@ from .common import (
     _read_bounded_markdown_checked,
     _read_ledger_checked,
     _repo_root,
+    _strip_html_comments,
     file_lock,
     subprocess,
 )
@@ -40,7 +41,6 @@ _HANDOFF_COMPLETE_STATUS_RE = _LazyRegex(
 _HANDOFF_ANY_STATUS_RE = _LazyRegex(
     r"(?im)^[^\S\r\n]*(?:[-*•][^\S\r\n]+)?(?:\*\*Status:\*\*|\*\*Status\*\*:|Status:)[^\S\r\n]*(\S.*?)[^\S\r\n]*$"
 )
-_AUTH_HTML_COMMENT_RE = _LazyRegex(r"(?s)<!--.*?-->")
 _EDIT_TARGET_KEYS: Tuple[str, ...] = (
     "TargetContent",
     "Target",
@@ -108,7 +108,7 @@ def _old_auth_has_only_parsed_entries(old_text: str, old_auth: set[str], tb_cls:
                     seg = part.strip()
                     if seg and tb_cls._extract_authorized_path(seg) not in old_auth:
                         return False
-        body = _AUTH_HTML_COMMENT_RE.sub("", match.group(2) or "")
+        body = _strip_html_comments(match.group(2) or "", repl="")
         for raw_line in body.splitlines():
             stripped = raw_line.strip()
             if not stripped:

@@ -369,7 +369,7 @@ class ManifestEngine:
         if is_installed_hybrid_root(self.harness_root):
             raise ValueError(
                 f"Refusing to regenerate canonical .harness/manifest.json from installed hybrid profile "
-                f"'{self.harness_root}' (only 14 core skills sit under skills/). Run 'python3 porter.py manifest' "
+                f"'{self.harness_root}' (only 13 core skills sit under skills/). Run 'python3 porter.py manifest' "
                 "from the canonical source checkout, or refresh installed assets via 'python3 install.py --plugins' / "
                 "'plumb-guard init --plugins'."
             )
@@ -458,7 +458,7 @@ class ManifestEngine:
             except OSError:
                 return False
 
-        # 4. 14 Core Skills (and ensure zero shadowing copies of the 6 plugin-owned skills in skills/)
+        # 4. 13 Core Skills (and ensure zero shadowing copies of the 6 plugin-owned skills in skills/)
         committed_plugin_skills: Dict[str, Dict[str, Any]] = {}
         for skill in committed.get("skills") or []:
             if not isinstance(skill, dict):

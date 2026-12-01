@@ -171,8 +171,10 @@ def get_builtin_skills_list():
 from guard.upstream import (
     BUILTIN_CHECKSUM_RE as _BUILTIN_CHECKSUM_RE,
     MAX_COMPACTION_CEILING,
+    RETIRED_TRACKED_REPOSITORIES,
     _clean_compaction_ceilings,
     compute_seed_digest as _compute_seed_digest,
+    prune_retired_tracked_repositories as _prune_retired_tracked_repositories,
     read_builtin_bundle_checksum_checked as _guard_read_builtin_bundle_checksum_checked,
     short_checksum as _short_checksum,
 )
@@ -582,12 +584,13 @@ def _reconcile_with_seed(state: dict, seed: dict) -> bool:
         state_tracked[name] = merged
 
     if seed_tracked:
-        for retired_name, retired_repo in (("procoder", "azrtydxb/procoder"),):
-            if retired_name in state_tracked and retired_name not in seed_tracked:
-                retired_entry = state_tracked.get(retired_name)
-                if isinstance(retired_entry, dict) and str(retired_entry.get("repo", "")).strip() == retired_repo:
-                    state_tracked.pop(retired_name, None)
-                    tracked_changed = True
+        raw_pending_ref = state.get("pending_repo_updates")
+        if _prune_retired_tracked_repositories(
+            state_tracked,
+            seed_tracked,
+            raw_pending_ref if isinstance(raw_pending_ref, dict) else None,
+        ):
+            tracked_changed = True
 
     if seed_newer or seed_changed:
         raw_audit_ts = seed.get("last_audit_timestamp")

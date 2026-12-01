@@ -3,8 +3,8 @@ name: game-engineering
 description: >-
   Deterministic fixed-timestep game loop architecture, entity state machines, zero per-frame allocation, seeded
   procedural generation, and game feel ("juice") for 2D/3D web, canvas, and engine games. Invoke with /game-engineering
-  or on "oyun geliştir", "oyun motoru", "game loop", "canvas oyun", "fizik döngüsü". Not for zero-spec single-file UX
-  discovery interviews (use 'vibecoder') or profiling non-game software (use 'sweetspot').
+  or on "oyun geliştir", "oyun motoru", "game loop", "game prototype", "oyun prototipi", "canvas oyun", "fizik
+  döngüsü". Not for non-game single-file UX prototypes (use 'vibecoder') or non-game profiling (use 'sweetspot').
 ---
 
 # Game Engineering & Real-Time Interactive Simulation Discipline
@@ -14,7 +14,7 @@ description: >-
 Standard web CRUD habits break real-time games. Coupling physics to display refresh rates, allocating objects inside 60–120 Hz loops, scattering boolean flags (`isJumping && !isDead && isDashing`) across update handlers, leaking GPU/audio handles on scene transitions, and wrapping game HUDs in SaaS admin cards produce jittery, buggy prototypes. This skill enforces deterministic simulation architecture across two execution profiles, compile-time entity safety, asset verification, and tactile game feel ("juice").
 
 ### Execution Profiles (Select Before Implementation)
-* **Profile A — Web / `<canvas>` / WebGL / WebGPU:** Browser single-page apps, modular TypeScript games, or promoted `vibecoder` (`"mode": "game"`) builds. Enforces fixed-step `requestAnimationFrame` accumulators, `globalThis.__stepTick`, DOM/canvas separation, offline display fonts, and `check_ui_slop.py --mode game` on HTML/JSX/TSX/CSS layers.
+* **Profile A — Web / `<canvas>` / WebGL / WebGPU:** Browser single-page apps, modular TypeScript games, or single-file HTML game prototypes (including legacy pre-ADR-0021 promoted builds). Enforces fixed-step `requestAnimationFrame` accumulators, `globalThis.__stepTick`, DOM/canvas separation, offline display fonts, and `check_ui_slop.py --mode game` on HTML/JSX/TSX/CSS layers.
 * **Profile B — 3D & Native / Compiled Game Engines (Godot, Unity, Unreal, Bevy, SDL2/Raylib):** Map simulation determinism onto the engine's fixed tick hook (`_physics_process`, `FixedUpdate`, `FixedUpdate` schedule in Bevy, or explicit sub-stepping) while keeping core rules/math pure so headless simulation tests run without spawning a GPU window. HTML-only `check_ui_slop.py` does **not** scan native engine scripts (`.gd`, `.cs`, `.cpp`, `.rs`); verify engine UI legibility, input remapping, and explicit GPU/native resource disposal (`queue_free`, `Destroy`/`Dispose`, manual mesh/texture/shader/audio-buffer release on scene unload) directly in engine gates.
 
 ---
@@ -98,7 +98,7 @@ Before declaring any game or interactive simulation task complete, run the four 
    ```
    Zero `UI-1`–`UI-10` findings are permitted on delivery.
 4. **Type, Lint, Asset QC & Test Suite:** Pass the project's standard typecheck, lint, `media_qc.py` external asset checks (when applicable), and unit/headless simulation test gates with zero errors (`~/.gemini/config/skills/harness/SKILL.md` §3B).
-   * **Single-File Prototype Mode (`vibecoder`) Carve-Out:** When building a single-file HTML game prototype under `~/.gemini/config/skills/vibecoder/SKILL.md`, execute the `1,000+` tick invariant and state-transition checks via an ephemeral CLI one-liner or `<appDataDir>/brain/<conversation-id>/scratch/` probe against `globalThis.__stepTick` / `globalThis.stepTick` and run `check_ui_slop.py --mode game` without creating persisted unit test files or requiring multi-file `harness` §3B test suites.
+   * **Single-File HTML Game Prototype Carve-Out:** When building a single-file HTML game prototype under Profile A, execute the `1,000+` tick invariant and state-transition checks via an ephemeral CLI one-liner or `<appDataDir>/brain/<conversation-id>/scratch/` probe against `globalThis.__stepTick` / `globalThis.stepTick` and run `check_ui_slop.py --mode game` without creating persisted unit test files or requiring multi-file `harness` §3B test suites.
 5. **Cross-Engine Behavioral Equivalence (`rea-games` `v1.1.0` Protocol — Ports & Remakes):** When porting or recreating an existing game across engines or languages (co-loaded with `~/.gemini/config/skills/renew/SKILL.md` when modernizing legacy runtimes):
    * Pin rules, fixed tick rate, state transitions, and RNG draw order in a project-local `GAME.md` specification before porting.
    * Drive reference and target builds from an **external non-mutating harness** across `>= 1,000` ticks with a deterministic **fake clock (`dt`)** and a **recorded gameplay RNG draw tape** (raising fail-fast `RngTapeMismatch` with tick and draw index on draw-count or tape-exhaustion divergence), isolating particles, screenshake, and audio pitch variation onto a **separate cosmetic RNG stream** so visual polish never breaks simulation parity.

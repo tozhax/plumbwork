@@ -1,6 +1,7 @@
 ---
 name: database-migrations
-description: "Database schema and data migration best practices, rollbacks, and zero-downtime deployments across PostgreSQL, MySQL, and ORMs (Prisma, Drizzle, Kysely, Django, TypeORM, golang-migrate). Invoke on 'migration', 'alter table', 'schema migration', 'database rollback'. Not for exploratory dataset or notebook analysis (use 'data-analysis')."
+disable-model-invocation: true
+description: "Database schema and data migration best practices, rollbacks, and zero-downtime deployments across PostgreSQL, MySQL, and ORMs (Prisma, Drizzle, Kysely, Django, TypeORM, golang-migrate). Invoke with /database-migrations or on 'migration', 'alter table', 'schema migration', 'database rollback'. Not for exploratory dataset or notebook analysis (use 'data-analysis')."
 metadata:
   origin: ECC
 ---

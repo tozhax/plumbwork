@@ -463,14 +463,12 @@ def reconcile_state_with_seed(state: Dict[str, Any], seed: Dict[str, Any]) -> Tu
                         cur["target_skills"] = copy.deepcopy(seed_info["target_skills"])
                         changed = True
             if seed_repos:
-                for retired_name, retired_repo in (("procoder", "azrtydxb/procoder"),):
-                    if retired_name in state_repos and retired_name not in seed_repos:
-                        retired_entry = state_repos.get(retired_name)
-                        if isinstance(retired_entry, dict) and str(retired_entry.get("repo", "")).strip() == retired_repo:
-                            state_repos.pop(retired_name, None)
-                            if isinstance(pending, dict):
-                                pending.pop(retired_name, None)
-                            changed = True
+                if prune_retired_tracked_repositories(
+                    state_repos,
+                    seed_repos,
+                    pending if isinstance(pending, dict) else None,
+                ):
+                    changed = True
 
     tracked_schema_ok = not isinstance(seed_repos, dict) or isinstance(state.get("tracked_repositories"), dict)
     kpm_schema_ok = state.get("known_placeholder_models") is None or isinstance(
@@ -486,9 +484,68 @@ def reconcile_state_with_seed(state: Dict[str, Any], seed: Dict[str, Any]) -> Tu
     return state, changed
 
 
+RETIRED_TRACKED_REPOSITORIES: Tuple[Tuple[str, str], ...] = (
+    ("procoder", "azrtydxb/procoder"),
+    ("Chisle", "JayPokale/Chisle"),
+    ("unlazy", "Leonxlnx/unlazy"),
+    ("silk-design", "bendrape1-byte/silk-design"),
+)
+
+
+def _normalize_repo_slug(raw: Any) -> str:
+    """Normalizes GitHub `owner/repo` (stripping URL prefixes, trailing `/` and `.git`, casefolded)."""
+    if not isinstance(raw, str):
+        return ""
+    s = raw.strip()
+    for prefix in ("https://github.com/", "http://github.com/", "git@github.com:"):
+        if s.casefold().startswith(prefix):
+            s = s[len(prefix) :]
+            break
+    s = s.strip("/")
+    if s.casefold().endswith(".git"):
+        s = s[:-4]
+    return s.strip("/").casefold()
+
+
+def prune_retired_tracked_repositories(
+    state_repos: Dict[str, Any],
+    seed_repos: Dict[str, Any],
+    pending: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """
+    Prunes exact retired upstream repositories (matching key and normalized `owner/repo`
+    case-insensitively) plus orphaned retired `pending_repo_updates` entries while preserving
+    custom user repositories and custom forks.
+    """
+    if not seed_repos or not isinstance(state_repos, dict):
+        return False
+    seed_cf = {str(k).casefold() for k in seed_repos}
+    changed = False
+    for retired_name, retired_repo in RETIRED_TRACKED_REPOSITORIES:
+        retired_cf = retired_name.casefold()
+        if retired_cf in seed_cf:
+            continue
+        retired_repo_cf = _normalize_repo_slug(retired_repo)
+        for key in list(state_repos):
+            if str(key).casefold() != retired_cf:
+                continue
+            entry = state_repos.get(key)
+            if isinstance(entry, dict) and _normalize_repo_slug(entry.get("repo", "")) == retired_repo_cf:
+                state_repos.pop(key, None)
+                changed = True
+        if isinstance(pending, dict):
+            still_tracked = any(str(k).casefold() == retired_cf for k in state_repos)
+            if not still_tracked:
+                for pkey in list(pending):
+                    if str(pkey).casefold() == retired_cf:
+                        pending.pop(pkey, None)
+                        changed = True
+    return changed
+
+
 class UpstreamAuditorBridge:
     """
-    Proactively checks the 12 tracked community repositories and active model status
+    Proactively checks the 9 tracked community repositories and active model status
     without requiring LLM token expenditure.
     """
 
@@ -583,24 +640,6 @@ class UpstreamAuditorBridge:
                     "branch": "main",
                     "last_synced_commit": "f07c572",
                     "target_skills": ["ui-refinery"],
-                },
-                "Chisle": {
-                    "repo": "JayPokale/Chisle",
-                    "branch": "main",
-                    "last_synced_commit": "2f927e7",
-                    "target_skills": ["chisle"],
-                },
-                "unlazy": {
-                    "repo": "Leonxlnx/unlazy",
-                    "branch": "main",
-                    "last_synced_commit": "1667149",
-                    "target_skills": ["skills/harness/references/unlazy.md"],
-                },
-                "silk-design": {
-                    "repo": "bendrape1-byte/silk-design",
-                    "branch": "main",
-                    "last_synced_commit": "0f530f0",
-                    "target_skills": ["skills/ui-refinery/references/motion-physics.md"],
                 },
                 "everything-claude-code": {
                     "repo": "affaan-m/everything-claude-code",

@@ -288,8 +288,8 @@ class PorterBridge:
             if name in CONSOLIDATED_SKILL_SLUGS and not force:
                 return (
                     False,
-                    f"Ingestion rejected: skill '{name}' overlaps a consolidated ADR-0009 / archived ADR-0014 skill slug "
-                    "(use the parent reference module or opt-in templates/procoder.SKILL.template.md, or pass force=True to override).",
+                    f"Ingestion rejected: skill '{name}' overlaps a consolidated ADR-0009 / archived ADR-0014 / ADR-0021 skill slug "
+                    "(use the parent skill/reference or opt-in templates/procoder.SKILL.template.md / templates/chisle.SKILL.template.md, or pass force=True to override).",
                 )
             dest_dir = self.target_dir / "skills" / name
             dest_file = dest_dir / "SKILL.md"

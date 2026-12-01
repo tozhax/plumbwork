@@ -29,6 +29,7 @@ from guard.paths import HOOK_LOCK_TIMEOUT, is_safe_regular_subpath, is_within, s
 from .common import (
     MAX_STRIKES,
     WRITE_TOOL_NAMES,
+    _BENIGN_STDERR_REDIR_RE,
     _EMPTY_AUTH_TOKENS,
     _FENCE_RE,
     _HEX_OID_RE,
@@ -129,8 +130,38 @@ class _StopQualityRules:
     })
     TX_SHELL_WRITE_HINT_RE = _LazyRegex(
         r"(?:>>?|\b(?:sed|perl)\s+-[^\s]*i|\btee\b|\b(?:cp|mv|patch|install)\b|"
-        r"\bgit\s+(?:apply|checkout|cherry-pick|merge|revert)\b|\bpython3?(?:\.\d+)?\s+-c\b)"
+        r"\bgit\b[^\n;|&]*\b(?:apply|checkout|cherry-pick|merge|revert)\b|\bpython3?(?:\.\d+)?\s+-c\b)"
     )
+
+    @classmethod
+    def is_mutating_shell_command(cls, cmd_line: str) -> bool:
+        """
+        Returns True when `cmd_line` performs an unquoted shell mutation (or git worktree/history write).
+        Strips benign stderr/null redirections (`2>/dev/null`, `2>&1`) on the fast path, and lazily
+        reuses `_shell_guard._shell_has_unquoted_mutation` so pure read-only `python3 -c` diagnostics
+        and quoted `>` tokens do not trigger false `(shell source edit)` blocks.
+        """
+        if not cmd_line:
+            return False
+        cleaned = _BENIGN_STDERR_REDIR_RE.sub(" ", cmd_line)
+        if not cls.TX_SHELL_WRITE_HINT_RE.search(cleaned):
+            return False
+        from ._shell_guard import (
+            _GIT_GLOBAL_OPTS,
+            _QUOTED_SPAN_RE,
+            _shell_has_unquoted_mutation,
+            _strip_unquoted_shell_comments,
+        )
+
+        if _shell_has_unquoted_mutation(cmd_line):
+            return True
+        unquoted = _QUOTED_SPAN_RE.sub('"__QUOTED__"', _strip_unquoted_shell_comments(cleaned))
+        return bool(
+            re.search(
+                rf"\bgit(?:\.(?:exe|EXE))?{_GIT_GLOBAL_OPTS}\s+(?:apply|checkout|cherry-pick|merge|revert)\b",
+                unquoted,
+            )
+        )
     TX_BG_TASK_ID_RE = _LazyRegex(r"background\s+task\s+with\s+task\s+id:\s*(\S+)", re.IGNORECASE)
     TX_COMPLETED_TASK_ID_RE = _LazyRegex(r'Task\s+id\s+"([^"]+)"\s+finished', re.IGNORECASE)
     BG_COMPLETION_TOOLS = frozenset({"manage_task", "command_status"})
@@ -653,7 +684,7 @@ class _StopQualityRules:
                     not is_error_status
                     and diff_has_source_code
                     and cmd_line
-                    and cls.TX_SHELL_WRITE_HINT_RE.search(cmd_line)
+                    and cls.is_mutating_shell_command(cmd_line)
                 )
                 ver_kind = _classify_verification_command(cmd_line, strict_evidence=True) if not is_mutating_shell else ""
                 if ver_kind:

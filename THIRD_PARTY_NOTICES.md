@@ -9,9 +9,8 @@ licenses require. Adapted files may have been modified for this harness.
 
 | Upstream | License | Skills & Agents in this repository |
 |---|---|---|
-| [miqdadbadjuber/anti-slop](https://github.com/miqdadbadjuber/anti-slop) | MIT | `ui-refinery` (`skills/ui-refinery/SKILL.md`, `skills/ui-refinery/references/{code-comments,ui,human-a11y,copywriting,layoutmobile}.md`, `skills/ui-refinery/scripts/{contrast-check,contrast-mcp}.py`) |
-| [JayPokale/Chisle](https://github.com/JayPokale/Chisle) | MIT | `chisle` |
-| [Leonxlnx/unlazy](https://github.com/Leonxlnx/unlazy) | MIT | `harness` (`skills/harness/references/unlazy.md`) |
+| [miqdadbadjuber/anti-slop](https://github.com/miqdadbadjuber/anti-slop) | MIT | `ui-refinery` (`skills/ui-refinery/SKILL.md`, `skills/ui-refinery/references/{ui,human-a11y,copywriting,layoutmobile}.md`, `skills/ui-refinery/scripts/{contrast-check,contrast-mcp}.py`) |
+| [JayPokale/Chisle](https://github.com/JayPokale/Chisle) | MIT | `templates/chisle.SKILL.template.md` (opt-in project-local `chisle` template) |
 | [azrtydxb/procoder](https://github.com/azrtydxb/procoder) | Apache-2.0 | `templates/procoder.SKILL.template.md` (opt-in project-local `procoder` template) |
 | [bendrape1-byte/silk-design](https://github.com/bendrape1-byte/silk-design) | MIT | `ui-refinery` (`skills/ui-refinery/references/motion-physics.md`, `skills/ui-refinery/references/motion-physics/`) |
 | [affaan-m/everything-claude-code](https://github.com/affaan-m/everything-claude-code) | MIT | `database-migrations`, `harness` (`skills/harness/references/adr.md` & acceptance criteria), `audit` (`skills/audit/references/security-review.md`), `build-error-resolver`, `silent-failure-hunter` |
@@ -63,32 +62,6 @@ SOFTWARE.
 MIT License
 
 Copyright (c) 2026 Jay Pokale
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-## Leonxlnx/unlazy (MIT)
-
-```text
-MIT License
-
-Copyright (c) 2026 Leonxlnx
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

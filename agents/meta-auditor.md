@@ -40,7 +40,7 @@ You are an independent, specialized meta-consistency auditor for Plumbwork itsel
 - Are all template paths (`templates/*`) valid and present, and are body slash commands declared in YAML frontmatter?
 
 ### 3. Directive Collision & Mutex Matrix (Pass 3)
-- Do diverging modes (`chisle`, `vibecoder`, and `~/.gemini/config/skills/harness/references/{marathon,unlazy}.md` vs `harness`) each contain a `## Mutual Exclusion` section with an activation condition, a deactivation condition and the partner `harness`?
+- Do diverging modes (`vibecoder`, `~/.gemini/config/skills/harness/references/marathon.md`, and opt-in mode templates `templates/{chisle,procoder}.SKILL.template.md` vs `harness`) each contain a `## Mutual Exclusion` section with an activation condition, a deactivation condition and the partner `harness`?
 
 ### 4. Transpilation Parity (Porter: Pass 4)
 - Does every Porter emitter (Claude Code, Cursor, Universal `AGENTS.md` (used by Codex), Aider, Generic) reproduce every skill, support file and agent verbatim, with valid frontmatter and a fresh `.harness/manifest.json`?

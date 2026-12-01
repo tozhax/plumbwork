@@ -681,7 +681,7 @@ def cmd_init(args: argparse.Namespace) -> int:
                 if isinstance(pre_receipt, dict) and isinstance(pre_receipt.get("installed_plugins"), list)
                 else set()
             )
-            print(f"[DRY-RUN] copy 14 core skills & hybrid-rewritten governance assets from {source_dir} -> {target_dir}")
+            print(f"[DRY-RUN] copy 13 core skills & hybrid-rewritten governance assets from {source_dir} -> {target_dir}")
             for slug in sorted(PLUGIN_OWNED_SKILL_SLUGS):
                 old_skill = target_dir / "skills" / slug
                 if os.path.lexists(old_skill):
@@ -2470,12 +2470,12 @@ def build_parser() -> argparse.ArgumentParser:
     init_layout.add_argument(
         "--plugins",
         action="store_true",
-        help="Install Hybrid Layout: 14 core skills + 4 OS-locked Antigravity Plugin Packs under plugins/",
+        help="Install Hybrid Layout: 13 core skills + 4 OS-locked Antigravity Plugin Packs under plugins/",
     )
     init_layout.add_argument(
         "--flat-skills",
         action="store_true",
-        help="Install or revert to Flat Layout: all 20 canonical skills under skills/ and restore retired MCP entries",
+        help="Install or revert to Flat Layout: all 19 canonical skills under skills/ and restore retired MCP entries",
     )
     p.add_argument("--no-lock", action="store_true", help="Do not write-protect governance seams after initialization")
     p.add_argument("--uninstall", action="store_true", help="Remove ~/.gemini/config governance profile, hooks, and receipt-tracked entries")

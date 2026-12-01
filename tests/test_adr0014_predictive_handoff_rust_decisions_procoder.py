@@ -1537,7 +1537,7 @@ class TestW3ProcoderArchivalAndAdr0014(unittest.TestCase):
         self.assertFalse((REPO_ROOT / "skills" / "procoder").exists(), "skills/procoder/ must be removed")
         skill_mds = sorted((REPO_ROOT / "skills").glob("*/SKILL.md"))
         skill_names = [p.parent.name for p in skill_mds]
-        self.assertEqual(len(skill_names), 20, f"Expected 20 top-level skills, got {len(skill_names)}: {skill_names}")
+        self.assertEqual(len(skill_names), 19, f"Expected 19 top-level skills, got {len(skill_names)}: {skill_names}")
         self.assertNotIn("procoder", skill_names)
 
         total_fm_bytes = 0
@@ -1567,7 +1567,7 @@ class TestW3ProcoderArchivalAndAdr0014(unittest.TestCase):
         self.assertEqual(find_directives(tmpl_text), [])
 
         manifest = ManifestEngine(harness_root=REPO_ROOT).build_manifest(deterministic=True)
-        self.assertEqual(len(manifest.skills), 20)
+        self.assertEqual(len(manifest.skills), 19)
         self.assertIn("procoder.SKILL.template.md", manifest.templates)
         for target, emitter in EMITTERS.items():
             with self.subTest(target=target):
@@ -1680,9 +1680,9 @@ class TestW3ProcoderArchivalAndAdr0014(unittest.TestCase):
         eng.pass3_directive_collision_and_mutex()
         self.assertEqual(eng.findings, [], eng.findings)
 
-        # 3. Seed & guard/upstream fallback both carry 12 tracked_repositories without procoder
+        # 3. Seed & guard/upstream fallback both carry 9 tracked_repositories without procoder
         seed = json.loads(SEED_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(len(seed["tracked_repositories"]), 12)
+        self.assertEqual(len(seed["tracked_repositories"]), 9)
         self.assertNotIn("procoder", seed["tracked_repositories"])
 
         empty_cfg = self.root / "empty_cfg"
@@ -1697,7 +1697,7 @@ class TestW3ProcoderArchivalAndAdr0014(unittest.TestCase):
         ):
             fallback = guard_upstream.UpstreamAuditorBridge(target_dir=empty_cfg).load_state()
         self.assertEqual(fallback["tracked_repositories"], seed["tracked_repositories"])
-        self.assertEqual(len(fallback["tracked_repositories"]), 12)
+        self.assertEqual(len(fallback["tracked_repositories"]), 9)
 
         # 4. Legacy 9-repo ledger reconciliation prunes retired procoder (and pending_repo_updates) while keeping custom user repos
         legacy_state = {
@@ -1830,7 +1830,6 @@ class TestW3ProcoderArchivalAndAdr0014(unittest.TestCase):
             "docs/adr/README.md",
             "skills/harness/SKILL.md",
             "skills/harness/references/marathon.md",
-            "skills/harness/references/unlazy.md",
             "skills/harness/references/context-and-artifacts.md",
             "skills/upstream-auditor/SKILL.md",
             "agents/meta-auditor.md",

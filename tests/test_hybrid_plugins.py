@@ -921,9 +921,9 @@ class TestHybridInstallAndRoundTrip(_IsolatedHybridEnvMixin, unittest.TestCase):
             rc_hyb = harness_install.main(["--plugins"])
         self.assertEqual(rc_hyb, 0)
 
-        # Verify 14 core skills + custom skill only; 6 old plugin-owned skills moved to external backup
+        # Verify 13 core skills + custom skill only; 6 old plugin-owned skills moved to external backup
         installed_skills = {p.name for p in (self.cfg / "skills").iterdir() if p.is_dir()}
-        self.assertEqual(len(installed_skills - {"my-custom-skill"}), 14)
+        self.assertEqual(len(installed_skills - {"my-custom-skill"}), 13)
         self.assertIn("my-custom-skill", installed_skills)
         self.assertEqual(installed_skills & set(PLUGIN_OWNED_SKILL_SLUGS), set())
         receipt = json.loads((self.state / "install_receipt.json").read_text(encoding="utf-8"))
@@ -1023,7 +1023,7 @@ class TestHybridInstallAndRoundTrip(_IsolatedHybridEnvMixin, unittest.TestCase):
         self.assertEqual(rc_flat, 0)
 
         flat_skills = {p.name for p in (self.cfg / "skills").iterdir() if p.is_dir()}
-        self.assertEqual(len(flat_skills - {"my-custom-skill"}), 20)
+        self.assertEqual(len(flat_skills - {"my-custom-skill"}), 19)
         for slug in PLUGIN_OWNED_SKILL_SLUGS:
             self.assertIn(slug, flat_skills)
         for pack in PLUGIN_CATALOG:
@@ -2086,7 +2086,7 @@ class TestPorterAndMetaAuditHybridParity(_IsolatedHybridEnvMixin, unittest.TestC
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         exported_skills = {p.name for p in (export_dir / ".claude" / "skills").iterdir() if p.is_dir()}
-        self.assertEqual(len(exported_skills), 20)
+        self.assertEqual(len(exported_skills), 19)
         for slug in PLUGIN_OWNED_SKILL_SLUGS:
             self.assertIn(slug, exported_skills)
 
@@ -2155,7 +2155,7 @@ class TestPorterAndMetaAuditHybridParity(_IsolatedHybridEnvMixin, unittest.TestC
 
         analyzer = SuitabilityAnalyzer(self.cfg)
         repo_skills = {p.name.lower() for p in (REPO_ROOT / "skills").iterdir() if p.is_dir() and (p / "SKILL.md").is_file()}
-        self.assertEqual(len(repo_skills), 20)
+        self.assertEqual(len(repo_skills), 19)
         for slug in sorted(repo_skills):
             self.assertIn(slug, analyzer.known_skills, f"Missing skill `{slug}` in hybrid SuitabilityAnalyzer")
         for consolidated in (
@@ -3885,8 +3885,8 @@ class TestW3PlumbworkCutoverSeams(unittest.TestCase):
         from guard.plugins import PLUGIN_AUTHOR, PLUGIN_HOMEPAGE, PLUGIN_REPOSITORY
         from porter import __version__ as porter_version
 
-        self.assertEqual(guard_version, "3.2.2")
-        self.assertEqual(porter_version, "3.2.2")
+        self.assertEqual(guard_version, "3.2.3")
+        self.assertEqual(porter_version, "3.2.3")
         self.assertEqual(APP_NAME, "plumbwork")
         self.assertEqual(CONSTITUTION_RULE_REL, "rules/plumbwork-constitution.md")
         self.assertEqual(PLUGIN_REPOSITORY, "https://github.com/tozhax/plumbwork")

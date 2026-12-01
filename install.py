@@ -1553,12 +1553,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     layout_group.add_argument(
         "--plugins",
         action="store_true",
-        help="Install Hybrid Layout: 14 core skills + 4 OS-locked Antigravity Plugin Packs under plugins/",
+        help="Install Hybrid Layout: 13 core skills + 4 OS-locked Antigravity Plugin Packs under plugins/",
     )
     layout_group.add_argument(
         "--flat-skills",
         action="store_true",
-        help="Install or revert to Flat Layout: all 20 canonical skills under skills/ and restore retired MCP entries",
+        help="Install or revert to Flat Layout: all 19 canonical skills under skills/ and restore retired MCP entries",
     )
     parser.add_argument("--from-source", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--binary", action="store_true", help="Also install the checksum-verified standalone plumb-guard binary")
