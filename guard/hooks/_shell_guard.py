@@ -36,29 +36,28 @@ from .common import (
 _PY_INTERP_OPTS = r"(?:-(?![A-Za-z0-9]*[mc]\b)(?:[WXx]\s+\S+|\d+(?:\.\d+)?(?:-\d+)?|[A-Za-z0-9]+(?:=\S+)?)\s+)*"
 
 _SINGLE_WRAPPER_PAT = (
-    r"(?:[^\s;|&`]*/)?"
+    r"(?:[^\s;|&`=-][^\s;|&`=]*/)?"
     r"(?:"
-    r"timeout(?:\s+(?:-[ks]\s+\S+|--(?:signal|kill-after)(?:=\S+|\s+\S+)|-[A-Za-z0-9-]+))*\s+\d+(?:\.\d+)?[smhd]?|"
+    r"timeout(?:\s+(?:-[ks]\s+\S+|--(?:signal|kill-after)(?:=\S+|\s+\S+)|-(?!(?:[ks]|-(?:signal|kill-after))\b)[A-Za-z0-9-]+))*\s+\d+(?:\.\d+)?[smhd]?|"
     r"nice(?:\s+(?:-n\s+-?\d+|--adjustment(?:=-?\d+|\s+-?\d+)|-\d+))*|"
-    r"ionice(?:\s+(?:-[cnpt]\s+\S+|--[a-z-]+(?:=\S+|\s+\S+)|-[A-Za-z0-9]+))*|"
+    r"ionice(?:\s+(?:-[cnpPu]\s+\S+|--[a-z-]+(?:=\S+|\s+\S+)|-(?![cnpPu]\b)[A-Za-z0-9]+))*|"
     r"chrt(?:\s+-[A-Za-z0-9-]+)*(?:\s+\d+)?|"
-    r"taskset(?:\s+(?:-c\s+\S+|--cpu-list(?:=\S+|\s+\S+)|-[A-Za-z0-9]+))*\s+\S+|"
+    r"taskset(?:\s+(?!-c[0-9]|--cpu-list=)-[A-Za-z0-9-]+)*\s+(?:-c[0-9]\S*|--cpu-list=\S+|[^\s-]\S*)(?:\s+(?!-c[0-9]|--cpu-list=)-[A-Za-z0-9-]+)*|"
     r"stdbuf(?:\s+(?:-[ioe]\S*|--(?:input|output|error)(?:=\S+|\s+\S+)))+|"
     r"setsid(?:\s+-[A-Za-z0-9-]+)*|"
     r"nohup|"
     r"time(?:\s+-[pP])*|"
-    r"sudo(?:\s+(?:-[uUgCp]\s+\S+|--(?:user|group|chdir|other-user)(?:=\S+|\s+\S+)|-[A-Za-z0-9-]+))*|"
-    r"env(?:\s+(?:-[uC]\s+\S+|--(?:unset|chdir|split-string)(?:=\S+|\s+\S+)|-[A-Za-z0-9-]+|[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*))*|"
+    r"sudo(?:\s+(?:-[uUgCp]\s+\S+|--(?:user|group|chdir|other-user)(?:=\S+|\s+\S+)|-(?!(?:[uUgCp]|-(?:user|group|chdir|other-user))\b)[A-Za-z0-9-]+))*|"
+    r"env(?:\s+(?:-[uC]\s+\S+|--(?:unset|chdir|split-string)(?:=\S+|\s+\S+)|-(?!(?:[uC]|-(?:unset|chdir|split-string))\b)[A-Za-z0-9-]+))*|"
     r"exec(?:\s+(?:-a\s+\S+|-[cl]))*|"
     r"command(?:\s+-p)*(?!\s+-[A-Za-z]*[vV]\b)|"
-    r"xargs(?:\s+(?:-[IinLPsdE]\s*\S+|--[a-z-]+(?:=\S+|\s+\S+)|-[A-Za-z0-9]+))*"
+    r"xargs(?:\s+(?:(?-i:-[InLPsdE](?:\S+|\s+\S+)|-i\S*|-(?![IinLPsdE])[A-Za-z0-9]+)|--[a-z-]+(?:=\S+|\s+\S+)))*"
     r")"
 )
 
 _CMD_WRAPPER_PREFIX = (
-    rf"(?:{_SINGLE_WRAPPER_PAT}\s+)*"
-    r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*\s+)*"
-    rf"(?:{_SINGLE_WRAPPER_PAT}\s+)*"
+    rf"(?:{_SINGLE_WRAPPER_PAT}\s+"
+    r"|[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*\s+)*"
 )
 
 _SUBPARSER_OPTS = (
@@ -96,10 +95,8 @@ _GUARD_ADMIN_BODY = (
     rf"(?:(?:[^\s;|&`]*[/\\])?(?:python3?(?:\.\d+)?|py)(?:\.exe)?\s+{_PY_INTERP_OPTS}(?:-[A-Za-z0-9]*m\s+porter\b|(?:[^\s;|&`]*[/\\])?porter\.py)|(?:[^\s;|&`]*[/\\])?(?:porter\.py|(?:plumb-)?porter(?:\.(?:exe|cmd|bat|ps1))?)){_SUBPARSER_OPTS}\s+(?:stage\b|import\b[^\n;|&`]*\s--force\b)|"
     rf"(?:(?:[^\s;|&`]*[/\\])?(?:python3?(?:\.\d+)?|py)(?:\.exe)?\s+{_PY_INTERP_OPTS}(?:-[A-Za-z0-9]*m\s+scripts\.verify_invariants\b|(?:[^\s;|&`]*[/\\])?verify_invariants\.py)|(?:[^\s;|&`]*[/\\])?verify_invariants\.py)\b[^\n;|&`]*\s['\"]?--auth[a-z-]*(?:\b|=)|"
     r"(?:"
-    r"(?:env\s+(?:-[A-Za-z0-9-]+\s+)*)?"
-    r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*\s+)*"
     r"(?:PLUMBWORK_SHARE_DIR|PLUMB_GUARD_DATA_DIR|PLUMB_GUARD_STATE_DIR|ANTIGRAVITY_CONFIG_DIR|XDG_DATA_HOME|XDG_STATE_HOME)=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*"
-    rf"\s+(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*\s+)*{_CMD_WRAPPER_PREFIX}"
+    rf"\s+{_CMD_WRAPPER_PREFIX}"
     r"|"
     r"export(?:\s+--)?\s+"
     r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*\s+)*"
@@ -2903,6 +2900,11 @@ def _command_mutates_governance(cmd: str) -> bool:
             norm_extra_tgts.append(_normalize_shell_paths(exp_raw))
 
     norm_cmd_lower = norm_cmd.lower()
+    if sed_is_opaque or py_is_opaque:
+        for _op_raw in (var_exp_ro, re.sub(r"['\"]", "", var_exp_ro)):
+            raw_slash_cmd = _normalize_shell_paths(_op_raw.replace("\\\\", "/").replace("\\", "/"))
+            if raw_slash_cmd and raw_slash_cmd not in norm_extra_tgts:
+                norm_extra_tgts.append(raw_slash_cmd)
     extra_pairs = [(nt, nt.lower()) for nt in norm_extra_tgts]
     if not any(
         _root_in(tok, norm_cmd, norm_cmd_lower) or any(_root_in(tok, nt, ntl) for nt, ntl in extra_pairs)
@@ -3622,13 +3624,12 @@ class _FlightShellClassifier:
         "--debug", "--help", "--version",
     })
     _UNQUOTED_WIN_DRIVE_RE = re.compile(
-        r"(?:^|(?<=[\s;|&()<>`'\"=,\[]))"
+        r"(?:^|(?<=[\s;|&()<>`'\"=,\[{}]))"
         r"(?:"
         r"(?:(?:--?[A-Za-z0-9_-]+|[A-Za-z_][A-Za-z0-9_]*)=)*"
         r"|-[A-Za-z0-9]+"
-        r"|(?:-e)?[0-9$,~+!]*[wW]"
-        r"|s[/#|][^:\s;|&()'\"`]*[wW]"
-        r"|s:[^\s;|&()'\"`]*:[0-9gipIm]*[wW]"
+        r"|(?:-[A-Za-z]*e)?(?:[0-9$,~+!{}]*|/(?:\\[^\r\n]|\[[^\r\n\]]*\]|[^/\s;|&()<>'\"`\\\[])+/[IMim]*[0-9$,~+!{}]*)[wW]"
+        r"|(?:-[A-Za-z]*e)?(?:[0-9$,~+!{}]*|/(?:\\[^\r\n]|\[[^\r\n\]]*\]|[^/\s;|&()<>'\"`\\\[])+/[IMim]*[0-9$,~+!{}]*)s[^\s\\;|&()<>'\"`](?:\\[^\r\n]|[^\s;|&()<>'\"`\\])*[wW]"
         r")"
         r"(?P<winpath>[A-Za-z]:(?:[/\\]+[^\s;|&()<>'\"`{}$,\\]+)+)"
     )
@@ -3725,12 +3726,15 @@ class _FlightShellClassifier:
         return saw_ansi
 
     @classmethod
-    def _split_shlex_segments(cls, cmd: str) -> Optional[List[List[str]]]:
+    def _split_shlex_segments(cls, cmd: str, *, normalize_win: bool = True) -> Optional[List[List[str]]]:
         """Tokenizes `cmd` with POSIX `shlex(..., punctuation_chars='();<>|&\\n')` and `whitespace_split=True`."""
         import shlex
 
         pre_cleaned = _strip_benign_fd_null_redirections(_strip_unquoted_shell_comments(cmd))
-        cleaned, saw_ansi_c = cls._scan_win_drive_and_ansi_c(pre_cleaned, fail_on_ansi_c=True)
+        if normalize_win:
+            cleaned, saw_ansi_c = cls._scan_win_drive_and_ansi_c(pre_cleaned, fail_on_ansi_c=True)
+        else:
+            cleaned, saw_ansi_c = pre_cleaned, cls._has_unquoted_ansi_c_quote(pre_cleaned)
         if saw_ansi_c or cleaned is None:
             return None
         try:
@@ -3810,14 +3814,16 @@ class _FlightShellClassifier:
         i = 0
         n = len(script)
 
-        def _skip_delimited(pos: int, delim: str) -> int:
+        def _skip_delimited(pos: int, delim: str, *, allow_brackets: bool = True) -> int:
             in_bracket = False
             while pos < n:
                 ch = script[pos]
-                if ch == "\\" and pos + 1 < n:
+                if not in_bracket and ch == "\\" and pos + 1 < n:
                     pos += 2
                     continue
-                if ch == "[" and not in_bracket:
+                if not in_bracket and ch == delim:
+                    return pos + 1
+                if allow_brackets and not in_bracket and ch == "[":
                     in_bracket = True
                     pos += 1
                     if pos < n and script[pos] == "^":
@@ -3826,14 +3832,44 @@ class _FlightShellClassifier:
                         pos += 1
                     continue
                 if in_bracket:
+                    if ch == "\n":
+                        return -1
+                    if ch == "[" and pos + 1 < n and script[pos + 1] in (":", "=", "."):
+                        cls_ch = script[pos + 1]
+                        nl = script.find("\n", pos + 2)
+                        line_end = n if nl < 0 else nl
+                        end_cls = script.find(cls_ch + "]", pos + 2, line_end)
+                        if end_cls > pos + 2:
+                            inner_cls = script[pos + 2 : end_cls]
+                            valid_cls = (
+                                inner_cls.isascii() and inner_cls.isalpha()
+                                if cls_ch == ":"
+                                else (inner_cls == "]" or "]" not in inner_cls)
+                            )
+                            if valid_cls:
+                                pos = end_cls + 2
+                                continue
                     if ch == "]":
                         in_bracket = False
                     pos += 1
                     continue
-                if ch == delim:
-                    return pos + 1
                 pos += 1
             return -1
+
+        def _mark_opaque() -> Tuple[bool, List[str]]:
+            if "\x00OPAQUE" not in targets:
+                targets.append("\x00OPAQUE")
+            return True, targets
+
+        def _emit_cmd_targets(body: str) -> None:
+            for b_src in (body, re.sub(r"\\([^\s])", r"\1", re.sub(r"['\"]", "", body))):
+                for b_tok in re.findall(r"[^\s;|&()<>\"'`]+", b_src):
+                    cand_b = b_tok.split("=", 1)[1] if "=" in b_tok else b_tok
+                    if cand_b and ("/" in cand_b or "\\" in cand_b) and cand_b not in targets:
+                        targets.append(cand_b)
+
+        saw_standalone_e = False
+        s_repls: List[str] = []
 
         while i < n:
             ch = script[i]
@@ -3852,7 +3888,7 @@ class _FlightShellClassifier:
                 if c == "/":
                     nxt = _skip_delimited(i + 1, "/")
                     if nxt < 0:
-                        return True, targets
+                        return _mark_opaque()
                     i = nxt
                     while i < n and script[i] in "IMim":
                         i += 1
@@ -3861,7 +3897,7 @@ class _FlightShellClassifier:
                     delim = script[i + 1]
                     nxt = _skip_delimited(i + 2, delim)
                     if nxt < 0:
-                        return True, targets
+                        return _mark_opaque()
                     i = nxt
                     while i < n and script[i] in "IMim":
                         i += 1
@@ -3889,9 +3925,12 @@ class _FlightShellClassifier:
                 continue
             if cmd_ch == "e":
                 has_write = True
+                saw_standalone_e = True
                 if "\x00OPAQUE" not in targets:
                     targets.append("\x00OPAQUE")
                 nl = script.find("\n", i)
+                e_body = script[i + 1 :] if nl < 0 else script[i + 1 : nl]
+                _emit_cmd_targets(e_body)
                 i = n if nl < 0 else nl + 1
                 continue
             if cmd_ch == "s":
@@ -3919,6 +3958,9 @@ class _FlightShellClassifier:
                     if "\x00OPAQUE" not in targets:
                         targets.append("\x00OPAQUE")
                     return True, targets
+                repl_text = script[after_pat : pos - 1]
+                if repl_text:
+                    s_repls.append(repl_text)
                 i = pos
                 while i < n and script[i] not in ";}\r\n#":
                     fc = script[i]
@@ -3934,8 +3976,10 @@ class _FlightShellClassifier:
                         break
                     if fc == "e":
                         has_write = True
+                        saw_standalone_e = True
                         if "\x00OPAQUE" not in targets:
                             targets.append("\x00OPAQUE")
+                        _emit_cmd_targets(repl_text)
                     i += 1
                 continue
             if cmd_ch == "y":
@@ -3943,12 +3987,12 @@ class _FlightShellClassifier:
                     i += 1
                     continue
                 delim = script[i + 1]
-                p1 = _skip_delimited(i + 2, delim)
+                p1 = _skip_delimited(i + 2, delim, allow_brackets=False)
                 if p1 < 0:
-                    return True, targets
-                p2 = _skip_delimited(p1, delim)
+                    return _mark_opaque()
+                p2 = _skip_delimited(p1, delim, allow_brackets=False)
                 if p2 < 0:
-                    return True, targets
+                    return _mark_opaque()
                 i = p2
                 continue
             if cmd_ch in ("r", "R", "a", "i", "c"):
@@ -3968,14 +4012,66 @@ class _FlightShellClassifier:
                     i += 1
                 continue
             i += 1
+        if saw_standalone_e:
+            for r_txt in s_repls:
+                _emit_cmd_targets(r_txt)
         return has_write, targets
+
+    @classmethod
+    def _merge_win_and_raw_passes(
+        cls, cmd: str, pass_fn: Callable[[str, bool], Tuple[bool, List[str]]]
+    ) -> Tuple[bool, List[str]]:
+        """Unions a write detector over Windows-normalized and raw POSIX tokens; adds `\\x00OPAQUE` when they disagree on a write."""
+        norm_w, norm_t = pass_fn(cmd, True)
+        if "\\" not in cmd or ":" not in cmd:
+            return norm_w, norm_t
+        raw_w, raw_t = pass_fn(cmd, False)
+        targets = list(norm_t)
+        for r_t in raw_t:
+            if r_t not in targets:
+                targets.append(r_t)
+        norm_sig = [t.replace("\\", "").replace("/", "") for t in norm_t if t and t != "\x00OPAQUE"]
+        raw_sig = [t.replace("\\", "").replace("/", "") for t in raw_t if t and t != "\x00OPAQUE"]
+        raw_win_sigs: Dict[str, int] = {}
+        for _sig_src in (cmd, re.sub(r"['\"]", "", cmd)):
+            for _wtok in re.findall(r"[^\s;|&()<>'\"`]+", _sig_src):
+                if "\\" in _wtok and ":" in _wtok:
+                    for _mi in re.finditer(r"(?=[A-Za-z]:)", _wtok):
+                        _suf = _wtok[_mi.start() :]
+                        if "\\" in _suf:
+                            _sig = _suf.replace("\\", "").replace("/", "").lower()
+                            _seps = len(re.findall(r"[/\\]+", _suf))
+                            if _seps > raw_win_sigs.get(_sig, 0):
+                                raw_win_sigs[_sig] = _seps
+        has_stripped_win = bool(
+            (norm_w or raw_w)
+            and raw_win_sigs
+            and any(
+                re.match(r"^[A-Za-z]:", t)
+                and len(re.findall(r"[/\\]+", t)) < raw_win_sigs.get(t.replace("\\", "").replace("/", "").lower(), 0)
+                for t in norm_t
+            )
+        )
+        if (
+            norm_w != raw_w
+            or (norm_w and not norm_t)
+            or (raw_w and not raw_t)
+            or norm_sig != raw_sig
+            or has_stripped_win
+        ) and "\x00OPAQUE" not in targets:
+            targets.append("\x00OPAQUE")
+        return norm_w or raw_w, targets
 
     @classmethod
     def inspect_sed_write(cls, cmd: str) -> Tuple[bool, List[str]]:
         """Token-based sed write detector (`-i`/`-f`/`--in-place`/`--file`, `w`/`W`/`e`, `s///w`) running pre-unquote."""
         if not cmd or "sed" not in cmd.lower():
             return False, []
-        segs = cls._split_shlex_segments(cmd)
+        return cls._merge_win_and_raw_passes(cmd, cls._inspect_sed_write_pass)
+
+    @classmethod
+    def _inspect_sed_write_pass(cls, cmd: str, normalize_win: bool) -> Tuple[bool, List[str]]:
+        segs = cls._split_shlex_segments(cmd, normalize_win=normalize_win)
         if segs is None:
             return bool(re.search(r"\b(?:g?sed)(?:\.(?:exe|EXE))?\b", cmd, re.IGNORECASE)), []
         has_write = False
@@ -4097,6 +4193,13 @@ class _FlightShellClassifier:
                     for st in sc_tgts:
                         if st and st not in targets:
                             targets.append(st)
+            if len(scripts) > 1 and "\x00OPAQUE" in targets:
+                comb_w, comb_tgts = cls._sed_script_write_targets("\n".join(scripts))
+                if comb_w:
+                    has_write = True
+                    for st in comb_tgts:
+                        if st and st not in targets:
+                            targets.append(st)
         return has_write, targets
 
     @classmethod
@@ -4149,7 +4252,11 @@ class _FlightShellClassifier:
         low = cmd.lower() if cmd else ""
         if not low or not any(k in low for k in ("python", "py", "pytest", "ruff", "mypy", "flake8")):
             return False, []
-        segs = cls._split_shlex_segments(cmd)
+        return cls._merge_win_and_raw_passes(cmd, cls._inspect_py_tool_write_pass)
+
+    @classmethod
+    def _inspect_py_tool_write_pass(cls, cmd: str, normalize_win: bool) -> Tuple[bool, List[str]]:
+        segs = cls._split_shlex_segments(cmd, normalize_win=normalize_win)
         if segs is None:
             return bool(re.search(r"\b(?:python3?(?:\.\d+)?|py|pytest|ruff|mypy|flake8)(?:\.(?:exe|EXE))?\b", cmd, re.IGNORECASE)), []
         has_write = False
@@ -4197,7 +4304,7 @@ class _FlightShellClassifier:
                                 if rhs_x and rhs_x not in targets:
                                     targets.append(rhs_x)
                             break
-                        if ch in ("c", "i"):
+                        if ch == "c":
                             saw_stop = True
                             break
                         if ch == "m":
@@ -4665,6 +4772,76 @@ def _iter_shell_segments_with_cwd(
     return out
 
 def _command_mutates_governance_in_cwd(sub_cmd: str, effective_cwd: Optional[Path]) -> bool:
+    # `py_compile` writes `__pycache__/*.pyc` beside each source; other read-only Python tools write caches in cwd.
+    # Tokenize command position via `_FlightShellClassifier` so quotes/backslashes/`{`/`!` cannot evade and args (`grep ruff`) do not false-deny.
+    exp_sub = _expand_simple_shell_vars(sub_cmd)
+    low_unq = re.sub(r"[\\'\"]", "", exp_sub).lower()
+    if any(k in low_unq for k in ("py", "ruff", "mypy", "flake8", "unittest", "doctest", "compile")):
+        cache_py_mods = frozenset({"py_compile", "pytest", "unittest", "mypy", "ruff", "flake8", "doctest"})
+        cache_bins = frozenset({"pytest", "mypy", "ruff", "flake8"})
+        for pc_seg, pc_cwd in _iter_shell_segments_with_cwd(exp_sub, effective_cwd):
+            pc_segs = _FlightShellClassifier._split_shlex_segments(pc_seg)
+            if pc_segs is None:
+                unq_pc = re.sub(r"[\\'\"]", "", pc_seg)
+                is_pc_fb = bool(re.search(r"-[A-Za-z]*m\s*\$?py_compile\b", unq_pc))
+                if pc_cwd is not None and _ptu._targets_governance_dir(str(pc_cwd)):
+                    if is_pc_fb or any(k in unq_pc.lower() for k in cache_py_mods):
+                        return True
+                if is_pc_fb and any(_ptu._targets_governance_dir(t, base_dir=pc_cwd) for t in _extract_shell_path_tokens(pc_seg)):
+                    return True
+                continue
+            for seg_toks in pc_segs:
+                verb, args = _FlightShellClassifier._strip_env_and_wrappers(seg_toks)
+                if not verb:
+                    continue
+                vbase = verb.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+                if vbase.endswith(".exe"):
+                    vbase = vbase[:-4]
+                is_pc = False
+                is_cache = vbase in cache_bins
+                if not is_cache and (vbase == "py" or re.fullmatch(r"python3?(?:\.\d+)?", vbase)):
+                    pi = 0
+                    while pi < len(args):
+                        a = args[pi]
+                        if a in ("--", "-") or not a.startswith("-"):
+                            break
+                        if a.startswith("--"):
+                            if a == "--check-hash-based-pycs":
+                                pi += 2
+                                continue
+                            pi += 1
+                            continue
+                        sb = a[1:]
+                        j = 0
+                        saw_stop = False
+                        while j < len(sb):
+                            ch = sb[j]
+                            if ch in ("W", "X"):
+                                if not sb[j + 1 :] and pi + 1 < len(args):
+                                    pi += 1
+                                break
+                            if ch == "c":
+                                saw_stop = True
+                                break
+                            if ch == "m":
+                                mod = sb[j + 1 :] or (args[pi + 1] if pi + 1 < len(args) else "")
+                                mod_l = mod.lower()
+                                if mod_l == "py_compile":
+                                    is_pc = True
+                                elif mod_l in cache_py_mods:
+                                    is_cache = True
+                                saw_stop = True
+                                break
+                            j += 1
+                        if saw_stop:
+                            break
+                        pi += 1
+                if not is_pc and not is_cache:
+                    continue
+                if pc_cwd is not None and _ptu._targets_governance_dir(str(pc_cwd)):
+                    return True
+                if is_pc and any(_ptu._targets_governance_dir(t, base_dir=pc_cwd) for t in _extract_shell_path_tokens(pc_seg)):
+                    return True
     if "python" in sub_cmd.lower() or _NON_PYTHON_INTERP_RE.search(sub_cmd):
         ro_scrubbed, _saw_unv, mut_srcs = _scrub_verified_readonly_python_invocations(sub_cmd)
     else:
@@ -4689,6 +4866,54 @@ def _command_mutates_governance_in_cwd(sub_cmd: str, effective_cwd: Optional[Pat
         for cand_cwd in seen_cwds:
             if _python_ast_targets_governance(mut_src, base_dir=cand_cwd):
                 return True
+    exp_ro = _expand_simple_shell_vars(ro_scrubbed)
+    for _w_has, _w_tgts in (
+        _FlightShellClassifier.inspect_sed_write(exp_ro),
+        _FlightShellClassifier.inspect_py_tool_write(exp_ro),
+    ):
+        if not _w_has:
+            continue
+        is_opaque = not _w_tgts or "\x00OPAQUE" in _w_tgts
+        for cand_cwd in seen_cwds:
+            if cand_cwd is not None and _ptu._targets_governance_dir(str(cand_cwd)):
+                return True
+            for _wt in _w_tgts:
+                if _wt and _wt != "\x00OPAQUE" and _ptu._targets_governance_dir(_wt, base_dir=cand_cwd):
+                    return True
+            if is_opaque:
+                no_q = re.sub(r"['\"]", "", exp_ro)
+                unesc_no_q = re.sub(r"\\([^\s])", r"\1", no_q)
+                sed_delims = set()
+                for _sd_src in (exp_ro, no_q, unesc_no_q):
+                    sed_delims.update(
+                        re.findall(r"(?:^|[\s;'\"`0-9$,~+!{}/=IMim-]|-[A-Za-z]*e)s([^\s;|&()<>'\"`\\])", _sd_src)
+                    )
+                for scan_src in (exp_ro, no_q, unesc_no_q):
+                    for raw_frag in re.findall(r"[^\s;|&()<>\"'`]+", scan_src):
+                        if "/" not in raw_frag and "\\" not in raw_frag:
+                            continue
+                        cands = [raw_frag]
+                        if "=" in raw_frag:
+                            cands.append(raw_frag.split("=", 1)[1])
+                            cands.append(raw_frag.rsplit("=", 1)[1])
+                        for base_c in list(cands):
+                            for m_w in re.finditer(r"[wW](?=(?:\.\.?[/\\]|[/~]|[A-Za-z]:[/\\]))", base_c):
+                                cands.append(base_c[m_w.end() :])
+                        for base_c in list(cands):
+                            stripped_tr = re.sub(r"(?:[^\w/\\.-][A-Za-z0-9]*)+$", "", base_c)
+                            if stripped_tr and stripped_tr != base_c:
+                                cands.append(stripped_tr)
+                            base_s = stripped_tr or base_c
+                            stripped_se = re.sub(r"[/._-][gipIMm0-9]*[eE][gipIMm0-9]*(?:[wW].*)?$", "", base_s)
+                            if stripped_se and stripped_se not in cands:
+                                cands.append(stripped_se)
+                            for sd in sed_delims:
+                                stripped_d = re.sub(re.escape(sd) + r"[gipIMm0-9eE;]*(?:[wW].*)?$", "", base_s)
+                                if stripped_d and stripped_d not in cands:
+                                    cands.append(stripped_d)
+                        for c_tok in cands:
+                            if c_tok and ("/" in c_tok or "\\" in c_tok) and _ptu._targets_governance_dir(c_tok, base_dir=cand_cwd):
+                                return True
     return False
 
 def _command_mutates_customization_in_cwd(

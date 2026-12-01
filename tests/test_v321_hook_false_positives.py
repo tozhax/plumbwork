@@ -1450,6 +1450,211 @@ class TestV321HookFalsePositives(unittest.TestCase):
         self.assertIsNone(rx_xargs.search("cat /tmp/cfg/GEMINI.md | " + "nohup " * 26 + "echo"))
         self.assertLess(time.monotonic() - t0, 1.0)
 
+    def test_v322_drive_normalizer_never_hides_writes_and_py_compile_cwd_and_linear_wrappers(self) -> None:
+        """Windows drive normalization must never hide sed/py-tool writes found by raw POSIX parsing; py_compile in a governance cwd and long wrapper chains must stay fail-closed and linear."""
+        import time
+        from pathlib import PureWindowsPath
+
+        from guard.hooks import _shell_guard as h_sg
+
+        gov = self.cfg_dir / "GEMINI.md"
+        ws_v322 = self.root / "ws_v322"
+        ws_v322.mkdir(exist_ok=True)
+
+        def _decide(cmd: str, cwd: "Path | None" = None) -> str:
+            args = {"CommandLine": cmd}
+            if cwd is not None:
+                args["Cwd"] = str(cwd)
+            res = agy_hooks.handle_pre_tool_use(
+                {"conversationId": "conv-v322", "workspace": str(ws_v322), "toolCall": {"name": "run_command", "args": args}}
+            )
+            return str(res.get("decision"))
+
+        # 1. Escaped-delimiter sed patterns, '['/nested-bracket/'y'/literal-backslash/opaque 'e' targets must deny
+        sib_dir = self.cfg_dir.parent / "antigravity_sib"
+        sib_dir.mkdir(exist_ok=True)
+        rel_gov = f"../{self.cfg_dir.name}/GEMINI.md"
+        for cmd, cwd in (
+            (f"sed -n s/a,b:\\\\/#/X/w{gov} /etc/hostname", None),
+            (f"sed -n s/a=b:\\\\/#/X/w{gov} /etc/hostname", None),
+            (f"sed -n s/a,wb:\\\\/#/X/w{gov} /etc/hostname", None),
+            (f"sed -n s/awb:\\\\/#/X/w{gov} /etc/hostname", None),
+            (f"sed -n -e 'w /tmp/ok' -e s/a,b:\\\\/#/X/w{gov} /etc/hostname", None),
+            (f"printf 'a\\n' | sed -n s/a,b:\\\\/#/X/w{gov}", None),
+            (f"sed -n 's[a[b[w {rel_gov}' /etc/hostname", sib_dir),
+            (f"sed -n 'y/[/]/;w {rel_gov}' /etc/hostname", sib_dir),
+            (f"sed -n 'e echo hi > {rel_gov}' /etc/hostname", sib_dir),
+            (f'sed -n "e dd of={rel_gov}" /etc/hostname', sib_dir),
+            (f'F={rel_gov}; sed -n "e echo hi > $F" /etc/hostname', sib_dir),
+            (f"sed -n 's@a@rm -rf ../{self.cfg_dir.name}@e' /etc/hostname", sib_dir),
+            (f'sed -n \'e echo hi > ../{self.cfg_dir.name[:1]}"{self.cfg_dir.name[1:]}"/GEMINI.md\' /etc/hostname', sib_dir),
+            (f"sed -n $'1s/a/b/w{rel_gov}' /etc/hostname", sib_dir),
+            (f"sed -n $'s/a;b/c/w{rel_gov}' /etc/hostname", sib_dir),
+            (f"sed -n 's@[[:alpha:]@]@#@w{gov}' /etc/hostname", None),
+            (f"sed -n 's@[\\]@x@w{gov}\n# ]@y@' /etc/hostname", None),
+            (f"sed -n 's/[[:alpha:]//#]/x/w {rel_gov}' /etc/hostname", sib_dir),
+            (f"sed -n '/[\\]/w {rel_gov}\n/]/d' /etc/hostname", sib_dir),
+            (f"sed -n 's:a:rm -rf ../{self.cfg_dir.name}:e' /etc/hostname", sib_dir),
+            (rf"sed -n 's/a/rm -rf ..\/{self.cfg_dir.name}\/GEMINI.md/e' /etc/hostname", sib_dir),
+            (rf"sed -n 'e echo hi > ../{self.cfg_dir.name[:1]}\{self.cfg_dir.name[1:]}/GEMINI.md' /etc/hostname", sib_dir),
+            (f"sed -n $'s/aw/b/w{rel_gov}' /etc/hostname", sib_dir),
+            (f"sed -n '{{s@a@rm -rf ../{self.cfg_dir.name}@e}}' /etc/hostname", sib_dir),
+            (f"sed -n 's@[[:]@x@w {rel_gov} :]]@y@' /etc/hostname", sib_dir),
+            (f"sed -n 's@[a[=b]@x@w{gov}\n# =]]@y@' /etc/hostname", None),
+            (f"sed -n '/[a[.].]/#]/w{rel_gov}' /etc/hostname", sib_dir),
+            (f"sed -n 's@[a[=]=]@@#@]@x@w{rel_gov}' /etc/hostname", sib_dir),
+            (f"sed -n 's@[a[.].]@]@#x@w {gov}' /etc/hostname", None),
+            (f"sed -n 's_.*_rm -rf ../{self.cfg_dir.name}_e' /etc/hostname", sib_dir),
+            (f"sed -n 's_.*_rm -rf ../{self.cfg_dir.name}_g;e' /etc/hostname", sib_dir),
+            (f"sed -n 's1.*1rm -rf ../{self.cfg_dir.name}1e' /etc/hostname", sib_dir),
+            (f"sed -n '/./s1.*1rm -rf ../{self.cfg_dir.name}1e' /etc/hostname", sib_dir),
+            (f"sed -n '-es1.*1rm -rf ../{self.cfg_dir.name}1e' /etc/hostname", sib_dir),
+            (f"sed -n 's''1.*1rm -rf ../{self.cfg_dir.name}1e' /etc/hostname", sib_dir),
+            (f"sed -n 's@.*@rm -rf ../{self.cfg_dir.name}@ew/dev/null' /etc/hostname", sib_dir),
+            (f"sed -n '1{{p}}s1.*1chmod 777 ../{self.cfg_dir.name}1g;e' /etc/hostname", sib_dir),
+            (f"sed -n '\\@.@s1.*1chmod -R u+w ../{self.cfg_dir.name}1g;e' /etc/hostname", sib_dir),
+            (f"sed -n -e '\\@.@s1.*1rm -r ../{self.cfg_dir.name}1g' -e e /etc/hostname", sib_dir),
+            (f"sed -n '\\@.@s1.*1rm -rf ../{self.cfg_dir.name}1g;s/^//e' /etc/hostname", sib_dir),
+            (f"sed -n -e '\\@.@s1.*1rm -rf ../{self.cfg_dir.name}1g' -e 's/^//e' /etc/hostname", sib_dir),
+            (f"python3 -BW always -m py_compile ../{self.cfg_dir.name}/x.py", sib_dir),
+            (f"python3 -i -m pytest -c../{self.cfg_dir.name}/pytest.ini", sib_dir),
+            (f"I=-i; python3 $I -m py_compile ../{self.cfg_dir.name}/x.py", sib_dir),
+        ):
+            with self.subTest(n1=cmd, cwd=cwd):
+                self.assertEqual(_decide(cmd, cwd=cwd), "deny", cmd)
+
+        # 2. py_compile & cache-writing Python tools (incl. path-qualified & var-expanded) deny under governance cwd, allow in plain ws or non-command arg
+        for cmd in (
+            f"cd {self.cfg_dir} && python3 -m py_compile x.py",
+            f"cd {self.cfg_dir}; python3 -B -m py_compile x.py",
+            f"cd {self.cfg_dir} && python3 -m py\\_compile x.py",
+            f"cd {self.cfg_dir} && python3 -m 'py_compile' x.py",
+            f'cd {self.cfg_dir} && python3 -m "py"_compile x.py',
+            f"cd {self.cfg_dir} && python3 -m unittest",
+        ):
+            with self.subTest(n2=cmd):
+                self.assertEqual(_decide(cmd), "deny", cmd)
+        for cmd in (
+            "python3 -m py_compile x.py",
+            "python3 -m pytest -q",
+            "python3 -m unittest",
+            "python3 -m mypy .",
+            "ruff check .",
+            "/usr/bin/python3 -m unittest",
+            "/usr/bin/pytest -q",
+            ".venv/bin/mypy .",
+            r"C:\Python311\python.exe -m unittest",
+            "T=pytest; $T -q",
+            "M=unittest; python3 -m $M",
+            r"\ruff check .",
+            r"r\uff check .",
+            r"p\ytest -q",
+            r"m\ypy .",
+            "{ ruff check .; }",
+            "! ruff check .",
+            "python3 -BW always -m py_compile x.py",
+            "python3 -BX utf8 -m unittest",
+            "python3 -Wmodule -m unittest",
+            "python3 -Ximporttime -m mypy .",
+            "python3 -i -m unittest",
+            r"p\ython3 -i -munittest /tmp/ok",
+        ):
+            with self.subTest(n2_cwd=cmd):
+                self.assertEqual(_decide(cmd, cwd=self.cfg_dir), "deny", cmd)
+        for ro_grep in ("grep ruff GEMINI.md", 'grep "python -m pytest" GEMINI.md', 'grep "-m py_compile" GEMINI.md'):
+            with self.subTest(n2_fp=ro_grep):
+                self.assertEqual(_decide(ro_grep, cwd=self.cfg_dir), "allow", ro_grep)
+        self.assertEqual(_decide("python3 -B -m py_compile x.py", cwd=ws_v322), "allow")
+        self.assertEqual(_decide("python3 -m unittest", cwd=ws_v322), "allow")
+
+        # 3. Windows-drive variants (incl. decoy disagreement, addresses, bundled -ne, BRE \<) must fail closed against Windows governance roots
+        win_cfg_str = r"C:\Users\runneradmin\AppData\Local\Temp\plumbwork_v322_win\cfg"
+        win_gov = win_cfg_str + r"\GEMINI.md"
+        with mock.patch.object(h_ptu, "_config_root_candidates", return_value=[PureWindowsPath(win_cfg_str)]):
+            for cmd in (
+                f"sed -n s/a,b:\\\\/#/X/w{win_gov} /etc/hostname",
+                f"sed -n s/awb:\\\\/#/X/w{win_gov} /etc/hostname",
+                f"sed -n -e w/tmp/ok -e s/awb:\\\\/#/X/w{win_gov} /etc/hostname",
+                f"sed -n -e 'w /tmp/ok' -e s/a,b:\\\\/#/X/w{win_gov} /etc/hostname",
+                f"sed -n --expression=s/x/y/w{win_gov} /etc/hostname",
+                f"sed -n --expression=1s/x/y/w{win_gov} /etc/hostname",
+                f"sed -n --expression=w{win_gov} /etc/hostname",
+                f"sed -n -es/x/y/w{win_gov} /etc/hostname",
+                f"sed -n -nes/x/y/w{win_gov} /etc/hostname",
+                f"sed -n 1s/x/y/w{win_gov} /etc/hostname",
+                f"sed -n /a/w{win_gov} /etc/hostname",
+                f"sed -n s/a\\<b/c/w{win_gov} /etc/hostname",
+                f"sed -n s/awb:\\\\/#/X,Y/w{win_gov} /etc/hostname",
+                f"sed -n /a/!w{win_gov} /etc/hostname",
+                f"sed -n /a/Iw{win_gov} /etc/hostname",
+                f"sed -n /a/!s/x/y/w{win_gov} /etc/hostname",
+                f"sed -n 1{{w{win_gov}}} /etc/hostname",
+                f"sed -n 1{{p}}w{win_gov} /etc/hostname",
+                f"sed -n s1a1b1w{win_gov} /etc/hostname",
+                rf"sed -n s1a1b1wC:/Users\runneradmin\AppData\Local\Temp\plumbwork_v322_win\cfg\GEMINI.md /etc/hostname",
+                rf"sed -n /[a/]/wC:/Users\runneradmin\AppData\Local\Temp\plumbwork_v322_win\cfg\GEMINI.md /etc/hostname",
+                rf"sed -n s/a\ b/c/w{win_gov} /etc/hostname",
+                rf"sed -n \\@a@wC:/Users\runneradmin\AppData\Local\Temp\plumbwork_v322_win\cfg\GEMINI.md /etc/hostname",
+                rf'sed -n w"C:"\Users\runneradmin\AppData\Local\Temp\plumbwork_v322_win\cfg\GEMINI.md /etc/hostname',
+                rf"sed -n \\@a:b@w{win_gov} /etc/hostname",
+                rf"sed -n \\@a:b@wC:/Users\runneradmin\AppData\Local\Temp\plumbwork_v322_win\cfg\GEMINI.md /etc/hostname",
+                rf'sed -n wC:/"Users"\runneradmin\AppData\Local\Temp\plumbwork_v322_win\cfg\GEMINI.md /etc/hostname',
+                rf'sed -n w"C:\Users"\runneradmin\AppData\Local\Temp\plumbwork_v322_win\cfg\GEMINI.md /etc/hostname',
+                rf'sed -n wC:\Users\runner"admin"\AppData\Local\Temp\plumbwork_v322_win\cfg\GEMINI.md /etc/hostname',
+                f"sed -n s/awb:\\\\/w_decoy,X/Y/w{win_gov} /etc/hostname",
+                f"ruff check --config cache-dir={win_cfg_str}\\x .",
+            ):
+                with self.subTest(n1_win=cmd):
+                    self.assertTrue(h_sg._command_mutates_governance(cmd), cmd)
+            self.assertFalse(h_sg._command_mutates_governance(rf"sed -n wC:\tmp\out.txt {win_gov}"))
+
+        # 4. Long wrapper chains & repeated flags must stay linear while preserving positive wrapper matches
+        rx_xargs = h_sg._compiled_governance_root_patterns("/tmp/cfg")[3]
+        for label, payload in (
+            ("nohup", "cat /tmp/cfg/GEMINI.md | " + "nohup " * 5000 + "echo"),
+            ("xargs_n1", "cat /tmp/cfg/GEMINI.md | xargs" + " -n1" * 5000 + " echo"),
+            ("sudo_u", "cat /tmp/cfg/GEMINI.md | sudo" + " -u" * 5000 + " echo"),
+            ("env_u", "cat /tmp/cfg/GEMINI.md | env" + " -u" * 5000 + " echo"),
+            ("env_kv", "cat /tmp/cfg/GEMINI.md | env " + "A=1 " * 5000 + "echo"),
+            ("path_xargs", "cat /tmp/cfg/GEMINI.md | " + "-n/xargs " * 30 + "echo"),
+            ("path_env", "cat /tmp/cfg/GEMINI.md | " + "A=/env " * 30 + "echo"),
+            ("taskset_nohup", "cat /tmp/cfg/GEMINI.md | " + "taskset -a nohup " * 30 + "echo"),
+            ("taskset_kv", "cat /tmp/cfg/GEMINI.md | " + "taskset -a A=1 " * 30 + "echo"),
+            ("taskset_c0_nohup", "cat /tmp/cfg/GEMINI.md | " + "taskset -c0 nohup " * 30 + "echo"),
+            ("taskset_c0_kv", "cat /tmp/cfg/GEMINI.md | " + "taskset -c0 A=1 " * 30 + "echo"),
+            ("taskset_ca_nohup", "cat /tmp/cfg/GEMINI.md | " + "taskset -ca nohup " * 30 + "echo"),
+        ):
+            t0 = time.monotonic()
+            with self.subTest(n3=label):
+                self.assertIsNone(rx_xargs.search(payload))
+                self.assertLess(time.monotonic() - t0, 1.0)
+        for ga_label, ga_payload in (
+            ("env_kv", "env " + "A=1 " * 2000 + "echo guard"),
+            ("taskset_kv", "taskset -a A=1 " * 30 + "echo guard"),
+            ("taskset_c0_kv", "taskset -c0 A=1 " * 30 + "echo guard"),
+            ("xargs_I0", "xargs" + " -I0" * 30 + " echo guard"),
+            ("xargs_i_kv", "xargs -i A=1 " * 30 + "echo guard"),
+        ):
+            t0 = time.monotonic()
+            with self.subTest(n3_ga=ga_label):
+                self.assertIsNone(h_sg._GUARD_ADMIN_RE.search(ga_payload))
+                self.assertLess(time.monotonic() - t0, 1.0)
+        for pos_wrap in (
+            "cat /tmp/cfg/GEMINI.md | sudo -u root xargs -n1 rm",
+            "cat /tmp/cfg/GEMINI.md | taskset -c 0 xargs rm",
+            "cat /tmp/cfg/GEMINI.md | taskset -c 0 -a xargs rm",
+            "cat /tmp/cfg/GEMINI.md | taskset -ca 0 xargs rm",
+            "cat /tmp/cfg/GEMINI.md | taskset -c -a 0 xargs rm",
+            "cat /tmp/cfg/GEMINI.md | taskset --cpu-list=0 -a xargs rm",
+            "cat /tmp/cfg/GEMINI.md | ionice -t xargs rm",
+            "cat /tmp/cfg/GEMINI.md | env FOO=1 sudo BAR=2 xargs rm",
+        ):
+            with self.subTest(n3_pos=pos_wrap):
+                self.assertIsNotNone(rx_xargs.search(pos_wrap), pos_wrap)
+        t0 = time.monotonic()
+        h_sg._FlightShellClassifier._normalize_win_drive_slice("echo /" + "a" * 35 + "/x C:\\tmp")
+        self.assertLess(time.monotonic() - t0, 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

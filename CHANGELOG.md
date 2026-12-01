@@ -4,6 +4,22 @@ All notable changes to Plumbwork (formerly Antigravity Harness) are documented i
 
 ## [Unreleased]
 
+## [3.2.2] - 2026-12-01
+Security & stability patch closing the `v3.2.1` unquoted `sed s///w` Windows drive-path normalization regression (`981bbf2`), `sed` BRE bracket / `y` transliteration / opaque relative-path and `py_compile`/cache-tool governance-`Cwd` gaps, and `_CMD_WRAPPER_PREFIX` / `_SINGLE_WRAPPER_PAT` / `_GUARD_ADMIN_BODY` backtracking — verified by `1001` hermetic unit tests, a `5,634`-command POSIX differential corpus (`0` regressions vs `9e1f25b` and `981bbf2`), a `59`-vector Windows differential corpus (`59/59`, `0` regressions), and GNU `sed 4.9` oracle verification with `guard/agy_hooks.py` at `32,058` B (`128` max line, within `<= 32 KiB` / `<= 160` cols) and Python `3.10+` stdlib-only core.
+
+### Fixed
+- **Shell Guard Dual-Pass Normalization Merge & `sed` Parser Hardening (`guard/hooks/_shell_guard.py`, `tests/test_v321_hook_false_positives.py`):**
+  - Added `_FlightShellClassifier._merge_win_and_raw_passes()` and `normalize_win=False` raw POSIX mode to `_split_shlex_segments()`, wrapping both `inspect_sed_write()` and `inspect_py_tool_write()` (and marking `\x00OPAQUE` on write/target-count disagreement or single-pass opacity) so Windows drive-path normalization (`_UNQUOTED_WIN_DRIVE_RE`) can never hide a `sed` or Python-tool write target found by raw POSIX tokenization — closing the `v3.2.1` `,X:\` / `=X:\` / `wX:\` and decoy-masked escaped-delimiter `sed s///w` Governance Shield regressions while preserving `=` / `,` / `[`, bundled `-ne`, numeric/regex address prefixes, and GNU BRE `\<` Windows drive-path detection.
+  - Replaced separate `s[/#|]` / `s:` normalizer branches with a single any-delimiter `s<delim>...[wW]` branch (supporting optional bundled `-e`, numeric/regex/`{` address prefixes, and escaped BRE tokens like `\<`), hardened `_sed_script_write_targets._skip_delimited()` (checking delimiter termination before `[` entry, treating `\` literally inside POSIX `[...]`, bounding nested `[:...:]`/`[=...=]`/`[....]` bracket elements to the current line, disabling brackets for `y` transliteration, and preserving `\x00OPAQUE` on unclosed delimiters), and added variable-expanded whole-command `inspect_sed_write()` / `inspect_py_tool_write()` (including `\x00OPAQUE` fragment) checks against all tracked `seen_cwds` in `_command_mutates_governance_in_cwd()`.
+- **Governance-`Cwd` `py_compile` & Cache-Writing Python Tools (`guard/hooks/_shell_guard.py`, `tests/test_v321_hook_false_positives.py`):**
+  - Blocked `python -m py_compile` (including quote/backslash-obfuscated and variable-expanded module tokens such as `-m 'py_compile'` and `-m py\_compile`) whenever the tracked `Cwd` or any target path resolves inside a protected governance directory, and blocked command-positioned (including path-qualified and variable-expanded) cache-writing read-only Python tools (`pytest`, `unittest`, `mypy`, `ruff`, `flake8`, `doctest`) under a governance `Cwd` without false-flagging argument occurrences such as `grep ruff GEMINI.md`.
+- **Linear-Time Wrapper-Prefix & Option Matching (`guard/hooks/_shell_guard.py`, `tests/test_v321_hook_false_positives.py`):**
+  - Unified `_CMD_WRAPPER_PREFIX` into a single disjoint `(?:_SINGLE_WRAPPER_PAT\s+|VAR=VAL\s+)*` loop (removing overlapping `VAR=VAL` from `env` and redundant prefix loops in `_GUARD_ADMIN_BODY`), forbade leading `-`/`=` in the wrapper path prefix, and made value-taking vs generic flag branches disjoint in `_SINGLE_WRAPPER_PAT` (`timeout`, `ionice`, `taskset`, `sudo`, `env`, `xargs`), eliminating quadratic/exponential backtracking on long `nohup`, `xargs -n1`, `sudo -u`, `env A=1`, and `-n/xargs` chains while preserving `taskset -c 0` and `ionice -t` wrapper matching.
+
+### Changed
+- **Synchronized Patch Version (`3.2.2`):**
+  - Bumped synchronized release version from `3.2.1` to `3.2.2` across `guard/__init__.py`, `porter/__init__.py`, `installers/packaging/PKGBUILD`, `README.md` (with updated `1001` test count), `CHANGELOG.md`, `.harness/manifest.json`, and operator-authorized assertions in `tests/test_hybrid_plugins.py`.
+
 ## [3.2.1] - 2026-11-29
 Maintenance patch fixing two linked false positives in `guard/hooks/` while preserving all fail-closed Rule 8 & Rule 9 security boundaries — verified by `1000` hermetic unit tests with `guard/agy_hooks.py` at `32,058` B (`128` max line, within `<= 32 KiB` / `<= 160` cols) and Python `3.10+` stdlib-only core.
 
