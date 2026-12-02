@@ -2877,11 +2877,13 @@ def _command_mutates_governance(cmd: str) -> bool:
     var_exp_ro = _expand_simple_shell_vars(ro_scrubbed_cmd)
     sed_has_w, sed_tgts = _FlightShellClassifier.inspect_sed_write(var_exp_ro)
     py_has_w, py_tgts = _FlightShellClassifier.inspect_py_tool_write(var_exp_ro)
+    cm_has_w, cm_tgts = _FlightShellClassifier.inspect_code_map_write(var_exp_ro)
     sed_is_opaque = sed_has_w and (not sed_tgts or "\x00OPAQUE" in sed_tgts)
     py_is_opaque = py_has_w and (not py_tgts or "\x00OPAQUE" in py_tgts)
+    cm_is_opaque = cm_has_w and (not cm_tgts or "\x00OPAQUE" in cm_tgts)
     home_str = str(home)
     norm_extra_tgts: List[str] = []
-    for raw_t in (*sed_tgts, *py_tgts):
+    for raw_t in (*sed_tgts, *py_tgts, *cm_tgts):
         if not raw_t or raw_t == "\x00OPAQUE":
             continue
         exp_raw = raw_t
@@ -2900,7 +2902,7 @@ def _command_mutates_governance(cmd: str) -> bool:
             norm_extra_tgts.append(_normalize_shell_paths(exp_raw))
 
     norm_cmd_lower = norm_cmd.lower()
-    if sed_is_opaque or py_is_opaque:
+    if sed_is_opaque or py_is_opaque or cm_is_opaque:
         for _op_raw in (var_exp_ro, re.sub(r"['\"]", "", var_exp_ro)):
             raw_slash_cmd = _normalize_shell_paths(_op_raw.replace("\\\\", "/").replace("\\", "/"))
             if raw_slash_cmd and raw_slash_cmd not in norm_extra_tgts:
@@ -2948,7 +2950,7 @@ def _command_mutates_governance(cmd: str) -> bool:
             return True
         if not _root_in(root, scrubbed, scrubbed_lower):
             continue
-        if sed_is_opaque or py_is_opaque:
+        if sed_is_opaque or py_is_opaque or cm_is_opaque:
             return True
         rx_redir, rx_cd, rx_verb, rx_xargs, rx_find, rx_sed, rx_dl, rx_interp = _compiled_governance_root_patterns(root)
         if rx_redir.search(scrubbed):
@@ -2958,6 +2960,7 @@ def _command_mutates_governance(cmd: str) -> bool:
                 has_mut_ind = (
                     bool(_SHELL_MUTATION_INDICATOR_RE.search(_strip_benign_fd_null_redirections(scrubbed)))
                     or _shell_has_unquoted_mutation(ro_scrubbed_cmd)
+                    or cm_has_w
                 )
             if has_mut_ind:
                 return True
@@ -3031,6 +3034,7 @@ def _command_mutates_customization_structure(cmd: str, *, harness_scope: bool = 
     var_exp_cust = _expand_simple_shell_vars(ro_cmd)
     _sed_c_w, _sed_c_tgts = _FlightShellClassifier.inspect_sed_write(var_exp_cust)
     _py_c_w, _py_c_tgts = _FlightShellClassifier.inspect_py_tool_write(var_exp_cust)
+    _cm_c_w, _cm_c_tgts = _FlightShellClassifier.inspect_code_map_write(var_exp_cust)
 
     def _cust_tgt_hit(t: str) -> bool:
         if not t or t == "\x00OPAQUE":
@@ -3047,6 +3051,11 @@ def _command_mutates_customization_structure(cmd: str, *, harness_scope: bool = 
     if _py_c_w:
         if any(_cust_tgt_hit(t) for t in _py_c_tgts) or (
             (not _py_c_tgts or "\x00OPAQUE" in _py_c_tgts) and re.search(target_pat, norm_cmd)
+        ):
+            return True
+    if _cm_c_w:
+        if any(_cust_tgt_hit(t) for t in _cm_c_tgts) or (
+            (not _cm_c_tgts or "\x00OPAQUE" in _cm_c_tgts) and re.search(target_pat, norm_cmd)
         ):
             return True
     if re.search(
@@ -4352,6 +4361,126 @@ class _FlightShellClassifier:
         return has_write, targets
 
     @classmethod
+    def inspect_code_map_write(cls, cmd: str) -> Tuple[bool, List[str]]:
+        """Token-based detector for file-mutating `plumb-guard code-map` / `code_map.py` `--out` invocations."""
+        low = cmd.lower() if cmd else ""
+        if not low or not any(k in low for k in ("code-map", "code_map", "audit-bundle", "plumb-guard", "guard.py")):
+            return False, []
+        return cls._merge_win_and_raw_passes(cmd, cls._inspect_code_map_write_pass)
+
+    @classmethod
+    def _inspect_code_map_write_pass(cls, cmd: str, normalize_win: bool) -> Tuple[bool, List[str]]:
+        segs = cls._split_shlex_segments(cmd, normalize_win=normalize_win)
+        if segs is None:
+            if re.search(r"--out\b", cmd, re.IGNORECASE):
+                return True, ["\x00OPAQUE"]
+            return False, []
+        has_write = False
+        targets: List[str] = []
+
+        def _add_tgt(val: str) -> None:
+            if not val or any(ch in val for ch in ("$", "`")):
+                if "\x00OPAQUE" not in targets:
+                    targets.append("\x00OPAQUE")
+            if val and val not in targets:
+                targets.append(val)
+
+        def _slice_after_guard(rem: Sequence[str]) -> Optional[List[str]]:
+            for idx, tk in enumerate(rem):
+                low_tk = tk.lower()
+                if low_tk == "code-map":
+                    return list(rem[idx + 1 :])
+                if low_tk == "audit-bundle":
+                    return list(rem[idx:])
+            return None
+
+        for seg_tokens in segs:
+            verb, args = cls._strip_env_and_wrappers(seg_tokens)
+            v_base = verb.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+            for ext in (".exe", ".cmd", ".bat", ".ps1"):
+                if v_base.endswith(ext):
+                    v_base = v_base[: -len(ext)]
+                    break
+            cm_args: Optional[List[str]] = None
+            if v_base in ("plumb-guard", "guard.py", "cli.py"):
+                cm_args = _slice_after_guard(args)
+            elif v_base == "code_map.py":
+                cm_args = list(args)
+            elif v_base == "py" or re.fullmatch(r"python3?(?:\.\d+)?", v_base):
+                pi = 0
+                mod_name = ""
+                mod_args: List[str] = []
+                while pi < len(args):
+                    tok = args[pi]
+                    if tok == "--" or not tok.startswith("-") or tok == "-":
+                        break
+                    if tok == "--check-hash-based-pycs":
+                        pi += 2
+                        continue
+                    if tok.startswith("--"):
+                        pi += 1
+                        continue
+                    sb = tok[1:]
+                    j = 0
+                    saw_stop = False
+                    while j < len(sb):
+                        ch = sb[j]
+                        if ch in ("W", "X"):
+                            if not sb[j + 1 :] and pi + 1 < len(args):
+                                pi += 1
+                            break
+                        if ch == "c":
+                            saw_stop = True
+                            break
+                        if ch == "m":
+                            rem = sb[j + 1 :]
+                            if rem:
+                                mod_name = rem.lower()
+                                mod_args = args[pi + 1 :]
+                            elif pi + 1 < len(args):
+                                mod_name = args[pi + 1].lower()
+                                mod_args = args[pi + 2 :]
+                            saw_stop = True
+                            break
+                        j += 1
+                    if saw_stop:
+                        break
+                    pi += 1
+                if mod_name in ("scripts.code_map", "code_map"):
+                    cm_args = list(mod_args)
+                elif mod_name in ("guard", "guard.cli"):
+                    cm_args = _slice_after_guard(mod_args)
+                elif not mod_name and pi < len(args):
+                    script_tok = args[pi]
+                    if script_tok == "--" and pi + 1 < len(args):
+                        pi += 1
+                        script_tok = args[pi]
+                    s_base = script_tok.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+                    if s_base == "code_map.py":
+                        cm_args = list(args[pi + 1 :])
+                    elif s_base in ("guard.py", "cli.py"):
+                        cm_args = _slice_after_guard(args[pi + 1 :])
+            if cm_args is None:
+                continue
+            j = 0
+            while j < len(cm_args):
+                tk = cm_args[j]
+                if tk == "--":
+                    break
+                if tk == "--out":
+                    has_write = True
+                    if j + 1 < len(cm_args):
+                        _add_tgt(cm_args[j + 1])
+                        j += 2
+                        continue
+                    _add_tgt("")
+                elif tk.startswith("--out="):
+                    has_write = True
+                    _add_tgt(tk.split("=", 1)[1])
+                j += 1
+        return has_write, targets
+
+    @classmethod
     def _is_safe_ro_py_mod_args(cls, mod_name: str, mod_args: Sequence[str]) -> bool:
         """Validates that arguments to `pytest` or `python3 -m <ro_mod>` contain zero write/config/plugin/external-path flags."""
         for a in mod_args:
@@ -4870,6 +4999,7 @@ def _command_mutates_governance_in_cwd(sub_cmd: str, effective_cwd: Optional[Pat
     for _w_has, _w_tgts in (
         _FlightShellClassifier.inspect_sed_write(exp_ro),
         _FlightShellClassifier.inspect_py_tool_write(exp_ro),
+        _FlightShellClassifier.inspect_code_map_write(exp_ro),
     ):
         if not _w_has:
             continue
@@ -4958,6 +5088,16 @@ def _command_mutates_customization_in_cwd(
                 return True
         if not is_interp and base_cwd is not None and _ptu._targets_customization_structure(str(base_cwd), workspace=ws_root):
             if not tokens or any(not Path(os.path.expanduser(t)).is_absolute() for t in tokens):
+                return True
+
+    _cm_cwd_w, _cm_cwd_tgts = _FlightShellClassifier.inspect_code_map_write(_expand_simple_shell_vars(ro_sub))
+    if _cm_cwd_w:
+        _cm_cwd_opaque = not _cm_cwd_tgts or "\x00OPAQUE" in _cm_cwd_tgts
+        for bc in seen_cwds_c:
+            for _ct in _cm_cwd_tgts:
+                if _ct and _ct != "\x00OPAQUE" and _matches_cust_target(_ct, bc):
+                    return True
+            if _cm_cwd_opaque and bc is not None and _ptu._targets_customization_structure(str(bc)):
                 return True
 
     if saw_unv_c:
@@ -6284,7 +6424,20 @@ def _handle_command_pre_tool_use(
                     if pending_cmd_force_ask is None:
                         pending_cmd_force_ask = {"decision": "force_ask", "reason": mod_eval[1]}
 
-            if _shell_targets_tasks_md(sub_cmd) and _shell_has_unquoted_mutation(sub_cmd):
+            _cm_sub_w, _cm_sub_tgts = _FlightShellClassifier.inspect_code_map_write(_expand_simple_shell_vars(sub_cmd))
+            _cm_sub_opaque = _cm_sub_w and (not _cm_sub_tgts or "\x00OPAQUE" in _cm_sub_tgts)
+            _cm_hits_tasks = _cm_sub_w and (
+                any(
+                    t != "\x00OPAQUE"
+                    and (
+                        t.replace("\\", "/").rsplit("/", 1)[-1].lower() == "tasks.md"
+                        or _shell_targets_tasks_md(t)
+                    )
+                    for t in _cm_sub_tgts
+                )
+                or (_cm_sub_opaque and _shell_targets_tasks_md(sub_cmd))
+            )
+            if (_shell_targets_tasks_md(sub_cmd) and _shell_has_unquoted_mutation(sub_cmd)) or _cm_hits_tasks:
                 if pending_cmd_force_ask is None:
                     pending_cmd_force_ask = {
                         "decision": "force_ask",
@@ -6297,14 +6450,30 @@ def _handle_command_pre_tool_use(
             unquoted_sub = _unquote_single_tokens(sub_cmd)
             extra_sub_toks = tuple(_extract_shell_path_tokens(sub_cmd))
             sub_variants = ((unquoted_sub, sub_cmd) if "\\" in sub_cmd else (unquoted_sub,)) + extra_sub_toks
-            if (
+            _cm_hits_ws_hooks = _cm_sub_w and (
                 any(
-                    re.search(r"(?:^|[\s/\\'\"=])(?:\.agents?|_agents?)[/\\]hooks\.json\b", sv, re.IGNORECASE)
-                    for sv in sub_variants
+                    t != "\x00OPAQUE"
+                    and re.search(r"(?:^|[\s/\\'\"=])(?:\.agents?|_agents?)[/\\]hooks\.json\b", t, re.IGNORECASE)
+                    for t in _cm_sub_tgts
                 )
-                and _shell_has_unquoted_mutation(sub_cmd)
-                and pending_cmd_force_ask is None
-            ):
+                or (
+                    _cm_sub_opaque
+                    and any(
+                        re.search(r"(?:^|[\s/\\'\"=])(?:\.agents?|_agents?)[/\\]hooks\.json\b", sv, re.IGNORECASE)
+                        for sv in sub_variants
+                    )
+                )
+            )
+            if (
+                (
+                    any(
+                        re.search(r"(?:^|[\s/\\'\"=])(?:\.agents?|_agents?)[/\\]hooks\.json\b", sv, re.IGNORECASE)
+                        for sv in sub_variants
+                    )
+                    and _shell_has_unquoted_mutation(sub_cmd)
+                )
+                or _cm_hits_ws_hooks
+            ) and pending_cmd_force_ask is None:
                 pending_cmd_force_ask = {
                     "decision": "force_ask",
                     "reason": (
@@ -6314,35 +6483,50 @@ def _handle_command_pre_tool_use(
                     ),
                 }
 
-            if pending_cmd_force_ask is None and _shell_has_unquoted_mutation(sub_cmd):
+            if pending_cmd_force_ask is None and (_shell_has_unquoted_mutation(sub_cmd) or _cm_sub_w):
                 _expanded_mcp = _normalize_shell_paths(_expand_simple_shell_vars(unquoted_sub))
+                _mcp_tgt_pool = (
+                    [t for t in _cm_sub_tgts if t and t != "\x00OPAQUE"]
+                    if (_cm_sub_w and not _shell_has_unquoted_mutation(sub_cmd) and not _cm_sub_opaque)
+                    else list(extra_sub_toks) + [t for t in _cm_sub_tgts if t and t != "\x00OPAQUE"]
+                )
                 _extra_mcp_tgts = [
                     _normalize_shell_paths(_expand_simple_shell_vars(t))
-                    for t in extra_sub_toks
+                    for t in _mcp_tgt_pool
                     if t
                 ]
-                _mcp_haystack = (_expanded_mcp + " " + " ".join(_extra_mcp_tgts)).lower()
+                _mcp_haystack = (
+                    " ".join(_extra_mcp_tgts)
+                    if (_cm_sub_w and not _shell_has_unquoted_mutation(sub_cmd) and not _cm_sub_opaque)
+                    else (_expanded_mcp + " " + " ".join(_extra_mcp_tgts))
+                ).lower()
                 if any(
                     tok in _mcp_haystack
                     for tok in ("mcp", "claude", "gemini", "codex", "zed", "opencode", "cline", "settings", "config.toml")
                 ):
                     from porter.mcp_audit import shell_segment_targets_agent_config
 
-                    _mcp_segs = _iter_shell_segments_with_cwd(
-                        _expanded_mcp, cur_cwd if cur_cwd is not None else workspace
-                    )
                     _cur_cwd_str = str(cur_cwd) if cur_cwd is not None else ""
-                    _hit_agent_cfg = (
-                        any(
-                            shell_segment_targets_agent_config(seg, str(seg_cwd) if seg_cwd is not None else "")
-                            for seg, seg_cwd in _mcp_segs
-                        )
-                        or shell_segment_targets_agent_config(_expanded_mcp, _cur_cwd_str)
-                        or any(
+                    if _cm_sub_w and not _shell_has_unquoted_mutation(sub_cmd) and not _cm_sub_opaque:
+                        _hit_agent_cfg = any(
                             shell_segment_targets_agent_config(f"touch {t}", _cur_cwd_str)
                             for t in _extra_mcp_tgts
                         )
-                    )
+                    else:
+                        _mcp_segs = _iter_shell_segments_with_cwd(
+                            _expanded_mcp, cur_cwd if cur_cwd is not None else workspace
+                        )
+                        _hit_agent_cfg = (
+                            any(
+                                shell_segment_targets_agent_config(seg, str(seg_cwd) if seg_cwd is not None else "")
+                                for seg, seg_cwd in _mcp_segs
+                            )
+                            or shell_segment_targets_agent_config(_expanded_mcp, _cur_cwd_str)
+                            or any(
+                                shell_segment_targets_agent_config(f"touch {t}", _cur_cwd_str)
+                                for t in _extra_mcp_tgts
+                            )
+                        )
                     if _hit_agent_cfg:
                         pending_cmd_force_ask = {
                             "decision": "force_ask",

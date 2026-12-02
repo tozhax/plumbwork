@@ -23,3 +23,4 @@
 | [0019](0019-production-quality-stop-gates-scaling-manifest-semantics-and-benchmark-rigor.md) | Production-Quality Stop Gates, O(changed) Test-Boundary Scaling, Semantic Manifest Diffing, Multi-Language Coverage, Everyday Harness Routing, and Benchmark Statistical Rigor | accepted | 2026-11-28 |
 | [0020](0020-agent-security-hardening-ui-slop-hybrid-and-behavioral-parity.md) | Agent/MCP Security Hardening, Hybrid UI-Slop & Mobile Coverage, and Behavioral Parity Pinning | accepted | 2026-11-29 |
 | [0021](0021-skill-ecosystem-slimming-and-retro-cadence.md) | Empirical Skill Ecosystem Slimming, `chisle` Template Archival, Upstream Pruning, and `0`-Token `/retro` Cadence Advisory | accepted | 2026-12-01 |
+| [0022](0022-auditor-consolidation-tiered-findings-and-audit-bundle.md) | Auditor Consolidation, Severity-Tiered Findings, Selective Tier-3 Dispatch, and Mechanical `code-map audit-bundle` | accepted | 2026-12-02 |

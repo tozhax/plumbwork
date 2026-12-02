@@ -248,7 +248,7 @@ class TestPreInvocationSkillSuggest(HooksTempCase):
             ),
             (
                 "Bu resmi spesifikasyon ve güvenlik çekirdeği spesifikasyonu üzerinde çalışalım.",
-                "`consistency-auditor` & `specification-gap-auditor`",
+                "`spec-consistency-auditor`",
             ),
             (
                 "Please check the external documentation and official sdk docs for this library.",
@@ -3130,7 +3130,7 @@ class TestW1RoutingAndContextSignals(HooksTempCase):
             ("Verify the authentication boundary and eliminate TOCTOU race condition.", "`security-boundary-verifier`"),
             ("Kimlik doğrulama ve yetkilendirme sınırını denetle.", "`security-boundary-verifier`"),
             ("Review this breaking wire protocol change and migration rollback safety.", "`contract-change-auditor`"),
-            ("Check formal specification axioms for state machine invariant consistency.", "`consistency-auditor`"),
+            ("Check formal specification axioms for state machine invariant consistency.", "`spec-consistency-auditor`"),
             ("Resolve these TypeScript build errors in tsc compiler output.", "Subagent `build-error-resolver`"),
             ("Read the official external SDK docs for the latest API behavior.", "Subagent `research`"),
         ]

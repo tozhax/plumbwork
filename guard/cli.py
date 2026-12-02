@@ -40,12 +40,14 @@ from guard.environment import (
     CONSTITUTION_RULE_REL,
     LEGACY_HARNESS_PLUGIN_NAMES,
     LEGACY_HARNESS_SKILL_SLUGS,
+    RETIRED_AGENT_FILES,
     VALID_POLICIES,
     AgentEnvironment,
     EnvironmentRegistry,
     RegistryError,
     StateFileSnapshot,
     can_retire_harness_plugin_dir,
+    can_retire_legacy_harness_agent_file,
     can_retire_legacy_harness_skill_dir,
     extract_receipt_uninstall_entries,
     has_constitution_file,
@@ -446,6 +448,10 @@ def _uninstall_init_profile(args: argparse.Namespace, target_dir: Path, dry_run:
             rel_slug = f"skills/{slug}"
             if rel_slug not in tracked_rel:
                 tracked_rel.append(rel_slug)
+        for fname in sorted(RETIRED_AGENT_FILES):
+            rel_agent = f"agents/{fname}"
+            if rel_agent not in tracked_rel:
+                tracked_rel.append(rel_agent)
 
     hooks_path = target_dir / "hooks.json"
     if os.path.lexists(hooks_path):
@@ -509,6 +515,18 @@ def _uninstall_init_profile(args: argparse.Namespace, target_dir: Path, dry_run:
                 ):
                     print(
                         f"[WARN] Preserving non-harness or symlinked skill directory untouched: {entry}",
+                        file=sys.stderr,
+                    )
+                    continue
+            elif len(rel_parts) == 2 and rel_parts[0] == "agents" and rel_parts[1] in RETIRED_AGENT_FILES:
+                opt_src_agent = _resolve_init_source(getattr(args, "source", None))
+                if not can_retire_legacy_harness_agent_file(
+                    entry,
+                    in_receipt=receipt_matches_target,
+                    source_root=opt_src_agent,
+                ):
+                    print(
+                        f"[WARN] Preserving non-harness or symlinked agent file untouched: {entry}",
                         file=sys.stderr,
                     )
                     continue
@@ -694,6 +712,17 @@ def cmd_init(args: argparse.Namespace) -> int:
                     in_receipt=(f"skills/{legacy_slug}" in prior_installed_hyb_dry),
                 ):
                     print(f"[DRY-RUN] retire legacy harness skill copy skills/{legacy_slug} to external backup")
+            dry_agents_dir = target_dir / "agents"
+            if dry_agents_dir.is_dir() and not os.path.islink(dry_agents_dir):
+                src_agents_set = {p.name for p in (source_dir / "agents").glob("*.md")} if (source_dir / "agents").is_dir() else set()
+                for cand in sorted(dry_agents_dir.iterdir()):
+                    if cand.name.endswith(".md") and cand.name not in src_agents_set:
+                        if can_retire_legacy_harness_agent_file(
+                            cand,
+                            in_receipt=(f"agents/{cand.name}" in prior_installed_hyb_dry),
+                            source_root=source_dir,
+                        ):
+                            print(f"[DRY-RUN] retire legacy harness agent agents/{cand.name} to external backup")
             for legacy_pack in sorted(LEGACY_HARNESS_PLUGIN_NAMES):
                 legacy_pdir = target_plugins / legacy_pack
                 if os.path.lexists(legacy_pdir) and can_retire_harness_plugin_dir(
@@ -755,6 +784,17 @@ def cmd_init(args: argparse.Namespace) -> int:
                 in_receipt=(f"skills/{legacy_slug}" in prior_installed_dry),
             ):
                 print(f"[DRY-RUN] retire legacy harness skill copy skills/{legacy_slug} to external backup")
+        dry_flat_agents = target_dir / "agents"
+        if dry_flat_agents.is_dir() and not os.path.islink(dry_flat_agents):
+            src_agents_flat = {p.name for p in (source_dir / "agents").glob("*.md")} if (source_dir / "agents").is_dir() else set()
+            for cand in sorted(dry_flat_agents.iterdir()):
+                if cand.name.endswith(".md") and cand.name not in src_agents_flat:
+                    if can_retire_legacy_harness_agent_file(
+                        cand,
+                        in_receipt=(f"agents/{cand.name}" in prior_installed_dry),
+                        source_root=source_dir,
+                    ):
+                        print(f"[DRY-RUN] retire legacy harness agent agents/{cand.name} to external backup")
         print(f"[DRY-RUN] merge upstream-watchdog & harness-gate into {target_dir / 'hooks.json'}")
         migrate_harness_mcp_config(
             target_dir,
@@ -1118,8 +1158,12 @@ def cmd_init(args: argparse.Namespace) -> int:
                 _backup_existing(target_agents)
             src_agents = {p.name: p for p in sorted(agents_src.glob("*.md"))}
             if target_agents.is_dir() and not os.path.islink(target_agents):
-                for existing in sorted(target_agents.glob("*.md")):
-                    if existing.name not in src_agents and f"agents/{existing.name}" in prior_installed:
+                for existing in sorted(p for p in target_agents.iterdir() if p.name.endswith(".md")):
+                    if existing.name not in src_agents and can_retire_legacy_harness_agent_file(
+                        existing,
+                        in_receipt=(f"agents/{existing.name}" in prior_installed),
+                        source_root=source_dir,
+                    ):
                         _backup_existing(existing)
             for agent_name, agent_file in src_agents.items():
                 _place_core_file(agent_file, target_agents / agent_name, f"agents/{agent_name}")
@@ -2254,7 +2298,7 @@ _PORTABLE_TOOLS: Dict[str, Tuple[str, Optional[str], str]] = {
     "code-map": (
         "scripts/code_map.py",
         "scripts.code_map",
-        "Run cwd-independent AST caller/dataflow/blast-radius/syntax/FTS5 mapper (code_map.py)",
+        "Run cwd-independent AST caller/dataflow/blast-radius/syntax/FTS5/audit-bundle mapper (code_map.py)",
     ),
     "ui-slop": (
         "skills/ui-refinery/scripts/check_ui_slop.py",

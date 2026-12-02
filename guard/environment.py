@@ -509,6 +509,80 @@ def can_retire_legacy_harness_skill_dir(
     return is_legacy_harness_skill_dir(path)
 
 
+RETIRED_AGENT_FILES: FrozenSet[str] = frozenset({
+    "consistency-auditor.md",
+    "specification-gap-auditor.md",
+})
+
+_RETIRED_AGENT_MARKERS: Dict[str, Tuple[str, ...]] = {
+    "consistency-auditor.md": ("# Consistency Auditor Agent", "name: consistency-auditor"),
+    "specification-gap-auditor.md": ("# Specification Gap Auditor Agent", "name: specification-gap-auditor"),
+}
+
+
+def can_retire_legacy_harness_agent_file(
+    path: Path,
+    *,
+    in_receipt: bool = False,
+    source_root: Optional[Path] = None,
+) -> bool:
+    """
+    Fail-closed retirement gate for superseded harness agent definitions during upgrades.
+    - Non-regular non-symlink entries (such as `.md`-named directories) are never retired.
+    - Symlinks are retired ONLY when `source_root` is provided and the symlink resolves to
+      `<source_root>/agents/<name>` (even if listed in a receipt, external user symlinks are preserved).
+    - Regular files tracked in `install_receipt.json` (`in_receipt=True`) are eligible.
+    - Without a receipt entry, only regular files in `RETIRED_AGENT_FILES` carrying line-anchored
+      Plumbwork provenance markers are retired; custom user-authored agent files are preserved untouched.
+    """
+    name = path.name
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        print(f"[WARN] Could not stat legacy agent candidate {path} ({exc}); preserving untouched.", file=sys.stderr)
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        if source_root is None or (not in_receipt and name not in RETIRED_AGENT_FILES):
+            return False
+        try:
+            expected = (source_root / "agents" / name).resolve()
+            resolved = Path(os.path.realpath(path))
+            return resolved == expected
+        except OSError as exc:
+            print(f"[WARN] Could not resolve legacy agent symlink {path} ({exc}); preserving untouched.", file=sys.stderr)
+            return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    if in_receipt:
+        return True
+    if name not in RETIRED_AGENT_FILES:
+        return False
+    status, raw_bytes, err_detail = read_regular_file_nofollow(path, max_bytes=256 * 1024)
+    if status != "ok" or raw_bytes is None:
+        if status == "error":
+            print(
+                f"[WARN] Could not read legacy agent candidate {path} ({err_detail}); preserving untouched.",
+                file=sys.stderr,
+            )
+        return False
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        print(
+            f"[WARN] Legacy agent candidate {path} is not valid UTF-8 ({exc}); preserving untouched.",
+            file=sys.stderr,
+        )
+        return False
+    name_markers = _RETIRED_AGENT_MARKERS.get(name, ())
+    has_name_marker = any(re.search(rf"(?m)^\s*{re.escape(m)}\s*$", text) for m in name_markers)
+    has_harness_marker = (
+        "multi-agent-orchestration.md" in text
+        or ("Shared Baseline:" in text and "GEMINI.md" in text)
+        or ("No Test Weakening (`GEMINI.md` Rule 9)" in text and "Standard Invocation Contract" in text)
+    )
+    return has_name_marker and has_harness_marker
+
+
 _UNINSTALL_PROTECTED_FILES: FrozenSet[str] = frozenset({"hooks.json", "config.json", "mcp_config.json"})
 _UNINSTALL_PROTECTED_CONTAINERS: FrozenSet[str] = frozenset(
     {"plugins", "skills", "agents", "rules", "templates", ".harness", "sidecars", "projects", "cache"}

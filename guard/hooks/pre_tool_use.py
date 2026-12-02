@@ -1176,6 +1176,7 @@ _HARNESS_SOURCE_FILES = frozenset({
     "porter.py",
     "install.py",
     "scripts/build_plugins.py",
+    "scripts/code_map.py",
     "scripts/meta_audit.py",
     "scripts/verify_invariants.py",
 })
@@ -1229,7 +1230,7 @@ _CUST_CMD_UNIVERSAL_TARGET_PAT = (
     r"GEMINI\.md\b|AGENTS\.md\b|CLAUDE\.md\b|hooks\.json\b|"
     r"mcp_config\.json\b|skills\.json\b|plugins\.json\b|\.cursorrules\b|"
     r"SKILL\.md\b|[A-Za-z0-9_.-]+\.mdc\b|"
-    r"guard\.py\b|porter\.py\b|install\.py\b|scripts/build_plugins\.py\b|scripts/meta_audit\.py\b|scripts/verify_invariants\.py\b)"
+    r"guard\.py\b|porter\.py\b|install\.py\b|scripts/build_plugins\.py\b|scripts/code_map\.py\b|scripts/meta_audit\.py\b|scripts/verify_invariants\.py\b)"
 )
 
 _CUST_CMD_HARNESS_DIRS_PAT = r"(?:^|[\s'\"=/])(?:skills|agents|guard|porter|templates)(?:/|\b)"
@@ -1242,14 +1243,13 @@ _CUST_CMD_TARGET_PAT = (
     r"GEMINI\.md\b|AGENTS\.md\b|CLAUDE\.md\b|DESIGN\.md\b|hooks\.json\b|"
     r"mcp_config\.json\b|skills\.json\b|plugins\.json\b|\.cursorrules\b|"
     r"SKILL\.md\b|[A-Za-z0-9_.-]+\.mdc\b|"
-    r"guard\.py\b|porter\.py\b|install\.py\b|scripts/build_plugins\.py\b|scripts/meta_audit\.py\b|scripts/verify_invariants\.py\b)"
+    r"guard\.py\b|porter\.py\b|install\.py\b|scripts/build_plugins\.py\b|scripts/code_map\.py\b|scripts/meta_audit\.py\b|scripts/verify_invariants\.py\b)"
 )
 
 _READONLY_SUBAGENT_TYPES = frozenset({
     "research",
     "meta-auditor",
-    "consistency-auditor",
-    "specification-gap-auditor",
+    "spec-consistency-auditor",
     "security-boundary-verifier",
     "silent-failure-hunter",
     "contract-change-auditor",

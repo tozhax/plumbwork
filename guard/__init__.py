@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
-__version__ = "3.2.3"
+__version__ = "3.2.4"
 __author__ = "Plumbwork Contributors"
 
 if TYPE_CHECKING:

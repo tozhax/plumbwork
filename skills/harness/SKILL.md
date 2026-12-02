@@ -26,13 +26,15 @@ Classify every task into one operational tier before writing code:
   * *Scope:* 1-2 files with >=20 changed lines, or 3-8 files (features, bug fixes, API endpoints, queries, UI components).
   * *Plan:* Write `implementation_plan.md` (§4.A) with `AC-1..N` (§4.E) and track steps in `tasks.md`.
   * *Blast Radius:* Map callers via `plumb-guard code-map blast-radius <symbol>`; escalate `>8 files` to Tier 3.
-  * *Auditors (Targeted):* Dispatch `consistency-auditor` and `specification-gap-auditor` on formal specs or safety cores.
-  * *Auditors (Boundaries):* Dispatch `silent-failure-hunter` and `security-boundary-verifier` on storage, financial, auth, or crypto seams.
+  * *Auditors (Targeted):* Dispatch `spec-consistency-auditor` on formal specs, ADRs, state machines, or safety cores.
+  * *Auditors (Boundaries):* Dispatch `security-boundary-verifier` (authz/silent security bypasses) and `silent-failure-hunter` (general swallowed errors) on auth, crypto, storage, or financial seams.
   * *Auditors (Contracts & Scope):* Dispatch `contract-change-auditor` on public schema/API shifts, `test-adequacy-auditor` on caller/data shifts, and `simplicity-auditor` on new helpers or `> +150` net lines.
 * **Tier 3 (High-Volume / Architectural Refactoring):**
   * *Scope:* >8 files, cross-system architectural migrations, schema redesigns, or authentication protocol overhauls.
   * *Procedure:* Run all Tier 2 gates plus `deep-grill` and an ADR (`~/.gemini/config/skills/harness/references/adr.md`).
-  * *Verification:* Verify call-graph reachability and dispatch all 7 independent code auditors before delivery (plus `meta-auditor` on harness governance changes).
+  * *Verification:* Run `plumb-guard code-map audit-bundle` and dispatch the selective Tier-3 matrix:
+    3 core (`test-adequacy-auditor`, `simplicity-auditor`, `silent-failure-hunter`) plus conditional lenses
+    (`contract-change-auditor`, `security-boundary-verifier`, `spec-consistency-auditor`, `meta-auditor`).
   * *Multi-Window & Opt-In:* Use `~/.gemini/config/skills/harness/references/marathon.md`, `native_swarm` (§5.F), or opt-in `~/.gemini/config/templates/procoder.SKILL.template.md`.
 * **Vertical Slices & Target Verification:**
   * Deliver narrow, end-to-end demoable slices within one context window.
@@ -212,14 +214,17 @@ Full contracts, role specs, and swarm mechanics: [references/multi-agent-orchest
 ### A. Trigger Timing
 
 1. **On-Demand Escalation:** Dispatch `build-error-resolver` on `> 500`-line compiler/type traces or after 2 failed fix attempts.
-2. **Pre-flight Gate:** Run relevant read-only auditors in parallel after local tests pass on Tier 3, Critical Exceptions, or Tier 2 contract/abstraction shifts; wait for all reports.
-3. **Pre-Code Plan Gate (Tier 3):** Dispatch `specification-gap-auditor` (plus `consistency-auditor` on multi-doc contracts) in a fresh context with a `YAGNI` brake until `0` confirmed `CRITICAL`/`HIGH` findings remain.
+2. **Pre-flight Gate:** Run selective read-only auditors (`plumb-guard code-map audit-bundle`) in parallel after
+   local tests pass on Tier 3 (3 core + conditional lenses), Critical Exceptions, or Tier 2 contract/scope shifts.
+3. **Pre-Code Plan Gate (Tier 3):** Dispatch `spec-consistency-auditor` in a fresh context with a `YAGNI` brake until `0` confirmed `CRITICAL`/`HIGH` findings remain.
 
 ### B. Zero-Reasoning Contract Injection & Anonymized Evaluation
 
 * Never forward full transcripts, author reasoning, or "tests already pass" claims.
-* Pass only: single-sentence `Task Objective`, exact `git diff HEAD`, bounded untracked slices (`<= 50 KB`, `<= 250` lines), and `plumb-guard code-map callers` coordinates.
-* Include `Audit Focus`, explicit `Claims to Falsify` (`consistency-auditor`), and the **Zero-Prose Subagent Return Contract** (`file:line | severity | proof | remediation`).
+* Pass single-sentence `Task Objective` plus Field 2 from `plumb-guard code-map audit-bundle` (unified diff,
+  bounded non-secret untracked slices `<= 50 KB`/`<= 250` lines, AST callers, candidate tests, diff profile).
+* Include `Audit Focus`, `Claims to Falsify` (`spec-consistency-auditor`), and **Option A** return rules
+  (uncapped `CRITICAL`/`HIGH`, root-cause grouping, `<= 15` lower-severity cap + `TRUNCATED: +<k>`).
 * Deduplicate multi-auditor findings by `file:line` proof, not persona label.
 * On multi-window `marathon` campaigns or user-requested critical audits, cross-family verification (e.g., `Claude Opus 5.5 (High)` auditing `Gemini 4 Neon (XHigh)`) reduces same-family blind spots.
 * Full model policy, cost tradeoffs, and cross-family verification: [references/multi-agent-orchestration.md](./references/multi-agent-orchestration.md) §2.
@@ -227,7 +232,7 @@ Full contracts, role specs, and swarm mechanics: [references/multi-agent-orchest
 ### C. Subagent Roles
 
 * Core build & security roles: Primary Actor, `build-error-resolver`, `silent-failure-hunter`, `security-boundary-verifier`, and `research`.
-* Core spec, contract & scope roles: `specification-gap-auditor`, `consistency-auditor`, `test-adequacy-auditor`, `contract-change-auditor`, `simplicity-auditor`, and `meta-auditor`.
+* Core spec, contract & scope roles: `spec-consistency-auditor`, `test-adequacy-auditor`, `contract-change-auditor`, `simplicity-auditor`, and `meta-auditor`.
 * Full role charters: [references/multi-agent-orchestration.md](./references/multi-agent-orchestration.md) §3.
 
 ### D. Staged Artifact Passing & Partial Stage Re-Execution

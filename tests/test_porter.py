@@ -593,8 +593,7 @@ class TestExportParityExtended(unittest.TestCase):
     def test_claude_subagents_get_a_tools_line_from_access(self):
         expected = {
             "research": "Read, Grep, Glob, WebFetch, WebSearch",
-            "consistency-auditor": "Read, Grep, Glob",
-            "specification-gap-auditor": "Read, Grep, Glob",
+            "spec-consistency-auditor": "Read, Grep, Glob",
             "silent-failure-hunter": "Read, Grep, Glob",
             "security-boundary-verifier": "Read, Grep, Glob",
             "test-adequacy-auditor": "Read, Grep, Glob",

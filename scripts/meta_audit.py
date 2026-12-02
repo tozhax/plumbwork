@@ -1985,7 +1985,7 @@ class MetaAuditEngine:
             "subcommands": (r"\((\d+)\s+subcommands\)", len(public)),
             "tests": (r"\((\d+)\s+(?:passing\s+)?tests\)", self._count_tests()),
             "skills": (r"\b(\d+)\s+(?:modular\s+)?skills\b", self._count_dirs("skills")),
-            "subagents": (r"\b(\d+)\s+(?:autonomous\s+|read-only\s+|auditor\s+)?subagents?\b", self._count_agents()),
+            "subagents": (r"\b(\d+)\s+(?:(?:autonomous|independent|read-only|auditor)\s+)*subagents?\b", self._count_agents()),
         }
         for label, (pattern, actual) in claims.items():
             for m in re.finditer(pattern, text):
@@ -2033,10 +2033,10 @@ class MetaAuditEngine:
                         f"Stage `{req_tok}` in LinuxPackager._prepare_payload.",
                     )
 
-        # Cross-check CONSOLIDATED_SKILL_SLUGS vs top-level skills & porter/analyzer.py, and upstream seed parity
+        # Cross-check CONSOLIDATED_SKILL_SLUGS & RETIRED_AGENT_FILES vs skills/agents & porter/analyzer.py
         if (self.repo_root / "guard" / "environment.py").is_file() and (self.repo_root / "porter" / "analyzer.py").is_file():
             try:
-                from guard.environment import CONSOLIDATED_SKILL_SLUGS
+                from guard.environment import CONSOLIDATED_SKILL_SLUGS, RETIRED_AGENT_FILES
                 from porter.analyzer import SuitabilityAnalyzer
 
                 analyzer = SuitabilityAnalyzer(self.repo_root)
@@ -2058,12 +2058,31 @@ class MetaAuditEngine:
                             f"CONSOLIDATED_SKILL_SLUGS entry '{slug}' is missing from SuitabilityAnalyzer.known_skills",
                             f"Register '{slug}' in `porter/analyzer.py` so `porter inspect` matches `porter import`.",
                         )
+                agents_root = self.repo_root / "agents"
+                for fname in sorted(RETIRED_AGENT_FILES):
+                    slug = Path(fname).stem.lower()
+                    if (agents_root / fname).is_file():
+                        self._add(
+                            "CRITICAL",
+                            name,
+                            f"agents/{fname}",
+                            f"Retired agent '{fname}' still exists under `agents/` despite being listed in `RETIRED_AGENT_FILES`",
+                            f"Remove `agents/{fname}` or remove '{fname}' from `RETIRED_AGENT_FILES`.",
+                        )
+                    if slug not in analyzer.known_agents:
+                        self._add(
+                            "WARNING",
+                            name,
+                            "porter/analyzer.py",
+                            f"RETIRED_AGENT_FILES entry '{slug}' is missing from SuitabilityAnalyzer.known_agents",
+                            f"Register '{slug}' in `porter/analyzer.py` so `porter inspect` matches `porter import`.",
+                        )
             except Exception as exc:
                 self._add(
                     "CRITICAL",
                     name,
                     "porter/analyzer.py",
-                    f"CONSOLIDATED_SKILL_SLUGS parity check failed ({type(exc).__name__}): {exc}",
+                    f"CONSOLIDATED_SKILL_SLUGS / RETIRED_AGENT_FILES parity check failed ({type(exc).__name__}): {exc}",
                     "Fix import or syntax errors in `guard/environment.py` / `porter/analyzer.py`.",
                 )
 

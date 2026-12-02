@@ -6,7 +6,7 @@
   <img alt="Plumbwork: behavioral constitution, auditor subagents, Porter transpiler, and Plumb Guard" src="docs/assets/plumbwork-header-light.svg" width="596">
 </picture>
 
-[![Release](https://img.shields.io/badge/release-v3.2.3-blue.svg)](https://github.com/tozhax/plumbwork/releases)
+[![Release](https://img.shields.io/badge/release-v3.2.4-blue.svg)](https://github.com/tozhax/plumbwork/releases)
 [![CI](https://github.com/tozhax/plumbwork/actions/workflows/ci.yml/badge.svg)](https://github.com/tozhax/plumbwork/actions/workflows/ci.yml)
 [![Runtime](https://img.shields.io/badge/core%20runtime-Python%20stdlib%20only-brightgreen.svg)](#dependencies)
 [![Design Standard](https://img.shields.io/badge/UI-WCAG%20AA%20%7C%20ui--refinery-orange.svg)](DESIGN.md)
@@ -18,7 +18,7 @@
 
 Autonomous coding agents suffer from **environment mutation drift**, **sycophancy**, **test weakening
 (Goodhart's Curse)**, **context bloat**, and **ecosystem fragmentation**. Plumbwork counters
-them with an engineering constitution (`GEMINI.md`), 19 modular skills, 10 independent auditor
+them with an engineering constitution (`GEMINI.md`), 19 modular skills, 9 read-only
 subagents, Porter (a rule importer/exporter for Claude Code, Cursor, Aider and `AGENTS.md` tools),
 and Plumb Guard, which write-protects the governance files, detects drift, and gates changes
 behind human confirmation.
@@ -220,20 +220,19 @@ in Guard and `scripts/`.
 
 ## 3. Auditor Subagents (`/agents`)
 
-Ten read-only role definitions setting `mainAgent: false`, `subagent: true`, `inheritMcp: false`, `access: read-only`,
+Nine read-only role definitions (`7` specialized auditors + `build-error-resolver` + `research`) setting `mainAgent: false`, `subagent: true`, `inheritMcp: false`, `access: read-only`,
 and canary-verified Antigravity `tools:` (`read_file`, plus `search_web` for `research`; never unmapped legacy names
 such as `view_file`/`grep_search`/`find_by_name`). Because Antigravity hosts still attach MCP and task wrappers alongside
 `tools:`, `PreToolUse` Layer A remains active for MCP and `manage_task` enforcement; repeated constitutional prompt-defense
 boilerplate is deduplicated across `agents/*.md` and injected standalone during Porter exports (`.claude/agents/*.md`,
-`.cursor/rules/agent-*.mdc`, and index exports). `agents/research.md` deliberately overrides Antigravity's built-in
+`.cursor/rules/agent-*.mdc`, and index exports). All `7` auditors obey **Option A** (`CRITICAL`/`HIGH` uncapped, strict severity sort, root-cause grouping, `<= 15` `MEDIUM`/`LOW`/`INFO` soft cap + mandatory `TRUNCATED: +<k>` overflow counter) and receive deterministic Field 2 inputs from `plumb-guard code-map audit-bundle` under the Tier-3 diff-profile selective dispatch matrix (`3` always-on core + conditional mandatory lenses). `agents/research.md` deliberately overrides Antigravity's built-in
 `research` subagent so harness callers receive bounded read-only decision matrices and Verification Gap blocks; see
 `skills/harness/references/multi-agent-orchestration.md` for live canary evidence and the auditor model/cost guide
 (`inherit` vs. `flash` for routine scans vs. top-catalog models for security, consistency, and meta audits):
 
-* **`silent-failure-hunter`:** swallowed exceptions, discarded Rust `Result`/channel outcomes, missing logs, empty fallbacks, unhandled promises.
-* **`security-boundary-verifier`:** authorization boundaries, IDOR, input validation, SSRF, TOCTOU, Rust `unsafe` / `UserSlice` / integer-narrowing boundaries.
-* **`specification-gap-auditor`:** unhandled edge cases, missing error branches, vague adjectives.
-* **`consistency-auditor`:** contradictions, circular dependencies, broken cross-references.
+* **`silent-failure-hunter`:** general swallowed exceptions, discarded Rust `Result`/channel outcomes, missing logs, dangerous fallbacks, missing timeouts/rollbacks (excluding authz/privilege silent bypasses owned by `security-boundary-verifier`).
+* **`security-boundary-verifier`:** authorization boundaries, IDOR, input validation, SSRF, TOCTOU, Rust `unsafe` / `UserSlice` / integer-narrowing boundaries, and authz/privilege-bypass silent failures (`200 OK` on denied access, privileged fallthrough).
+* **`spec-consistency-auditor`:** axiomatic contradictions, ADR alignment, broken cross-references, lifecycle cycles, counter mismatches, omissions, unhandled edge cases (with `YAGNI` brake), vague adjectives, and doc-to-code payload parity (plus `Claims to Falsify`).
 * **`test-adequacy-auditor`:** `[OK]`/`[GAP]` branch coverage tree, tautological assertions, negative error-path tests.
 * **`contract-change-auditor`:** caller reachability and compatibility audit for changed signatures, schemas, and CLI flags.
 * **`simplicity-auditor`:** `YAGNI` (`Rule 4`), surgical reuse (`Rule 18`), and 7-Rung Efficiency Ladder audit with game-seam and soundness-wrapper carve-outs.
@@ -256,7 +255,7 @@ boilerplate is deduplicated across `agents/*.md` and injected standalone during 
 * **SSRF-hardened fetcher (`porter/net.py`):** http/https only, globally routable destinations only
   (CGNAT, link-local, private, 6to4/NAT64, IPv4-mapped/-compatible/-translated loopback are rejected), DNS
   pinning against rebinding, per-redirect validation, proxies ignored, an overall deadline, 10 MB cap.
-* **Canonical manifest:** all 19 skills with every support file, executable bit and in-skill symlink, all 10
+* **Canonical manifest:** all 19 skills with every support file, executable bit and in-skill symlink, all 9
   subagents, the templates, the constitution and the design contract. CI fails if the committed manifest is
   stale (`porter.py manifest --check`).
 * **Verified export:** Claude Code (`CLAUDE.md`, `.claude/skills/`, `.claude/agents/` with `tools:`, verbatim
@@ -328,7 +327,7 @@ plumbwork/
 ├── .github/workflows/ci.yml               # 3 OS x Python 3.10-3.14, lint, trusted-boundary, release
 ├── .harness/manifest.json                 # Canonical manifest (checked by CI)
 ├── docs/
-│   ├── adr/                               # Architecture Decision Records (ADR-0001 through ADR-0021)
+│   ├── adr/                               # Architecture Decision Records (ADR-0001 through ADR-0022)
 │   ├── assets/                            # Dual-theme SVG header graphics for README.md
 │   └── benchmark-protocol.md              # Multi-repo A/B quality benchmark (exact binomial power, effect sizes & independent BM-02 oracle)
 ├── bin/                                   # plumb-guard launchers (POSIX, .bat, .ps1)
@@ -343,12 +342,12 @@ plumbwork/
 ├── scripts/
 │   ├── benchmark_eval.py                  # Blinded A/B pair generator, leak scanner, HMAC seal, power & paired effect-size scorer
 │   ├── build_plugins.py                   # Standalone Antigravity plugin pack builder, archiver & validator
-│   ├── code_map.py                        # AST caller/dataflow/blast-radius map, runtime tracer & FTS5 search
+│   ├── code_map.py                        # AST caller/dataflow/blast-radius map, runtime tracer, FTS5 search & audit-bundle
 │   ├── meta_audit.py                      # 7-pass harness self-audit (Rule 17)
 │   └── verify_invariants.py               # Deterministic invariant & property-ledger scan
-├── agents/                                # 10 auditor subagent definitions
+├── agents/                                # 9 read-only subagent definitions (7 auditors + build-error-resolver + research)
 ├── skills/                                # 19 top-level skills + on-demand references/ & scripts/
-├── tests/                                 # Hermetic unittest suite (1016 tests)
+├── tests/                                 # Hermetic unittest suite (1030 tests)
 └── templates/                             # ARCHITECTURE, DECISIONS, HANDOFF, MISTAKES, REPOSTATE, SECURITY_POSTURE, chisle.SKILL, procoder.SKILL, vulkan.SKILL & config templates
 ```
 
@@ -384,7 +383,7 @@ the checksum-verified standalone binary), `--no-lock`, `--enable-startup`, `--dr
 
 ### Opt-in Hybrid Plugin Layout (`--plugins`) and standalone plugin packs
 
-Default `v3.0.0` installs use Flat Layout (all 19 canonical skills under `~/.gemini/config/skills/`). To deploy the 4 domain bundles as UI-toggleable, OS-locked Antigravity Plugin Packs while keeping the 13 core governance skills, 10 auditor subagents, constitution, and `plumb-guard` locks managed from this repository:
+Default `v3.0.0` installs use Flat Layout (all 19 canonical skills under `~/.gemini/config/skills/`). To deploy the 4 domain bundles as UI-toggleable, OS-locked Antigravity Plugin Packs while keeping the 13 core governance skills, 9 read-only subagents, constitution, and `plumb-guard` locks managed from this repository:
 
 ```bash
 # Activate Hybrid Layout from a source checkout (or via Linux package: plumb-guard init --plugins)
@@ -415,8 +414,8 @@ To install a standalone pack from GitHub Releases (or build all 4 locally from s
 
 ```bash
 # Verify checksum and extract into global ~/.gemini/config/plugins/ (or project .agents/plugins/)
-sha256sum -c ui-refinery-v3.2.3.zip.sha256
-unzip ui-refinery-v3.2.3.zip -d ~/.gemini/config/plugins/
+sha256sum -c ui-refinery-v3.2.4.zip.sha256
+unzip ui-refinery-v3.2.4.zip -d ~/.gemini/config/plugins/
 
 # Build, archive, and offline-validate all 4 standalone packs from a source checkout
 python3 scripts/build_plugins.py --out dist/plugins --validate --zip
@@ -436,8 +435,8 @@ Release assets (see [GitHub Releases](https://github.com/tozhax/plumbwork/releas
 `.sha256` file each (including standalone plugin pack `.zip` archives); verify before installing:
 
 ```bash
-sha256sum -c plumb-guard_3.2.3_amd64.deb.sha256
-sudo apt install ./plumb-guard_3.2.3_amd64.deb
+sha256sum -c plumb-guard_3.2.4_amd64.deb.sha256
+sudo apt install ./plumb-guard_3.2.4_amd64.deb
 plumb-guard init              # bootstrap ~/.gemini/config, hooks, FIM baseline & lock from /usr/share/plumbwork (add --plugins for Hybrid Layout)
 ```
 
@@ -495,6 +494,7 @@ plumb-guard test-boundary ledger-status --dir . --allow-missing
 plumb-guard provenance generate
 
 # Portable workspace verification tools (work from any external project cwd)
+plumb-guard code-map audit-bundle --base-ref HEAD
 plumb-guard code-map callers handle_request src/
 plumb-guard ui-slop index.html --mode utility
 plumb-guard synthetic-markers --profile technical README.md
@@ -565,7 +565,7 @@ existing tests were only extended, never weakened. Workflow runs for pull reques
 maintainer's approval, and their result is advisory (see [`CONTRIBUTING.md`](CONTRIBUTING.md)).
 
 ```bash
-# Hermetic unit test suite (1016 tests)
+# Hermetic unit test suite (1030 tests)
 python3 -m unittest discover -s tests -v
 
 # Harness self-audit (Rule 17); --strict also fails on warnings

@@ -50,11 +50,13 @@ from guard.environment import (  # noqa: E402
     CONSTITUTION_RULE_REL,
     LEGACY_HARNESS_PLUGIN_NAMES,
     LEGACY_HARNESS_SKILL_SLUGS,
+    RETIRED_AGENT_FILES,
     AgentEnvironment,
     EnvironmentRegistry,
     RegistryError,
     StateFileSnapshot,
     can_retire_harness_plugin_dir,
+    can_retire_legacy_harness_agent_file,
     can_retire_legacy_harness_skill_dir,
     extract_receipt_uninstall_entries,
     is_harness_constitution_file,
@@ -617,8 +619,12 @@ class Installer:
                 self.backup(target_sub)
             src_agents = {p.name: p for p in sorted((SCRIPT_DIR / sub).glob("*.md"))}
             if target_sub.is_dir() and not os.path.islink(target_sub):
-                for existing in sorted(target_sub.glob("*.md")):
-                    if existing.name not in src_agents and f"{sub}/{existing.name}" in prior_installed:
+                for existing in sorted(p for p in target_sub.iterdir() if p.name.endswith(".md")):
+                    if existing.name not in src_agents and can_retire_legacy_harness_agent_file(
+                        existing,
+                        in_receipt=(f"{sub}/{existing.name}" in prior_installed),
+                        source_root=SCRIPT_DIR,
+                    ):
                         self.backup(existing)
             for name, agent in src_agents.items():
                 self._place_core_file(agent, target_sub / name, f"{sub}/{name}")
@@ -1323,6 +1329,10 @@ def uninstall_harness(target_dir: Path, dry_run: bool = False) -> int:
         tracked_rel = list(GOVERNANCE_FILES) + [CONSTITUTION_RULE_REL, "GEMINI.md", "MISTAKES.md", ".harness/manifest.json"]
         if (SCRIPT_DIR / "agents").is_dir():
             tracked_rel.extend(f"agents/{p.name}" for p in sorted((SCRIPT_DIR / "agents").glob("*.md")))
+        for fname in sorted(RETIRED_AGENT_FILES):
+            rel_agent = f"agents/{fname}"
+            if rel_agent not in tracked_rel:
+                tracked_rel.append(rel_agent)
         if (SCRIPT_DIR / "skills").is_dir():
             tracked_rel.extend(f"skills/{p.name}" for p in sorted((SCRIPT_DIR / "skills").iterdir()) if p.is_dir())
         for slug in CONSOLIDATED_SKILL_SLUGS:
@@ -1401,6 +1411,17 @@ def uninstall_harness(target_dir: Path, dry_run: bool = False) -> int:
                 ):
                     print(
                         f"[WARN] Preserving non-harness or symlinked skill directory untouched: {entry}",
+                        file=sys.stderr,
+                    )
+                    continue
+            elif len(rel_parts) == 2 and rel_parts[0] == "agents" and rel_parts[1] in RETIRED_AGENT_FILES:
+                if not can_retire_legacy_harness_agent_file(
+                    entry,
+                    in_receipt=receipt_matches_target,
+                    source_root=SCRIPT_DIR,
+                ):
+                    print(
+                        f"[WARN] Preserving non-harness or symlinked agent file untouched: {entry}",
                         file=sys.stderr,
                     )
                     continue

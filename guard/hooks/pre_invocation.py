@@ -615,7 +615,7 @@ _ECOSYSTEM_ROUTING_HINTS_RAW: Tuple[Tuple[str, str, str], ...] = (
             r"kriptografi|ödeme\s+altyapısı|depolama\s+bütünlüğü"
             rf"){_PATH_WORD_POST}"
         ),
-        "Subagents `security-boundary-verifier` & `silent-failure-hunter` (`invoke_subagent` before delivery per GEMINI.md §3 Critical Exceptions)",
+        "Subagents `security-boundary-verifier` & `silent-failure-hunter` (authz/crypto/storage/unsafe & silent security bypasses vs. general swallowed errors/fallbacks; `invoke_subagent` with `plumb-guard code-map audit-bundle` Field 2 per GEMINI.md §3 Critical Exceptions)",
     ),
     (
         "route:subagent:contract-test",
@@ -626,18 +626,19 @@ _ECOSYSTEM_ROUTING_HINTS_RAW: Tuple[Tuple[str, str, str], ...] = (
             r"sözleşme\s+değişikliği|api\s+kontrat(?:ı|i)|public\s+arayüz\s+değişikliği|kırıcı\s+şema\s+değişikliği"
             rf"){_PATH_WORD_POST}"
         ),
-        "Subagents `contract-change-auditor` & `test-adequacy-auditor` (`invoke_subagent` before delivering public contract/schema changes)",
+        "Subagents `contract-change-auditor` & `test-adequacy-auditor` (`invoke_subagent` with `plumb-guard code-map audit-bundle` Field 2 before delivering public contract/schema changes)",
     ),
     (
         "route:subagent:spec-consistency",
         (
             rf"{_PATH_WORD_PRE}(?:"
+            r"spec[- ]consistency[- ]auditor(?![./\w-])|"
             r"formal\s+specification|multi[- ]volume\s+spec|state\s+machine\s+invariant|safety\s+core\s+spec|"
             r"multi[- ]file\s+invariant|axiomatic\s+consistency|"
             r"resmi\s+spesifikasyon|güvenlik\s+çekirdeği\s+spesifikasyonu|spesifikasyon\s+tutarsızl\w*|durum\s+makinesi\s+değişmezi"
             rf"){_PATH_WORD_POST}"
         ),
-        "Subagents `consistency-auditor` & `specification-gap-auditor` (`invoke_subagent` per GEMINI.md §3 Critical Exceptions)",
+        "Subagent `spec-consistency-auditor` (`invoke_subagent` with `TypeName=\"spec-consistency-auditor\"` & `plumb-guard code-map audit-bundle` Field 2 per GEMINI.md §3 Critical Exceptions)",
     ),
     (
         "route:subagent:simplicity-auditor",
@@ -813,7 +814,7 @@ _ROUTE_EXPLICIT_SLUGS: Dict[str, Tuple[str, ...]] = {
     "route:mcp:ui-refinery-contrast": ("ui-refinery-contrast", "ui-refinery_contrast", "check_contrast"),
     "route:subagent:security-silent": ("security-boundary-verifier", "silent-failure-hunter"),
     "route:subagent:contract-test": ("contract-change-auditor", "test-adequacy-auditor"),
-    "route:subagent:spec-consistency": ("consistency-auditor", "specification-gap-auditor"),
+    "route:subagent:spec-consistency": ("spec-consistency-auditor",),
     "route:subagent:simplicity-auditor": ("simplicity-auditor",),
     "route:subagent:research": ("research-subagent",),
     "route:subagent:build-error-resolver": ("build-error-resolver",),

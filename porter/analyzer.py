@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -55,6 +56,16 @@ _ARCHIVED_SKILL_TEMPLATES: Dict[str, Tuple[str, str]] = {
     "chisle": (
         "chisle.SKILL.template.md",
         "Opt-in project-local terse zero-fluff prose and YAGNI/ladder-first dev mode (archived as opt-in templates/chisle.SKILL.template.md per ADR-0021)",
+    ),
+}
+_CONSOLIDATED_AGENT_DESCRIPTIONS: Dict[str, Tuple[str, str]] = {
+    "consistency-auditor": (
+        "spec-consistency-auditor",
+        "Structural and axiomatic consistency auditor (consolidated into spec-consistency-auditor per ADR-0022)",
+    ),
+    "specification-gap-auditor": (
+        "spec-consistency-auditor",
+        "Specification gap and ambiguity auditor (consolidated into spec-consistency-auditor per ADR-0022)",
     ),
 }
 
@@ -134,12 +145,18 @@ class SuitabilityAnalyzer:
         agents = {}
         if agents_dir.is_dir():
             for item in agents_dir.glob("*.md"):
-                desc = ""
+                if not item.is_file():
+                    continue
                 try:
                     desc = frontmatter_description(item.read_text(encoding="utf-8", errors="ignore"))
-                except OSError:
-                    pass
+                except OSError as exc:
+                    print(f"[WARN] Could not read agent definition {item} ({exc}); skipping.", file=sys.stderr)
+                    continue
                 agents[item.stem.lower()] = desc
+        if agents:
+            for slug, (parent, desc) in _CONSOLIDATED_AGENT_DESCRIPTIONS.items():
+                if slug not in agents and parent in agents:
+                    agents[slug] = desc
         return agents
 
     def detect_format(self, content: str, filename: str = "") -> str:

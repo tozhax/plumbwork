@@ -1414,7 +1414,7 @@ class TestAC4PlaceholdersInstallAndDoctorHardening(unittest.TestCase):
         res_sub_builtin = agy_hooks.handle_pre_tool_use(
             _p(
                 {
-                    "Name": "consistency-auditor",
+                    "Name": "spec-consistency-auditor",
                     "Description": "Auditor",
                     "SystemPrompt": "Audit files",
                     "EnableWriteTools": False,

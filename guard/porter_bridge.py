@@ -22,7 +22,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from guard.environment import CONSOLIDATED_SKILL_SLUGS, EnvironmentLocker, EnvironmentRegistry
+from guard.environment import CONSOLIDATED_SKILL_SLUGS, RETIRED_AGENT_FILES, EnvironmentLocker, EnvironmentRegistry
 from guard.integrity import FileIntegrityMonitor
 from guard.os_adapter import OSProtectionAdapter
 from guard.paths import config_dir
@@ -294,6 +294,12 @@ class PorterBridge:
             dest_dir = self.target_dir / "skills" / name
             dest_file = dest_dir / "SKILL.md"
         elif target_type in ("subagent", "agent"):
+            if f"{name.lower()}.md" in RETIRED_AGENT_FILES and not force:
+                return (
+                    False,
+                    f"Ingestion rejected: agent '{name}' overlaps a consolidated ADR-0022 agent slug "
+                    "(merged into spec-consistency-auditor; pass force=True to override).",
+                )
             dest_dir = self.target_dir / "agents"
             dest_file = dest_dir / f"{name}.md"
         else:

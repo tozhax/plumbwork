@@ -16,7 +16,7 @@ licenses require. Adapted files may have been modified for this harness.
 | [affaan-m/everything-claude-code](https://github.com/affaan-m/everything-claude-code) | MIT | `database-migrations`, `harness` (`skills/harness/references/adr.md` & acceptance criteria), `audit` (`skills/audit/references/security-review.md`), `build-error-resolver`, `silent-failure-hunter` |
 | [mattpocock/skills](https://github.com/mattpocock/skills) | MIT | `deep-grill`, `diagnosing-bugs`, `harness` (`skills/harness/references/test-design.md`), `retro` |
 | [obra/superpowers](https://github.com/obra/superpowers) | MIT | `harness` (`skills/harness/references/test-design.md`), `diagnosing-bugs` (condition polling), `test-adequacy-auditor` |
-| [bmad-code-org/BMAD-METHOD](https://github.com/bmad-code-org/BMAD-METHOD) | MIT | `test-adequacy-auditor`, `consistency-auditor`, `harness` (verification of returned findings) |
+| [bmad-code-org/BMAD-METHOD](https://github.com/bmad-code-org/BMAD-METHOD) | MIT | `test-adequacy-auditor`, `spec-consistency-auditor`, `harness` (verification of returned findings) |
 | [datadog-labs/agent-skills](https://github.com/datadog-labs/agent-skills) | MIT | `diagnosing-bugs` (flaky and non-deterministic test classes) |
 | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | Apache-2.0 | `refactoring`, `harness` (`skills/harness/references/dependency-upgrade.md`) |
 | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | MIT | `harness` (`skills/harness/references/dependency-upgrade.md`) |

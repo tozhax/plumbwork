@@ -184,5 +184,5 @@ proposed → accepted → [deprecated | superseded by ADR-NNNN]
 ## Integration with Other Skills and Subagents
 
 - **`harness` & `deep-grill` (Tier 3 Planning)**: when a Tier 3 architectural change (`>8 files`, schema, authentication, or cross-system protocol shift) is planned, record the decision in `docs/adr/` alongside `implementation_plan.md`.
-- **`consistency-auditor` & `specification-gap-auditor`**: verify that newly proposed specifications and architectural changes conform to accepted ADRs or explicitly supersede them.
+- **`spec-consistency-auditor`**: verifies that newly proposed specifications and architectural changes conform to accepted ADRs or explicitly supersede them.
 - **`retro` (`~/.gemini/config/skills/retro/SKILL.md`)**: inspects `Proposed By`, `Approved By`, and `Authority` across `docs/adr/` and opt-in `DECISIONS.md` to separate reversed `Model Recommendation` calibration patterns from intentional `User Constraint` pivots.
