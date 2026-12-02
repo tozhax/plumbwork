@@ -808,10 +808,23 @@ class TestADR0022AuditorConsolidationOptionAAndFreezes(unittest.TestCase):
             code_map._write_audit_bundle_atomic(out_file, md)
             self.assertTrue(out_file.is_file())
             self.assertEqual(code_map._sanitize_surrogates("nonutf_\udcff.txt"), "nonutf_\ufffd.txt")
-            md_sur = code_map.format_audit_bundle_markdown(dict(b_md, repo_root="/tmp/nonutf_\udcff"))
+            b_sur = dict(
+                b_md,
+                untracked_files=[
+                    {
+                        "path": "synthetic_nonutf_\udcff.txt",
+                        "bytes": 3,
+                        "status": "included",
+                        "total_lines": 1,
+                        "truncated_lines": 0,
+                        "content": "hi\n",
+                    }
+                ],
+            )
+            md_sur = code_map.format_audit_bundle_markdown(b_sur)
             sur_file = tmp / "safe_surrogate_bundle.md"
             code_map._write_audit_bundle_atomic(sur_file, md_sur)
-            self.assertIn("nonutf_\ufffd", sur_file.read_text(encoding="utf-8"))
+            self.assertIn("synthetic_nonutf_\ufffd.txt", sur_file.read_text(encoding="utf-8"))
 
     def test_w2_audit_bundle_merge_base_non_python_symbols_completeness_and_tiers(self) -> None:
         with tempfile.TemporaryDirectory(prefix="plumb_adr0022_sym_") as td:
