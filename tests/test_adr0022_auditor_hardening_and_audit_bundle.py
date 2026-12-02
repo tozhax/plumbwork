@@ -783,15 +783,22 @@ class TestADR0022AuditorConsolidationOptionAAndFreezes(unittest.TestCase):
                 self.assertTrue(obj["errors"])
             self.assertEqual(victim.read_text(encoding="utf-8"), "KEEP")
 
-            # 4. Markdown injection breakout, fence widening, and non-UTF-8 POSIX filename
+            # 4. Markdown injection breakout, fence widening, and non-UTF-8 / surrogate filename safety
+            import errno
+
             (repo / "fenced.md").write_text("```python\nprint(1)\n```\n", encoding="utf-8")
             if os.name != "nt":
                 (repo / "bad`\n# INJECTED_HEADING\n.txt").write_text("ok\n", encoding="utf-8")
-                fd_bad = os.open(os.fsencode(repo) + b"/nonutf_\xff.txt", os.O_WRONLY | os.O_CREAT, 0o600)
                 try:
-                    os.write(fd_bad, b"hello\n")
-                finally:
-                    os.close(fd_bad)
+                    fd_bad = os.open(os.fsencode(repo) + b"/nonutf_\xff.txt", os.O_WRONLY | os.O_CREAT, 0o600)
+                except OSError as exc:
+                    if exc.errno not in {errno.EILSEQ, errno.EINVAL}:
+                        raise
+                else:
+                    try:
+                        os.write(fd_bad, b"hello\n")
+                    finally:
+                        os.close(fd_bad)
             b_md = code_map.build_audit_bundle(repo)
             self.assertTrue(b_md["ok"])
             md = code_map.format_audit_bundle_markdown(b_md)
@@ -800,6 +807,11 @@ class TestADR0022AuditorConsolidationOptionAAndFreezes(unittest.TestCase):
             out_file = tmp / "safe_bundle.md"
             code_map._write_audit_bundle_atomic(out_file, md)
             self.assertTrue(out_file.is_file())
+            self.assertEqual(code_map._sanitize_surrogates("nonutf_\udcff.txt"), "nonutf_\ufffd.txt")
+            md_sur = code_map.format_audit_bundle_markdown(dict(b_md, repo_root="/tmp/nonutf_\udcff"))
+            sur_file = tmp / "safe_surrogate_bundle.md"
+            code_map._write_audit_bundle_atomic(sur_file, md_sur)
+            self.assertIn("nonutf_\ufffd", sur_file.read_text(encoding="utf-8"))
 
     def test_w2_audit_bundle_merge_base_non_python_symbols_completeness_and_tiers(self) -> None:
         with tempfile.TemporaryDirectory(prefix="plumb_adr0022_sym_") as td:
