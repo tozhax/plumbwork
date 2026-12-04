@@ -128,9 +128,21 @@ class _StopQualityRules:
         ".zig", ".ex", ".exs", ".erl", ".hs", ".ml", ".mli", ".vue", ".svelte", ".astro",
         ".sql", ".sh", ".bash", ".zsh", ".ps1", ".lua", ".gd", ".sol",
     })
+    NON_GIT_EXEMPT_LOCKFILES = frozenset({
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "bun.lock",
+        "cargo.lock",
+        "uv.lock",
+        "poetry.lock",
+    })
     TX_SHELL_WRITE_HINT_RE = _LazyRegex(
         r"(?:>>?|\b(?:sed|perl)\s+-[^\s]*i|\btee\b|\b(?:cp|mv|patch|install)\b|"
-        r"\bgit\b[^\n;|&]*\b(?:apply|checkout|cherry-pick|merge|revert)\b|\bpython3?(?:\.\d+)?\s+-c\b)"
+        r"\bgit\b[^\n;|&]*\b(?:apply|checkout|cherry-pick|merge|revert)\b|"
+        r"\b(?:python3?(?:\.\d+)?|node|nodejs|bun)(?:\.exe)?\b|"
+        r"\|\s*(?:[A-Za-z0-9_.=/-]+\s+)*(?:python3?(?:\.\d+)?|node|nodejs|bun|(?:ba|z|da|k)?sh)(?:\.exe)?\b)",
+        re.IGNORECASE,
     )
 
     @classmethod
@@ -138,8 +150,8 @@ class _StopQualityRules:
         """
         Returns True when `cmd_line` performs an unquoted shell mutation (or git worktree/history write).
         Strips benign stderr/null redirections (`2>/dev/null`, `2>&1`) on the fast path, and lazily
-        reuses `_shell_guard._shell_has_unquoted_mutation` so pure read-only `python3 -c` diagnostics
-        and quoted `>` tokens do not trigger false `(shell source edit)` blocks.
+        reuses `_shell_guard._shell_has_unquoted_mutation` so pure read-only `python3 -c` and
+        `node -e` / `bun -e` diagnostics and quoted `>` tokens do not trigger false `(shell source edit)` blocks.
         """
         if not cmd_line:
             return False
@@ -153,7 +165,7 @@ class _StopQualityRules:
             _strip_unquoted_shell_comments,
         )
 
-        if _shell_has_unquoted_mutation(cmd_line):
+        if _shell_has_unquoted_mutation(cmd_line, allow_readonly_js_eval=True):
             return True
         unquoted = _QUOTED_SPAN_RE.sub('"__QUOTED__"', _strip_unquoted_shell_comments(cleaned))
         return bool(
@@ -3598,8 +3610,10 @@ def _inspect_non_git_touched_files(
                         "in_progress_blocked",
                         "interrupted_notified",
                     ):
-                        if def_rec.get("touched_files_overflow"):
+                        if def_rec.get("touched_overflow") or def_rec.get("touched_files_overflow"):
                             default_overflow = True
+                        if def_rec.get("has_shell_write"):
+                            default_shell_write = True
                         for item in def_rec.get("touched_files") or []:
                             if not isinstance(item, str) or not item.strip():
                                 continue
@@ -3636,6 +3650,12 @@ def _inspect_non_git_touched_files(
                     rel_w = fp.relative_to(workspace).as_posix()
                     low_w = rel_w.lower()
                     if _is_test_path(rel_w) or Path(low_w).suffix in _NON_GIT_SCAN_EXTS:
+                        if fname.lower() in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES and not _is_test_path(rel_w):
+                            try:
+                                if fp.lstat().st_size > _NON_GIT_MAX_FILE_BYTES:
+                                    continue
+                            except OSError:
+                                pass
                         touched_paths.add(rel_w)
                         walk_count += 1
                         if walk_count > _NON_GIT_MAX_TOUCHED_FILES:
@@ -3665,7 +3685,29 @@ def _inspect_non_git_touched_files(
         )
         return findings
 
-    sorted_touched = sorted(touched_paths)
+    def _is_oversized_exempt_lockfile(rel_p: str) -> bool:
+        if not rel_p or rel_p.startswith("<") or _is_test_path(rel_p):
+            return False
+        if rel_p.replace("\\", "/").rsplit("/", 1)[-1].lower() not in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES:
+            return False
+        dp = workspace / rel_p
+        try:
+            if dp.is_symlink() or not dp.is_file():
+                return False
+            res_p = dp.resolve()
+            if not is_within(res_p, ws_resolved):
+                return False
+            if res_p.stat().st_size <= _NON_GIT_MAX_FILE_BYTES:
+                return False
+            res_rel = res_p.relative_to(ws_resolved).as_posix()
+            return (
+                res_p.name.lower() in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES
+                and not _is_test_path(res_rel)
+            )
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    sorted_touched = [rel_p for rel_p in sorted(touched_paths) if not _is_oversized_exempt_lockfile(rel_p)]
     if len(sorted_touched) > _NON_GIT_MAX_TOUCHED_FILES or walk_overflow or prov.get("conv_touched_overflow") or default_overflow:
         findings.append(
             f"Non-git workspace `{workspace.name}` exceeded touched-file scan cap (`{_NON_GIT_MAX_TOUCHED_FILES}` files) "
@@ -3693,6 +3735,14 @@ def _inspect_non_git_touched_files(
             if not is_within(resolved, ws_resolved):
                 continue
             if resolved.stat().st_size > _NON_GIT_MAX_FILE_BYTES:
+                resolved_rel = resolved.relative_to(ws_resolved).as_posix()
+                if (
+                    rel.replace("\\", "/").rsplit("/", 1)[-1].lower() in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES
+                    and resolved.name.lower() in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES
+                    and not _is_test_path(rel)
+                    and not _is_test_path(resolved_rel)
+                ):
+                    continue
                 findings.append(
                     f"Touched file `{rel}` in non-git workspace `{workspace.name}` exceeds Stop-gate size cap "
                     f"(`{_NON_GIT_MAX_FILE_BYTES}` bytes) — inspect manually or split file (GEMINI.md Rule 8 & Rule 9)."
@@ -3700,7 +3750,7 @@ def _inspect_non_git_touched_files(
                 continue
             raw_bytes = resolved.read_bytes()
             content = raw_bytes.decode("utf-8", errors="replace")
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             sys.stderr.write(f"[Harness Stop Gate] Non-git read failed for `{rel}` ({type(exc).__name__}): {exc}\n")
             findings.append(
                 f"Could not read touched file `{rel}` in non-git workspace `{workspace.name}` ({type(exc).__name__}) "
@@ -3903,7 +3953,7 @@ def _notify_stop_circuit_breaker(
     )
     sys.stderr.write(
         f"[Harness Stop Gate — CIRCUIT BREAKER TRIPPED] conv={safe_conv} "
-        f"workspace={ws_label} strikes={count}/{MAX_STRIKES} total={total_strikes} "
+        f"workspace={ws_label} strikes={count}/{MAX_STRIKES} total={total_strikes}/{MAX_STRIKES + 2} "
         f"fp={fingerprint} unresolved={len(findings)}: {first_finding} "
         "(Review diff & guard.log before proceeding.)\n"
     )
@@ -3915,7 +3965,7 @@ def _notify_stop_circuit_breaker(
         title = f"Stop Gate Circuit Breaker Tripped ({ws_label})"
         message = (
             f"{len(findings)} unresolved finding(s) after {count}/{MAX_STRIKES} strikes "
-            f"[fp:{fingerprint}]: {first_finding}"
+            f"(total {total_strikes}/{MAX_STRIKES + 2}) [fp:{fingerprint}]: {first_finding}"
         )
         return bool(
             notifier.notify(
@@ -3965,7 +4015,10 @@ def _audit_stop_strike(
 def _clear_stop_strikes(strikes_file: Path, conv_id: str) -> None:
     try:
         with file_lock(strikes_file, timeout=HOOK_LOCK_TIMEOUT):
-            ledger = _read_ledger_safe(strikes_file)
+            ok, ledger = _read_ledger_checked(strikes_file, quarantine=False)
+            if not ok:
+                sys.stderr.write(f"[Harness Stop Gate] Could not read `{strikes_file}` while clearing strikes; skipping overwrite.\n")
+                return
             if conv_id not in ledger:
                 return
             prev_entry = ledger.get(conv_id) if isinstance(ledger.get(conv_id), dict) else {}
@@ -4198,55 +4251,113 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
         return {}
     count = 1
     total_strikes = 1
+    max_total_strikes = MAX_STRIKES + 2
     stable_keys = sorted({_finding_structural_key(f) for f in findings})
+    stable_key_hashes = [hashlib.sha256(k.encode("utf-8")).hexdigest()[:16] for k in stable_keys[:128]]
     fingerprint = hashlib.sha256("\n".join(stable_keys).encode("utf-8")).hexdigest()[:16]
     strike_state_error = False
     tripped = False
     try:
         with file_lock(strikes_file, timeout=HOOK_LOCK_TIMEOUT):
             strikes_ok, ledger = _read_ledger_checked(strikes_file)
+            skip_ledger_write = False
             if not strikes_ok:
                 strike_state_error = True
+                sys.stderr.write(
+                    f"[Harness Stop Gate] Could not read `{strikes_file}` cleanly; preserving existing file if unquarantined.\n"
+                )
+                try:
+                    if os.path.lexists(strikes_file):
+                        skip_ledger_write = True
+                except OSError:
+                    skip_ledger_write = True
 
             record = ledger.get(conv_id) if isinstance(ledger.get(conv_id), dict) else {}
-            prev_fp = record.get("fingerprint", "")
-            prev_count = _safe_int(record.get("count"), default=0)
-            prev_total = _safe_int(record.get("total_strikes"), default=prev_count)
+            prev_fp = str(record.get("fingerprint") or "")
+            prev_count = max(0, _safe_int(record.get("count"), default=0))
+            prev_total = max(0, _safe_int(record.get("total_strikes"), default=prev_count))
+            raw_seen_fps = record.get("seen_fingerprints")
+            seen_fps: Dict[str, int] = {}
+            if isinstance(raw_seen_fps, dict):
+                for fp_k, fp_v in raw_seen_fps.items():
+                    if isinstance(fp_k, str) and fp_k:
+                        cnt_v = _safe_int(fp_v, default=0)
+                        if cnt_v > 0:
+                            seen_fps[fp_k] = cnt_v
+            if prev_fp and prev_fp not in seen_fps and prev_count > 0:
+                seen_fps[prev_fp] = prev_count
+            raw_prev_hashes = record.get("structural_key_hashes")
+            prev_key_hashes = (
+                {h for h in raw_prev_hashes if isinstance(h, str) and h}
+                if isinstance(raw_prev_hashes, list)
+                else set()
+            )
+            curr_key_hashes = set(stable_key_hashes)
+            is_subset_or_superset = bool(
+                prev_key_hashes
+                and curr_key_hashes
+                and (curr_key_hashes <= prev_key_hashes or prev_key_hashes <= curr_key_hashes)
+            )
+            is_oscillating = fingerprint in seen_fps
+            is_same_or_related = (bool(prev_fp) and prev_fp == fingerprint) or is_oscillating or is_subset_or_superset
+            prior_for_fp = seen_fps.get(fingerprint, 0)
+
             already_tripped = strikes_ok and (
-                prev_total >= (MAX_STRIKES + 2)
-                or (prev_fp == fingerprint and (bool(record.get("tripped")) or prev_count >= MAX_STRIKES))
+                bool(record.get("tripped"))
+                or prev_total >= max_total_strikes
+                or (
+                    is_same_or_related
+                    and (prev_count >= MAX_STRIKES or prior_for_fp >= MAX_STRIKES)
+                )
             )
             if already_tripped:
                 # Freeze strike counter, disk writes, and audit log emission once tripped until workspace is clean
                 return {}
 
-            count = (prev_count + 1) if prev_fp == fingerprint else 1
+            count = (max(prev_count, prior_for_fp) + 1) if is_same_or_related else 1
             total_strikes = prev_total + 1
-            tripped = bool(count >= MAX_STRIKES or total_strikes >= (MAX_STRIKES + 2))
+            if not strikes_ok and continuation_active and exec_num >= 2:
+                count = max(count, min(MAX_STRIKES, exec_num))
+                total_strikes = max(total_strikes, exec_num)
+            tripped = bool(count >= MAX_STRIKES or total_strikes >= max_total_strikes)
+
+            seen_fps.pop(fingerprint, None)
+            seen_fps[fingerprint] = count
+            while len(seen_fps) > 16:
+                seen_fps.pop(next(iter(seen_fps)))
 
             if conv_id in ledger:
                 del ledger[conv_id]
-            entry: Dict[str, Any] = {"fingerprint": fingerprint, "count": count, "total_strikes": total_strikes}
+            entry: Dict[str, Any] = {
+                "fingerprint": fingerprint,
+                "count": count,
+                "total_strikes": total_strikes,
+                "structural_key_hashes": stable_key_hashes,
+                "seen_fingerprints": seen_fps,
+            }
             if tripped:
                 entry["tripped"] = True
             ledger[conv_id] = entry
             while len(ledger) > 50:
                 oldest = next(iter(ledger))
                 del ledger[oldest]
-            atomic_write_json(strikes_file, ledger)
+            if not skip_ledger_write:
+                atomic_write_json(strikes_file, ledger)
     except (OSError, TimeoutError) as exc:
         strike_state_error = True
         sys.stderr.write(f"[Harness Stop Gate] Could not update `{strikes_file}` ({type(exc).__name__}): {exc}\n")
         if not findings:
             return {}
-        if continuation_active and exec_num >= (MAX_STRIKES + 2):
+        if continuation_active and exec_num >= MAX_STRIKES:
             count = MAX_STRIKES
+            total_strikes = max(MAX_STRIKES, exec_num)
         elif continuation_active and exec_num >= 2:
             count = 2
+            total_strikes = 2
         else:
             count = 1
-        total_strikes = count
-        tripped = bool(count >= MAX_STRIKES or total_strikes >= (MAX_STRIKES + 2))
+            total_strikes = 1
+        tripped = bool(count >= MAX_STRIKES or total_strikes >= max_total_strikes)
 
     _audit_stop_strike(
         "stop.circuit_breaker_tripped" if tripped else "stop.strike_recorded",
@@ -4273,14 +4384,33 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
         state_notes.append("continuationActive=true")
     if fully_idle is False:
         state_notes.append("fullyIdle=false")
+    if strike_state_error:
+        state_notes.append("strikeStateError=true")
     note_suffix = f" [{' | '.join(state_notes)}]" if state_notes else ""
+
+    remaining_same = max(0, (MAX_STRIKES - 1) - count)
+    remaining_total = max(0, (max_total_strikes - 1) - total_strikes)
+    distinct_to_trip = max(1, max_total_strikes - total_strikes)
+    if remaining_total == 0:
+        cb_guidance = "next failed stop check will trip the circuit breaker and yield"
+    elif remaining_same == 0:
+        cb_guidance = (
+            f"next repeating/oscillating failure (or {distinct_to_trip} more distinct failure(s)) "
+            "will trip the circuit breaker and yield"
+        )
+    else:
+        cb_guidance = (
+            f"circuit breaker trips at strike {MAX_STRIKES}/{MAX_STRIKES} on repeating/oscillating findings "
+            f"or total {max_total_strikes}/{max_total_strikes}"
+        )
 
     bullets = "\n".join(f"- {f}" for f in findings[:5])
     return {
         "decision": "continue",
         "reason": (
-            f"[Harness Stop Gate — Strike {count}/{MAX_STRIKES - 1}]{note_suffix} Verification check failed on workspace diff:\n"
+            f"[Harness Stop Gate — Strike {count}/{MAX_STRIKES - 1} | Total {total_strikes}/{max_total_strikes - 1}]"
+            f"{note_suffix} Verification check failed on workspace diff:\n"
             f"{bullets}\n"
-            "Fix the violation before completing the turn (after 2 failed retries the circuit breaker will yield)."
+            f"Fix the violation before completing the turn ({cb_guidance})."
         ),
     }

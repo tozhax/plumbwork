@@ -1294,8 +1294,35 @@ class _VerificationCmdSpecs:
         {"sh", "bash", "zsh", "dash", "ksh", "node", "nodejs", "deno", "bun", "pwsh", "powershell"}
     )
     NOOP_FLAGS = frozenset({
-        "--version", "-v", "--help", "-h", "--collect-only", "--co", "--no-run", "--allow-missing",
+        "--version", "-version", "--help", "--collect-only", "--co", "--no-run", "--allow-missing",
         "--dry-run", "--list-tests", "--show-config",
+    })
+    NOOP_SHORT_FLAGS = frozenset({"-V", "-h"})
+    SHORT_V_VERSION_VERBS = frozenset({
+        "tsc", "tsgo", "eslint", "vitest", "jest", "cypress", "make", "gmake",
+        "mvn", "mvnw", "gradle", "gradlew", "mix", "rspec", "npm", "pnpm", "yarn",
+        "rubocop", "luacheck", "meson", "elixirc", "tap", "clippy-driver", "swiftc",
+    })
+    LEADING_V_VERSION_VERBS = frozenset({"node", "nodejs", "bun", "deno", "pwsh", "powershell"})
+    LEADING_V_VALUE_FLAGS_LOWER = frozenset({
+        "-c", "--cwd", "--title", "--input-type", "--conditions", "--env-file",
+        "--env-file-if-exists", "--config", "-r", "--require", "--import", "--preload",
+        "--loader", "--max-old-space-size", "--inspect-port", "--eval", "-e", "--print",
+        "-p", "--tsconfig-override", "--define", "--port", "--watch-path", "-command",
+        "-file", "-executionpolicy",
+    })
+    BARE_V_VERSION_COMPILERS = frozenset({"gcc", "g++", "clang", "clang++", "cc", "c++", "rustc"})
+    COMPILER_VALUE_FLAGS = frozenset({
+        "-I", "-L", "-D", "-U", "-B", "-x", "-o", "-l", "-C", "-A", "-W", "-F",
+        "-include", "-isystem", "-iquote", "-idirafter", "-imacros", "-target",
+        "-arch", "-sysroot", "--sysroot", "-isysroot", "-MF", "-MT", "-MQ",
+        "--cfg", "--edition", "--crate-name", "--crate-type", "--out-dir", "--emit",
+        "--target", "--extern", "--cap-lints",
+    })
+    SINGLE_DASH_LONG_FLAG_VERBS = frozenset({
+        "go", "java", "javac", "kotlinc", "kotlinc-jvm", "scalac", "swift", "swiftc",
+        "xcodebuild", "bazel", "bazelisk", "dart", "flutter", "dotnet", "msbuild", "csc", "fsc",
+        "pwsh", "powershell", "gcc", "g++", "clang", "clang++", "cc", "c++", "ghc",
     })
     CONTROL_FLOW_KEYWORDS = frozenset({"if", "then", "elif", "else", "fi", "case", "esac", "while", "until"})
     SHELL_SEP_SPLIT_RE = _LazyRegex(r"(&&|\|\||&|;|\||\n)")
@@ -1368,51 +1395,80 @@ def _extract_entry_command_line(entry: Dict[str, Any]) -> str:
 
 
 def _scrub_shell_quotes_and_substitutions(cmd_line: str) -> Optional[str]:
-    """Scrubs quoted literals and POSIX escaped metacharacters; returns None on command substitution or unclosed quotes."""
+    """Scrubs quoted literals and POSIX escaped metacharacters; returns None on command substitution or unclosed quotes.
+
+    Single-token quoted literals free of whitespace and shell metacharacters (e.g. `"-v"`, `"--version"`)
+    and backslash-escaped non-metacharacters (e.g. `\\-v`) are unquoted/unescaped so no-op flags cannot
+    evade strict verification classification.
+    """
     out: List[str] = []
     n = len(cmd_line)
     i = 0
-    mode = ""
+    _meta_chars = set(" \t;|&<>()'\"$`\\#\n")
     while i < n:
         ch = cmd_line[i]
-        if not mode:
-            if ch == "\\":
-                if i + 1 >= n:
-                    return None
-                nxt = cmd_line[i + 1]
-                if nxt in " \t;|&<>()'\"$`\\#\n":
-                    out.append("_")
-                    i += 2
-                else:
-                    out.append("\\")
-                    i += 1
-                continue
-            if ch == "`" or (ch == "$" and i + 1 < n and cmd_line[i + 1] == "("):
+        if ch == "\\":
+            if i + 1 >= n:
                 return None
-            if ch in ("'", '"'):
-                mode = ch
-                out.append("__Q__")
-                i += 1
-                continue
-            out.append(ch)
-            i += 1
-        elif mode == "'":
-            if ch == "'":
-                mode = ""
-            i += 1
-        else:
-            if ch == "\\":
-                if i + 1 >= n:
-                    return None
+            nxt = cmd_line[i + 1]
+            if nxt in _meta_chars:
+                out.append("_")
                 i += 2
-                continue
-            if ch == "`" or (ch == "$" and i + 1 < n and cmd_line[i + 1] == "("):
+            elif nxt == "-" or (out and out[-1] == "-" and nxt.isalpha()):
+                out.append(nxt)
+                i += 2
+            else:
+                out.append("\\")
+                i += 1
+            continue
+        if ch == "`" or (ch == "$" and i + 1 < n and cmd_line[i + 1] == "("):
+            return None
+        if ch == "'":
+            j = cmd_line.find("'", i + 1)
+            if j == -1:
                 return None
-            if ch == '"':
-                mode = ""
-            i += 1
-    if mode:
-        return None
+            inner = cmd_line[i + 1 : j]
+            if inner and not any(c in _meta_chars for c in inner):
+                out.append(inner)
+            else:
+                out.append("__Q__")
+            i = j + 1
+            continue
+        if ch == '"':
+            j = i + 1
+            buf: List[str] = []
+            closed = False
+            while j < n:
+                c = cmd_line[j]
+                if c == "\\":
+                    if j + 1 >= n:
+                        return None
+                    nxt_dq = cmd_line[j + 1]
+                    if nxt_dq in ('"', "\\", "$", "`"):
+                        buf.append(nxt_dq)
+                    else:
+                        buf.append("\\")
+                        buf.append(nxt_dq)
+                    j += 2
+                    continue
+                if c == "`" or (c == "$" and j + 1 < n and cmd_line[j + 1] == "("):
+                    return None
+                if c == '"':
+                    closed = True
+                    i = j + 1
+                    break
+                buf.append(c)
+                j += 1
+            if not closed:
+                return None
+            inner = "".join(buf)
+            if inner and not any(c in _meta_chars for c in inner):
+                out.append(inner)
+            else:
+                out.append("__Q__")
+            continue
+        out.append(ch)
+        i += 1
     return "".join(out)
 
 
@@ -1485,10 +1541,57 @@ def _classify_verification_command(cmd_line: str, *, strict_evidence: bool = Tru
         raw_verb = tokens[idx]
         verb = _VerificationCmdSpecs.norm_verb(raw_verb)
         arg_tokens = tokens[idx + 1 :]
-        if strict_evidence and any(
-            (a in ("-V", "-h") or a.lower() in _VerificationCmdSpecs.NOOP_FLAGS) for a in arg_tokens
-        ):
-            continue
+        if strict_evidence:
+            allow_short_clusters = verb not in _VerificationCmdSpecs.SINGLE_DASH_LONG_FLAG_VERBS
+            has_noop_flag = False
+            for a in arg_tokens:
+                if a in _VerificationCmdSpecs.NOOP_SHORT_FLAGS or a.lower() in _VerificationCmdSpecs.NOOP_FLAGS:
+                    has_noop_flag = True
+                    break
+                if allow_short_clusters and re.fullmatch(r"-[A-Za-z]{2,}", a) and ("V" in a[1:] or "h" in a[1:]):
+                    has_noop_flag = True
+                    break
+            if has_noop_flag:
+                continue
+            pre_dd_args = arg_tokens[: arg_tokens.index("--")] if "--" in arg_tokens else arg_tokens
+            if verb in _VerificationCmdSpecs.SHORT_V_VERSION_VERBS:
+                if any(
+                    a == "-v" or (allow_short_clusters and re.fullmatch(r"-[A-Za-z]{2,}", a) and "v" in a[1:])
+                    for a in pre_dd_args
+                ):
+                    continue
+            if verb in _VerificationCmdSpecs.LEADING_V_VERSION_VERBS:
+                saw_leading_v = False
+                k = 0
+                while k < len(pre_dd_args):
+                    tok_a = pre_dd_args[k]
+                    if tok_a == "-v" or (allow_short_clusters and re.fullmatch(r"-[A-Za-z]{2,}", tok_a) and "v" in tok_a[1:]):
+                        saw_leading_v = True
+                        break
+                    if tok_a.startswith("-"):
+                        if tok_a.lower() in _VerificationCmdSpecs.LEADING_V_VALUE_FLAGS_LOWER and "=" not in tok_a:
+                            k += 2
+                            continue
+                        k += 1
+                        continue
+                    break
+                if saw_leading_v:
+                    continue
+            if verb in _VerificationCmdSpecs.BARE_V_VERSION_COMPILERS and "-v" in pre_dd_args:
+                has_source_operand = False
+                k = 0
+                while k < len(pre_dd_args):
+                    tok_a = pre_dd_args[k]
+                    if tok_a.startswith("-"):
+                        if tok_a in _VerificationCmdSpecs.COMPILER_VALUE_FLAGS and "=" not in tok_a:
+                            k += 2
+                            continue
+                        k += 1
+                        continue
+                    has_source_operand = True
+                    break
+                if not has_source_operand:
+                    continue
 
         seg_kind = ""
         if verb in _COMPILER_OR_TEST_CMD_VERBS:

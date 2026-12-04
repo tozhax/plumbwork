@@ -6,7 +6,7 @@
   <img alt="Plumbwork: behavioral constitution, auditor subagents, Porter transpiler, and Plumb Guard" src="docs/assets/plumbwork-header-light.svg" width="596">
 </picture>
 
-[![Release](https://img.shields.io/badge/release-v3.2.4-blue.svg)](https://github.com/tozhax/plumbwork/releases)
+[![Release](https://img.shields.io/badge/release-v3.2.5-blue.svg)](https://github.com/tozhax/plumbwork/releases)
 [![CI](https://github.com/tozhax/plumbwork/actions/workflows/ci.yml/badge.svg)](https://github.com/tozhax/plumbwork/actions/workflows/ci.yml)
 [![Runtime](https://img.shields.io/badge/core%20runtime-Python%20stdlib%20only-brightgreen.svg)](#dependencies)
 [![Design Standard](https://img.shields.io/badge/UI-WCAG%20AA%20%7C%20ui--refinery-orange.svg)](DESIGN.md)
@@ -280,7 +280,7 @@ boilerplate is deduplicated across `agents/*.md` and injected standalone during 
 * **`sweetspot`:** controlled, behavior-preserving performance, memory (`RAM`), disk/artifact footprint, and network download/upload bandwidth & round-trip latency optimization (`--all`, `--time`, `--memory`, `--disk`, `--net` with Controllable vs. Uncontrollable External Path classification) governed by the 3-Zone Sweet-Spot Honesty Gate (`Zone 1: Controlled`, `Zone 2: Trade-Off / Identity-Shifting [Approval Required]`, `Zone 3: Already at Sweet Spot [Null-Action]`).
 * **`media-studio`:** high-fidelity audio, video, still-image (`JPG`, `PNG`, `TIFF`, `BMP`), and animated visual (`MP4`, `WebM`, `Animated WebP`, `GIF`, `APNG`, `WAV`, `FLAC`, `Opus`, `AAC`) synthesis, timeline editing, container/header salvage (`salvage`), signal restoration, two-tier fidelity-bounded quality enhancement, two-pass `EBU R128` loudness mastering, and the deterministic `media_qc.py` quality gate (`MEDIA-1..MEDIA-7`, `GAME-1..GAME-3`, `LUFS`, `dBTP`, aspect-locked `compare` `SSIM`/`PSNR`, `ab-sheet`, game SFX peak normalization, Ogg Vorbis/Opus, loop-seam, pixel-art, and sprite-atlas checks).
 * **`renew`:** generational legacy software and classic game modernization, dead-runtime/toolkit porting, and unbuildable codebase revival via a 5-stage contract-first pipeline (`Silent Autopsy -> Renewal Contract -> Golden Master or Equivalence Ledger -> Layered Strangler Cutover -> Parity Gate`) with `[HARDWARE/ENV SHIM]` record/replay contracts, locale invariants, and a Legacy Game & Interactive Simulation Remaster profile (`disable-model-invocation: true`).
-* **`rustify`:** architectural C, C++, Go, Python, TypeScript/JavaScript, Ruby, and Java/Kotlin -> memory-safe Rust (`2024` Edition, `#[unsafe(no_mangle)]`, `unsafe extern "C"`, Cargo publish-age cooldowns) migration and Foreign Function Interface (`FFI`) bridging (`bindgen`/`cbindgen`, `cxx`, `PyO3`, `napi-rs`/`wasm`, Magnus, JNI) via a 5-stage contract-first pipeline (`Silent Build, ABI & Bridge-Overhead Autopsy -> Migration Contract & Strangler Cutover -> Differential Pinning, Noise Taxonomy & Leaf-to-Root Decomposition -> Two-Stage Unsafe Purification -> 3-Tier Verification Ladder` with `rustc`, `clippy`, `miri`, C/Rust sanitizers, conditional `cargo kani` formal proofs, `--batch`/`FnIndex` hot-loop batching, `known-diffs.jsonl`, and optional pinned `rust-anything` `=5.0.2 --locked` CLI/MCP acceleration with full manual fallback per `ADR-0012`).
+* **`rustify`:** architectural C, C++, Go, Python, TypeScript/JavaScript, Ruby, Java/Kotlin, PHP, C#, PowerShell, and Swift (top-level functions) -> memory-safe Rust (`2024` Edition, `#[unsafe(no_mangle)]`, `unsafe extern "C"`, Cargo publish-age cooldowns) migration and Foreign Function Interface (`FFI`) bridging (`bindgen`/`cbindgen`, `cxx`, `PyO3`, `napi-rs`/`wasm`, Magnus, JNI) via a 5-stage contract-first pipeline (`Silent Build, ABI & Bridge-Overhead Autopsy -> Migration Contract & Strangler Cutover -> Differential Pinning, Noise Taxonomy & Leaf-to-Root Decomposition -> Two-Stage Unsafe Purification -> 3-Tier Verification Ladder` with `rustc`, `clippy`, `miri`, C/Rust sanitizers, conditional `cargo kani` formal proofs, `--batch`/`FnIndex` hot-loop batching, `known-diffs.jsonl`, and optional pinned `rust-anything` `=5.1.1 --locked` CLI/MCP acceleration with full manual fallback per `ADR-0012`).
 * **`rust-harden`:** intra-Rust ownership and borrow-checker debt cleanup, production `.unwrap()` / `.expect()` elimination (`// INFALLIBLE: <why>` and `#[expect(lint, reason = "...")]`), crate-tiered `[lints.rust]` / `[lints.clippy]` enforcement, and `--internal` (signature-preserving default), `--contract` (`Expand -> Migrate -> Contract` `Result`/`newtype`/`typestate`), and `--greenfield` (day-1 crate/workspace architecture) modes, plus four on-demand playbooks: greenfield workspace partitioning, Edition `2024` `[workspace.lints]`/`clippy.toml`/publish-age cooldowns, and `thiserror`/`anyhow` error seams (`skills/rust-harden/references/greenfield-architecture.md`), `tokio::select!` cancellation and pre-runtime POSIX privilege drop (`skills/rust-harden/references/async-and-userspace.md`), `#![no_std]`, Framekernel, IRQ-spinlock, `UserSlice`, DMA `Drop`, and `loom`/`kani` proofs (`skills/rust-harden/references/kernel-and-unsafe.md`), and real-time game loops, Vulkan/GPU `Drop` & swapchain resilience, lock-free `SPSC` audio threads, and bounded binary saves (`skills/rust-harden/references/game-and-realtime.md`).
 * **`game-engineering`:** deterministic fixed-timestep game loops (`Profile A` Web/Canvas `16.67 ms` budget and `Profile B` 3D/Native Engines), zero per-frame allocation, seeded PRNG, save `schemaVersion` quarantine, and clean-room `rea_rea` asset/binary recovery bridges.
 * **`porter`:** ecosystem adapter, suitability analyzer, transpiler.
@@ -305,7 +305,7 @@ While all core invariants, formal specifications, architectural decision records
 
 ## 6. Baseline Design Contract (`DESIGN.md`)
 
-* Three domain-aware UI archetypes (`MODE: UTILITY`, `MODE: EDITORIAL`, and `MODE: GAME & INTERACTIVE`), backed by deterministic structural verification (`skills/ui-refinery/scripts/check_ui_slop.py`, `UI-1`–`UI-10`, including HSL CSS gradient hue-range detection in `UI-3` and web accessibility rules `UI-6`–`UI-10`).
+* Three domain-aware UI archetypes (`MODE: UTILITY`, `MODE: EDITORIAL`, and `MODE: GAME & INTERACTIVE`), backed by deterministic structural verification (`skills/ui-refinery/scripts/check_ui_slop.py`, `UI-1`–`UI-10`, including HSL/OKLCH/OKLAB CSS gradient hue-range and decorative blurred hero-blob detection in `UI-3`, Tailwind v4 `outline-hidden` in `UI-7`, and web accessibility rules `UI-6`–`UI-10`).
 * Every visual element passes a one-sentence functional justification test.
 * WCAG AA: 4.5:1 text, 3:1 control borders and disabled text; the "Measured Contrast Pairs" table is
   recomputed by the self-audit, so stated ratios cannot drift from reality.
@@ -347,7 +347,7 @@ plumbwork/
 │   └── verify_invariants.py               # Deterministic invariant & property-ledger scan
 ├── agents/                                # 9 read-only subagent definitions (7 auditors + build-error-resolver + research)
 ├── skills/                                # 19 top-level skills + on-demand references/ & scripts/
-├── tests/                                 # Hermetic unittest suite (1030 tests)
+├── tests/                                 # Hermetic unittest suite (1054 tests)
 └── templates/                             # ARCHITECTURE, DECISIONS, HANDOFF, MISTAKES, REPOSTATE, SECURITY_POSTURE, chisle.SKILL, procoder.SKILL, vulkan.SKILL & config templates
 ```
 
@@ -414,8 +414,8 @@ To install a standalone pack from GitHub Releases (or build all 4 locally from s
 
 ```bash
 # Verify checksum and extract into global ~/.gemini/config/plugins/ (or project .agents/plugins/)
-sha256sum -c ui-refinery-v3.2.4.zip.sha256
-unzip ui-refinery-v3.2.4.zip -d ~/.gemini/config/plugins/
+sha256sum -c ui-refinery-v3.2.5.zip.sha256
+unzip ui-refinery-v3.2.5.zip -d ~/.gemini/config/plugins/
 
 # Build, archive, and offline-validate all 4 standalone packs from a source checkout
 python3 scripts/build_plugins.py --out dist/plugins --validate --zip
@@ -435,8 +435,8 @@ Release assets (see [GitHub Releases](https://github.com/tozhax/plumbwork/releas
 `.sha256` file each (including standalone plugin pack `.zip` archives); verify before installing:
 
 ```bash
-sha256sum -c plumb-guard_3.2.4_amd64.deb.sha256
-sudo apt install ./plumb-guard_3.2.4_amd64.deb
+sha256sum -c plumb-guard_3.2.5_amd64.deb.sha256
+sudo apt install ./plumb-guard_3.2.5_amd64.deb
 plumb-guard init              # bootstrap ~/.gemini/config, hooks, FIM baseline & lock from /usr/share/plumbwork (add --plugins for Hybrid Layout)
 ```
 
@@ -565,7 +565,7 @@ existing tests were only extended, never weakened. Workflow runs for pull reques
 maintainer's approval, and their result is advisory (see [`CONTRIBUTING.md`](CONTRIBUTING.md)).
 
 ```bash
-# Hermetic unit test suite (1030 tests)
+# Hermetic unit test suite (1054 tests)
 python3 -m unittest discover -s tests -v
 
 # Harness self-audit (Rule 17); --strict also fails on warnings

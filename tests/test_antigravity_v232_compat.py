@@ -54,9 +54,13 @@ class TestAntigravityV232ModelAndBuiltinSeed(unittest.TestCase):
                 )
                 self.assertEqual(res.get("decision"), "allow", (payload, res))
 
-        # Removed/unlisted flagships fail closed with force_ask; non-allowlisted orchestrators deny
+        # Fast-tier Hydrogen denies; unlisted flagships fail closed with force_ask
+        hyd_verdict = agy_hooks._evaluate_customization_model_and_effort(
+            {"modelName": "Gemini 4 Hydrogen (XHigh)", "effort": "xhigh"}
+        )
+        self.assertIsNotNone(hyd_verdict)
+        self.assertEqual(hyd_verdict[0], "deny", hyd_verdict)
         for payload in (
-            {"modelName": "Gemini 4 Hydrogen (XHigh)", "effort": "xhigh"},
             {"modelName": "Gemini 4 Argon (High)", "effort": "high"},
             {"modelName": "Claude Opus 5.5 (High)", "effort": "high"},
         ):

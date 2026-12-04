@@ -7,11 +7,11 @@ Python standard library only; runs on Python 3.10 and later.
 Rule families:
   UI-1  Cloned sibling card grid      (3+ consecutive sibling containers with identical card/box class signature)
   UI-2  Nested card-in-card           (bordered/shadowed card container nested inside another card container)
-  UI-3  Unearned AI visual tells      (purple/pink gradients, >2 backdrop-blur layers, continuous bounce/ping)
+  UI-3  Unearned AI visual tells      (purple/pink HSL/OKLCH/OKLAB gradients, decorative blurred blobs, >2 backdrop-blur layers, continuous bounce/ping)
   UI-4  Programmer-art game primaries (raw #FF0000/#00FF00/#0000FF/#FFFF00/#FF00FF/#00FFFF in game/canvas files)
   UI-5  Dead interactive stubs        (href="#", href="javascript:void(0)", empty onClick={() => {}} handlers)
   UI-6  Viewport zoom disabled        (<meta name="viewport"> with user-scalable=no or maximum-scale < 2)
-  UI-7  Focus outline removed         (outline: none/0 or outline-none without visible focus replacement)
+  UI-7  Focus outline removed         (outline: none/0, outline-none, or outline-hidden without visible focus replacement)
   UI-8  Clickable non-interactive     (<div|span|article|section> click handler missing both role and tabIndex)
   UI-9  Image missing alt             (<img> without alt, decorative aria-hidden/presentation/none, or spread props)
   UI-10 Unlabeled placeholder input   (<input>/<textarea> placeholder-only without bound <label> or accessible name)
@@ -76,8 +76,8 @@ RULES: Dict[str, RuleSpec] = {
         "UI-3",
         "visual-tells",
         "medium",
-        "Unearned AI visual tell (purple/pink gradient, >2 backdrop-blur layers, or continuous bounce/ping animation)",
-        "R-01 / R-10 / R-13 / R-19: remove decorative purple/pink gradients, cap backdrop-blur at 2 per view, and restrict bounce/ping to live status.",
+        "Unearned AI visual tell (purple/pink HSL/OKLCH/OKLAB gradient, decorative blurred hero blob, >2 backdrop-blur layers, or continuous bounce/ping animation)",
+        "R-01 / R-10 / R-13 / R-19: remove decorative purple/pink gradients and blurred hero blobs, cap backdrop-blur at 2 per view, and restrict bounce/ping to live status.",
     ),
     "UI-4": RuleSpec(
         "UI-4",
@@ -104,7 +104,7 @@ RULES: Dict[str, RuleSpec] = {
         "UI-7",
         "focus-removed",
         "high",
-        "Focus outline removed (outline: none/0 or outline-none) without a visible focus replacement",
+        "Focus outline removed (outline: none/0, outline-none, or outline-hidden) without a visible focus replacement",
         "R-32 / WCAG 2.4.7: pair outline removal with a visible focus replacement (:focus-visible outline, box-shadow, outline-offset, or focus-visible:ring).",
     ),
     "UI-8": RuleSpec(
@@ -231,9 +231,20 @@ INLINE_BOX_STYLE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# UI-3 patterns (Tailwind gradient classes + HSL hue-range CSS gradient stop detection)
+# UI-3 patterns (Tailwind gradient classes + HSL/OKLCH/OKLAB CSS gradient stop & decorative-blob detection)
 TAILWIND_AI_GRADIENT_RE = re.compile(
-    r"\b(?:from|via|to)-(?:purple|violet|indigo|pink|fuchsia)-[0-9]{2,3}\b",
+    r"\b(?:from|via|to)-(?:purple|violet|indigo|pink|fuchsia)-[0-9]{2,3}(?:/[0-9]{1,3})?\b",
+    re.IGNORECASE,
+)
+TAILWIND_ARB_GRADIENT_RE = re.compile(
+    r"\b(?:from|via|to)-\[([^\]\s]{3,80})\]",
+    re.IGNORECASE,
+)
+_TW_BLOB_POS_TOKENS = frozenset({"absolute", "fixed"})
+_TW_BLOB_BLUR_RE = re.compile(r"^blur(?:-(?:sm|md|lg|xl|2xl|3xl|\[[^\]\s]+\]))?$", re.IGNORECASE)
+_TW_BLOB_CHROMATIC_BG_RE = re.compile(
+    r"^(?:bg-(?:purple|violet|indigo|pink|fuchsia|blue|cyan|sky|teal|emerald|green|amber|orange|rose|red|lime|yellow)-[0-9]{2,3}(?:/[0-9]{1,3})?"
+    r"|bg-(?:gradient|linear)-to-[a-z]+|bg-radial(?:-.*)?|from-(?:purple|violet|indigo|pink|fuchsia|blue|cyan|sky|teal|emerald|green|amber|orange|rose|red)-[0-9]{2,3}(?:/[0-9]{1,3})?)$",
     re.IGNORECASE,
 )
 # Exported backward-compatible union matching both Tailwind classes and CSS linear-gradient stops
@@ -255,6 +266,8 @@ _CSS_AI_GRADIENT_NAMED_RE = re.compile(
 _CSS_HEX_COLOR_RE = re.compile(r"(?<![0-9a-fA-F])#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b")
 _CSS_RGB_FUNC_RE = re.compile(r"\brgba?\s*\(((?:[^()]|\([^()]*\)){1,160})\)", re.IGNORECASE)
 _CSS_HSL_FUNC_RE = re.compile(r"\bhsla?\s*\(((?:[^()]|\([^()]*\)){1,160})\)", re.IGNORECASE)
+_CSS_OKLCH_FUNC_RE = re.compile(r"\boklch\s*\(((?:[^()]|\([^()]*\)){1,160})\)", re.IGNORECASE)
+_CSS_OKLAB_FUNC_RE = re.compile(r"\boklab\s*\(((?:[^()]|\([^()]*\)){1,160})\)", re.IGNORECASE)
 _MAX_GRADIENT_SPAN_CHARS = 1024
 
 
@@ -286,6 +299,8 @@ def _parse_alpha_token(raw: str) -> float:
         val = float(tok[:-1]) / 100.0
     else:
         val = float(tok)
+    if not math.isfinite(val):
+        raise ValueError("non-finite alpha")
     return max(0.0, min(1.0, val))
 
 
@@ -322,9 +337,9 @@ def _split_css_color_channels(inner: str) -> Optional[List[str]]:
                 return None
         except ValueError:
             pass  # symbolic alpha (e.g. `none`, `var(--alpha)`) defaults to opaque (1.0)
-        parts = [p for p in re.split(r"[\s,]+", chan_part.strip()) if p]
+        parts = [p for p in re.split(r"[\s,_]+", chan_part.strip()) if p]
     else:
-        parts = [p for p in re.split(r"[\s,]+", inner.strip()) if p]
+        parts = [p for p in re.split(r"[\s,_]+", inner.strip()) if p]
         if len(parts) >= 4:
             try:
                 if _parse_alpha_token(parts[3]) <= 0.05:
@@ -354,23 +369,18 @@ def _parse_hsl_func_to_hsl(inner: str) -> Optional[Tuple[float, float, float]]:
     parts = _split_css_color_channels(inner)
     if parts is None:
         return None
-    h_tok, s_tok, l_tok = parts[0].lower(), parts[1], parts[2]
+    h_deg = _parse_hue_deg(parts[0])
+    if h_deg is None:
+        return None
+    s_tok, l_tok = parts[1], parts[2]
     try:
-        if h_tok.endswith("turn"):
-            h_deg = float(h_tok[:-4]) * 360.0
-        elif h_tok.endswith("grad"):
-            h_deg = float(h_tok[:-4]) * 0.9
-        elif h_tok.endswith("rad"):
-            h_deg = math.degrees(float(h_tok[:-3]))
-        elif h_tok.endswith("deg"):
-            h_deg = float(h_tok[:-3])
-        else:
-            h_deg = float(h_tok)
         s = float(s_tok.rstrip("%")) / 100.0
         l = float(l_tok.rstrip("%")) / 100.0
     except ValueError:
         return None
-    return h_deg % 360.0, max(0.0, min(1.0, s)), max(0.0, min(1.0, l))
+    if not (math.isfinite(s) and math.isfinite(l)):
+        return None
+    return h_deg, max(0.0, min(1.0, s)), max(0.0, min(1.0, l))
 
 
 def _extract_gradient_stop_hsls(grad_body: str) -> List[Tuple[float, float, float]]:
@@ -390,10 +400,82 @@ def _extract_gradient_stop_hsls(grad_body: str) -> List[Tuple[float, float, floa
     return stops
 
 
+def _parse_hue_deg(h_tok: str) -> Optional[float]:
+    tok = h_tok.strip().lower()
+    if tok == "none":
+        return None
+    try:
+        if tok.endswith("turn"):
+            val = float(tok[:-4]) * 360.0
+        elif tok.endswith("grad"):
+            val = float(tok[:-4]) * 0.9
+        elif tok.endswith("rad"):
+            val = math.degrees(float(tok[:-3]))
+        elif tok.endswith("deg"):
+            val = float(tok[:-3])
+        else:
+            val = float(tok)
+    except ValueError:
+        return None
+    if not math.isfinite(val):
+        return None
+    return val % 360.0
+
+
+def _is_ai_oklch_stop(l_val: float, chroma: float, h_deg: float) -> bool:
+    """True for purple/indigo/violet/magenta/pink OKLCH stops while keeping blue, teal, green, red, and neutrals quiet."""
+    if not (math.isfinite(l_val) and math.isfinite(chroma) and math.isfinite(h_deg)):
+        return False
+    return 268.0 <= h_deg <= 355.0 and chroma >= 0.08 and 0.20 <= l_val <= 0.90
+
+
+def _parse_css_channel_float(raw: str, *, pct_scale: float) -> Optional[float]:
+    tok = raw.strip().lower()
+    if tok == "none":
+        return 0.0
+    try:
+        val = float(tok[:-1]) * pct_scale if tok.endswith("%") else float(tok)
+    except ValueError:
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _parse_oklch_func_is_ai(inner: str) -> bool:
+    parts = _split_css_color_channels(inner)
+    if parts is None:
+        return False
+    l_val = _parse_css_channel_float(parts[0], pct_scale=0.01)
+    chroma = _parse_css_channel_float(parts[1], pct_scale=0.004)
+    h_deg = _parse_hue_deg(parts[2])
+    if l_val is None or chroma is None or h_deg is None:
+        return False
+    return _is_ai_oklch_stop(l_val, chroma, h_deg)
+
+
+def _parse_oklab_func_is_ai(inner: str) -> bool:
+    parts = _split_css_color_channels(inner)
+    if parts is None:
+        return False
+    l_val = _parse_css_channel_float(parts[0], pct_scale=0.01)
+    a_val = _parse_css_channel_float(parts[1], pct_scale=0.004)
+    b_val = _parse_css_channel_float(parts[2], pct_scale=0.004)
+    if l_val is None or a_val is None or b_val is None:
+        return False
+    chroma = math.hypot(a_val, b_val)
+    h_deg = math.degrees(math.atan2(b_val, a_val)) % 360.0
+    return _is_ai_oklch_stop(l_val, chroma, h_deg)
+
+
 def _is_ai_purple_indigo_gradient(grad_body: str) -> bool:
-    """Detects unearned AI purple/indigo/violet/magenta/pink CSS gradients via HSL hue-range math."""
+    """Detects unearned AI purple/indigo/violet/magenta/pink CSS gradients via HSL/OKLCH/OKLAB hue-range math."""
     if _CSS_AI_GRADIENT_NAMED_RE.search(grad_body):
         return True
+    for m in _CSS_OKLCH_FUNC_RE.finditer(grad_body):
+        if _parse_oklch_func_is_ai(m.group(1)):
+            return True
+    for m in _CSS_OKLAB_FUNC_RE.finditer(grad_body):
+        if _parse_oklab_func_is_ai(m.group(1)):
+            return True
     stops = _extract_gradient_stop_hsls(grad_body)
     bridge_hits = 0
     max_bridge_hue = 0.0
@@ -468,13 +550,13 @@ _CLASS_EXPR_RE = re.compile(
 )
 _QUOTED_STR_IN_EXPR_RE = re.compile(r"\"([^\"\\]*(?:\\.[^\"\\]*)*)\"|'([^'\\]*(?:\\.[^'\\]*)*)'|`([^`\\]*(?:\\.[^`\\]*)*)`")
 _TW_OUTLINE_NONE_RE = re.compile(
-    r"^(?:(?:focus|focus-visible|focus-within):)?outline-(?:none|0)$",
+    r"^(?:(?:focus|focus-visible|focus-within):)?outline-(?:none|0|hidden)$",
     re.IGNORECASE,
 )
 _TW_FOCUS_REPLACEMENT_RE = re.compile(
     r"^(?:"
     r"(?:focus-visible|focus|focus-within):ring(?!-(?:0|none|\[0(?:px|rem|em)?\])$)(?:-(?:[a-z0-9/_-]+|\[[^\]\s]+\]))?|"
-    r"(?:focus-visible|focus):outline(?:-(?!none$|0$|\[0(?:px|rem|em)?\]$)(?:[a-z0-9/_-]+|\[[^\]\s]+\]))?|"
+    r"(?:focus-visible|focus):outline(?:-(?!none$|0$|hidden$|\[0(?:px|rem|em)?\]$)(?:[a-z0-9/_-]+|\[[^\]\s]+\]))?|"
     r"(?:focus-visible:|focus:)?outline-offset-(?:[a-z0-9/_-]+|\[[^\]\s]+\])|"
     r"(?:focus-visible|focus):shadow-(?!none$)(?:[a-z0-9/_-]+|\[[^\]\s]+\])"
     r")$",
@@ -495,14 +577,14 @@ _JSX_BOX_SHADOW_RE = re.compile(
 _JSX_OUTLINE_OFFSET_RE = re.compile(r"(?<![a-zA-Z0-9_-])outlineOffset\s*:", re.IGNORECASE)
 
 _CLICK_HANDLER_ATTR_RE = re.compile(
-    r"(?:^|\s)(?:onclick|@click(?:\.[a-zA-Z0-9_-]+)*|v-on:click(?:\.[a-zA-Z0-9_-]+)*|"
+    r"(?:^|\s)(?:onclick\$?|@click(?:\.[a-zA-Z0-9_-]+)*|(?:v-on|x-on):click(?:\.[a-zA-Z0-9_-]+)*|"
     r"on:click(?:\|[a-zA-Z0-9_-]+)*|\(click\))\s*=",
     re.IGNORECASE,
 )
 _SPREAD_ATTR_RE = re.compile(r"\{\s*\.\.\.|(?<![a-zA-Z0-9_-])v-bind\s*=", re.IGNORECASE)
 _STOP_PROPAGATION_RE = re.compile(
     r"\bstopPropagation\b|"
-    r"(?:^|\s)(?:@|v-on:)click(?:\.[a-zA-Z0-9_-]+)*\.stop\b|"
+    r"(?:^|\s)(?:@|(?:v-on|x-on):)click(?:\.[a-zA-Z0-9_-]+)*\.stop\b|"
     r"(?:^|\s)on:click(?:\|[a-zA-Z0-9_-]+)*\|stopPropagation\b",
     re.IGNORECASE,
 )
@@ -1271,6 +1353,18 @@ def scan_text(text: str, *, path: str = "<stdin>", mode: str = "auto") -> FileRe
                             raw_hits.append(("UI-2", offset, whole))
                         break
 
+            # Check UI-3 decorative blurred hero blob (absolute/fixed + rounded-full + blur* + chromatic bg)
+            blob_classes = _extract_classes(attrs, include_expr=True)
+            if blob_classes:
+                cls_lower = [c.lower() for c in blob_classes]
+                if (
+                    any(c in _TW_BLOB_POS_TOKENS for c in cls_lower)
+                    and "rounded-full" in cls_lower
+                    and any(_TW_BLOB_BLUR_RE.match(c) for c in cls_lower)
+                    and any(_TW_BLOB_CHROMATIC_BG_RE.match(c) for c in cls_lower)
+                ):
+                    raw_hits.append(("UI-3", offset, whole))
+
             # Record on parent's child list for UI-1 sibling symmetry check
             stack[-1].child_runs.append((card_sig, offset, whole))
 
@@ -1301,9 +1395,13 @@ def scan_text(text: str, *, path: str = "<stdin>", mode: str = "auto") -> FileRe
         popped = stack.pop()
         _flush_sibling_runs(popped.child_runs)
 
-    # 2. UI-3: Unearned AI visual tells (Tailwind or HSL-detected purple/indigo/pink gradients, >2 backdrop-blur, bounce/ping)
+    # 2. UI-3: Unearned AI visual tells (Tailwind or HSL/OKLCH-detected purple/indigo/pink gradients, decorative blobs, >2 backdrop-blur, bounce/ping)
     for m in TAILWIND_AI_GRADIENT_RE.finditer(text):
         raw_hits.append(("UI-3", m.start(), m.group(0)))
+    for m in TAILWIND_ARB_GRADIENT_RE.finditer(text):
+        arb_val = m.group(1).replace("_", " ")
+        if _is_ai_purple_indigo_gradient(arb_val):
+            raw_hits.append(("UI-3", m.start(), m.group(0)))
     for grad_start, grad_span, grad_body in _iter_css_gradients(text):
         if _is_ai_purple_indigo_gradient(grad_body):
             raw_hits.append(("UI-3", grad_start, grad_span))

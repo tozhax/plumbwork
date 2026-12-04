@@ -36,7 +36,7 @@ For critical security audits, authentication/authorization overhauls, or multi-t
 
 ### 3. Injection Prevention (SQL / Command / Template)
 - [ ] All SQL queries parameterized or executed through safe query builders/ORMs; zero raw string interpolation.
-- [ ] Shell execution (`exec`, `spawn`, `subprocess`) uses argument arrays without `shell=True` / shell expansion.
+- [ ] Shell execution (`exec`, `spawn`, `subprocess`) uses argument arrays without `shell=True` / shell expansion (ban dynamic inputs in always-shell helpers such as Python `subprocess.getoutput` / `getstatusoutput` and `os.popen`).
 - [ ] HTML sanitization enforced for user-provided markup (DOMPurify with restricted allowed tags/attributes).
 - [ ] React / Vue default escaping preserved; avoid `dangerouslySetInnerHTML` or `v-html` unless strictly sanitized.
 
@@ -75,7 +75,7 @@ For critical security audits, authentication/authorization overhauls, or multi-t
 ### 10. CI/CD Pipelines & AI Agent Setup Security
 - [ ] GitHub Actions: `pull_request_target` workflows never check out untrusted PR head code with write/secret access; avoid `permissions: write-all` (use least-privilege job-scoped permissions).
 - [ ] GitHub Actions Supply Chain: pin every third-party `uses:` action to an immutable 40-character commit SHA (never moving tags or branches); pass untrusted event fields (`github.event.pull_request.title`, `issue.body`, `head_ref`) exclusively through `env:` variables without direct interpolation inside `run:` scripts.
-- [ ] AI Agent & MCP Config Hygiene: no unpinned package runners (`npx -y`, `bunx`, `pnpm dlx`, `uvx`, `pipx run` without exact version or 40-char commit pin) in `mcp_config.json`, `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.zed/settings.json`, `opencode.json[c]`, or `.codex/config.toml`.
+- [ ] AI Agent & MCP Config Hygiene: no unpinned package runners (`npx -y`, `npm exec`/`npm x`, `bunx`/`bun x`, `pnpm dlx`/`yarn dlx`, `uvx`/`uv tool run`, `pipx run` without exact version or 40-char commit pin) in `mcp_config.json`, `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.zed/settings.json`, `opencode.json[c]`, or `.codex/config.toml`; disable external `$ref` resolution on untrusted MCP tool `inputSchema` objects (prevents SSRF/local file read).
 - [ ] AI Agent Secrets, Transport & Permissions: zero plaintext tokens/API keys in MCP `env`/`headers` (use `${ENV_VAR}` references); remote MCP endpoints use `https://` (cleartext `http://` restricted strictly to loopback); forbid `bypassPermissions`, forbid `enableAllProjectMcpServers: true`, forbid unrestricted `"allow": ["Bash"]`, and forbid `sandbox_mode = "danger-full-access"`.
 - [ ] External Rules & Skills Hygiene: inspect third-party rules/skills/bundles with `plumb-guard porter inspect` (or `plumb-porter inspect` / repo `python3 porter.py inspect`, paired with `plumb-guard doctor` for active configs) to reject invisible Unicode `Cf`/Tag/BiDi characters, host credential-store reads (`~/.ssh`, `~/.aws`, `~/.gnupg`), and piped remote scripts (`curl` or `wget` into a shell).
 
@@ -87,13 +87,14 @@ When `safe-anything` (a 100% Rust static scanner covering code SAST, redacted se
 
 1. **Pinned Install Only (`GEMINI.md` Rule 12):** Never run unpinned dynamic execution (`npx` without an exact pinned version). If the user opts to install the CLI locally, pin the audited version:
    ```bash
-   cargo install safe-anything --version =1.1.0 --locked
+   cargo install safe-anything --version =1.2.1 --locked
    ```
 2. **Offline-First Pre-Scan:** Default to `--offline` so lockfile dependency names are not transmitted to external `OSV.dev` unless the user explicitly approves online CVE lookups:
    ```bash
    safe-anything <target-path> --offline --json
    ```
-3. **Scope Boundary & Antigravity Coverage Gap:** `safe-anything` `v1.1.0` does **not** scan Antigravity-specific paths (`.agents/`, `agents/*.md`, `hooks.json`). Always pair it with Plumbwork's native `plumb-guard porter inspect` (or `plumb-porter inspect`), `plumb-guard doctor`, and auditor subagents (`security-boundary-verifier`, `silent-failure-hunter`).
+   Treat CLI exit code `2` or MCP `isError` with an `incomplete` list as an **unverified/failed scan** (never a clean pass; report the exact skipped boundary under `GEMINI.md` Rule 8).
+3. **Scope Boundary & Antigravity Coverage Gap:** `safe-anything` `v1.2.1` (`112` rules) does **not** scan Antigravity-specific paths (`.agents/`, `agents/*.md`, `hooks.json`). Always pair it with Plumbwork's native `plumb-guard porter inspect` (or `plumb-porter inspect`), `plumb-guard doctor`, and auditor subagents (`security-boundary-verifier`, `silent-failure-hunter`).
 4. **Graceful Fallback:** If `safe-anything` is not installed on the host, skip the optional binary step without auto-installing anything and execute the manual Pre-Deployment Verification Gate below.
 
 ---

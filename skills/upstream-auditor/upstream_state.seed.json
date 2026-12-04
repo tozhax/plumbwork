@@ -20,8 +20,8 @@
     "gpt-5": 240000,
     "default": 200000
   },
-  "builtin_skills_hash": "6215b0f104992c8927caf3d335d1b5cbf71a33c259eadda369cc5a4de07374b7",
-  "builtin_bundle_checksum": "builtin:1e8e8e379e0eae832d24483eb2a960ac695ec7bad1efddb16642e4f7c6e65409",
+  "builtin_skills_hash": "12dcb873b8e965ae91a90bddb92bee70572599ae4dcf36c5720cacbfde0e6cb7",
+  "builtin_bundle_checksum": "builtin:8efc2e35ba0dd2fa8189db3baeb10d6487ffdd6c32ef55f400cc8d950eabaa8b",
   "recorded_builtin_skills": [
     "agy-customizations",
     "antigravity_guide",
@@ -40,15 +40,15 @@
     "swarm_pane",
     "ui-plugin-navigation"
   ],
-  "last_audit_timestamp": "2026-11-28T12:48:00+03:00",
-  "last_skills_audit_timestamp": "2026-11-29T15:00:00+03:00",
+  "last_audit_timestamp": "2026-12-04T14:25:00+03:00",
+  "last_skills_audit_timestamp": "2026-12-04T14:25:00+03:00",
   "skills_audit_interval_hours": 72,
   "status": "synchronized",
   "tracked_repositories": {
     "anti-slop": {
       "repo": "miqdadbadjuber/anti-slop",
       "branch": "main",
-      "last_synced_commit": "f07c572",
+      "last_synced_commit": "6437589",
       "target_skills": [
         "ui-refinery"
       ]
@@ -67,7 +67,7 @@
     "mattpocock-skills": {
       "repo": "mattpocock/skills",
       "branch": "main",
-      "last_synced_commit": "bbadaa6",
+      "last_synced_commit": "e4d08bb",
       "target_skills": [
         "deep-grill",
         "diagnosing-bugs",
@@ -88,7 +88,7 @@
       "repo": "erkamyaman/rust-anything",
       "branch": "main",
       "track": "release",
-      "last_synced_commit": "v5.0.2",
+      "last_synced_commit": "v5.1.1",
       "target_skills": [
         "rustify",
         "rust-harden"
@@ -98,7 +98,7 @@
       "repo": "DeadInternetStudios/100x-engineer-skill",
       "branch": "main",
       "track": "release",
-      "last_synced_commit": "v0.1.1",
+      "last_synced_commit": "v0.1.5",
       "target_skills": [
         "skills/harness/references/test-design.md",
         "ui-refinery",
@@ -109,7 +109,7 @@
       "repo": "erkamyaman/safe-anything",
       "branch": "main",
       "track": "release",
-      "last_synced_commit": "v1.1.0",
+      "last_synced_commit": "v1.2.1",
       "target_skills": [
         "skills/audit/references/security-review.md"
       ]
@@ -118,7 +118,7 @@
       "repo": "erkamyaman/unslop-anything",
       "branch": "main",
       "track": "release",
-      "last_synced_commit": "v3.2.0",
+      "last_synced_commit": "v3.4.1",
       "target_skills": [
         "ui-refinery"
       ]
@@ -127,7 +127,7 @@
       "repo": "erkamyaman/rea-games",
       "branch": "main",
       "track": "release",
-      "last_synced_commit": "v1.1.0",
+      "last_synced_commit": "v1.2.1",
       "target_skills": [
         "renew",
         "game-engineering"

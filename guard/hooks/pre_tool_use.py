@@ -1681,7 +1681,7 @@ def _seed_placeholder_diagnostic(placeholder_id: str, *, effort_verified: bool =
     return "unmapped placeholder not registered in `upstream_state.seed.json` — run `/audit-upstream --model`"
 
 _NON_FLAGSHIP_MODEL_TOKEN_RE = _LazyRegex(
-    r"(?:flash(?:lite)?|haiku|sonnet|(?:^|-)(?:lite|mini|nano|small|gpt-4o|gpt-3\.5)(?:-|$))"
+    r"(?:flash(?:lite)?|hydrogen(?:lite)?|haiku|sonnet|(?:^|-)(?:lite|mini|nano|small|gpt-4o|gpt-3\.5)(?:-|$))"
 )
 _PRO_ORCHESTRATOR_RE = _LazyRegex(r"(?:^|-)orchestrator(?:-|$)")
 _PRO_TIER_TOKEN_RE = _LazyRegex(r"(?:^|-)pro(?:-|$)")

@@ -964,8 +964,18 @@ _DESTRUCTIVE_CMD_PATTERNS: Tuple[Tuple[Any, str], ...] = (
         "Executing remote scripts directly via a shell or language interpreter is forbidden by supply-chain policy (GEMINI.md Rule 12).",
     ),
     (
-        _LazyRegex(r"\b(?:npx|bunx|pnpm\s+dlx|uvx)\b[^\n;|&]*@latest\b", any_tokens=("@latest",)),
-        "Executing unpinned `@latest` packages (`npx/bunx/uvx @latest`) violates supply-chain pinning rules (GEMINI.md Rule 12).",
+        _LazyRegex(
+            r"\b(?:"
+            r"(?:npx|bunx|uvx)(?:\.(?:exe|cmd|bat))?|"
+            r"(?:pnpm|yarn)(?:\.(?:exe|cmd|bat))?\s+(?:--?[A-Za-z0-9_-]+(?:=\S+|\s+[^\s;|&\"'-]\S*)?\s+){0,6}dlx|"
+            r"npm(?:\.(?:exe|cmd|bat))?\s+(?:--?[A-Za-z0-9_-]+(?:=\S+|\s+[^\s;|&\"'-]\S*)?\s+){0,6}(?:exec|x)|"
+            r"bun(?:\.(?:exe|cmd|bat))?\s+(?:--?[A-Za-z0-9_-]+(?:=\S+|\s+[^\s;|&\"'-]\S*)?\s+){0,6}x|"
+            r"uv(?:\.(?:exe|cmd|bat))?\s+(?:--?[A-Za-z0-9_-]+(?:=\S+|\s+[^\s;|&\"'-]\S*)?\s+){0,6}tool\s+(?:--?[A-Za-z0-9_-]+(?:=\S+)?\s+){0,4}run"
+            r")\b(?:[^'\"\n;|&]|'[^']*'|\"(?:\\.|[^\"\\])*\")*@latest\b",
+            re.IGNORECASE,
+            any_tokens=("@latest",),
+        ),
+        "Executing unpinned `@latest` packages (`npx/bunx/npm exec/uvx @latest`) violates supply-chain pinning rules (GEMINI.md Rule 12).",
     ),
 )
 
@@ -1111,14 +1121,16 @@ _EXACT_PY_PIN_RE = _LazyRegex(r"(?:==\s*\d+\.\d+(?:\.\d+)?[0-9A-Za-z._+-]*|@\s*g
 
 _NPX_SEGMENT_RE = _LazyRegex(
     rf"(?:^|[;&|()\n`])\s*{_CMD_WRAPPER_PREFIX}"
-    r"(?:[^\s;|&`]*/)?(?P<runner>npx|bunx|pnpm\s+dlx|uvx|pipx\s+run)\b(?P<rest>[^\n;|&`]*)",
+    r"(?:[^\s;|&`]*/)?(?P<runner>(?:npx|bunx|uvx)(?:\.(?:exe|cmd|bat))?|(?:pnpm|yarn)(?:\.(?:exe|cmd|bat))?\s+dlx|npm(?:\.(?:exe|cmd|bat))?\s+(?:exec|x)|bun(?:\.(?:exe|cmd|bat))?\s+x|uv(?:\.(?:exe|cmd|bat))?\s+tool\s+run|pipx(?:\.(?:exe|cmd|bat))?\s+run)\b(?P<rest>[^\n;|&`]*)",
     re.IGNORECASE,
-    any_tokens=("npx", "bunx", "pnpm", "uvx", "pipx"),
+    any_tokens=("npx", "bunx", "pnpm", "yarn", "npm", "bun", "uvx", "uv", "pipx"),
 )
 
 def _is_pinned_npm_spec(spec: str) -> bool:
     s = spec.strip().strip("'\"")
-    if not s or s.startswith(("./", "../", "/", "~/")) or s.startswith("file:"):
+    if not s:
+        return False
+    if s.startswith(("./", "../", "/", "~/")) or s.startswith("file:"):
         return True
     if s.startswith("@"):
         slash_idx = s.find("/")
@@ -1136,90 +1148,91 @@ def _is_pinned_npm_spec(spec: str) -> bool:
 
 def _is_pinned_py_spec(spec: str) -> bool:
     s = spec.strip().strip("'\"")
-    if not s or s.startswith(("./", "../", "/", "~/")):
+    if not s:
+        return False
+    if s.startswith(("./", "../", "/", "~/")):
         return True
     if "," in s:
         return False
     return bool(_EXACT_PY_PIN_RE.search(s))
 
-def _detect_unpinned_package_exec(cmd: str) -> Optional[str]:
-    """Detects unpinned remote package execution (`npx -y pkg`, `bunx pkg`, `pnpm dlx pkg`, `uvx pkg`)."""
+def _detect_unpinned_package_exec(cmd: str, _depth: int = 0) -> Optional[str]:
+    """Detects unpinned remote package execution (`npx`, `npm exec`/`x`, `bunx`/`bun x`, `pnpm`/`yarn dlx`, `uvx`/`uv tool run`, `pipx run`)."""
+    low = cmd.lower()
+    if not any(tok in low for tok in _FlightShellClassifier._UNPINNED_RUNNER_HINT_TOKENS):
+        return None
+    if _depth < 3:
+        for sub_payload in _extract_dollar_paren_payloads(cmd):
+            hit = _detect_unpinned_package_exec(sub_payload, _depth + 1)
+            if hit:
+                return hit
+
+    def _skip_leading(tokens: List[str], start: int) -> int:
+        i = start
+        while i < len(tokens) and tokens[i].startswith("-"):
+            if tokens[i] in _FlightShellClassifier._UNPINNED_LEADING_VAL_FLAGS and i + 1 < len(tokens):
+                i += 2
+            else:
+                i += 1
+        return i
+
+    segs = _FlightShellClassifier._split_shlex_segments(cmd)
+    if segs is not None:
+        for seg_toks in segs:
+            verb, args = _FlightShellClassifier._strip_env_and_wrappers(seg_toks)
+            if not verb:
+                continue
+            exe = verb.replace("\\", "/").rsplit("/", 1)[-1].lower()
+            for suf in (".exe", ".cmd", ".bat"):
+                if exe.endswith(suf) and len(exe) > len(suf):
+                    exe = exe[: -len(suf)]
+                    break
+            runner = ""
+            kind = ""
+            rest_toks: List[str] = []
+            if exe in ("npx", "bunx"):
+                runner, kind, rest_toks = exe, "npm", args
+            elif exe in ("pnpm", "yarn"):
+                sub_i = _skip_leading(args, 0)
+                if sub_i < len(args) and args[sub_i].lower() == "dlx":
+                    runner, kind, rest_toks = f"{exe} dlx", "npm", args[sub_i + 1 :]
+            elif exe == "npm":
+                sub_i = _skip_leading(args, 0)
+                if sub_i < len(args) and args[sub_i].lower() in ("exec", "x"):
+                    runner, kind, rest_toks = f"npm {args[sub_i].lower()}", "npm", args[sub_i + 1 :]
+            elif exe == "bun":
+                sub_i = _skip_leading(args, 0)
+                if sub_i < len(args) and args[sub_i].lower() == "x":
+                    runner, kind, rest_toks = "bun x", "npm", args[sub_i + 1 :]
+            elif exe == "uvx":
+                runner, kind, rest_toks = "uvx", "py", args
+            elif exe == "uv":
+                sub_i = _skip_leading(args, 0)
+                if sub_i < len(args) and args[sub_i].lower() == "tool":
+                    run_i = _skip_leading(args, sub_i + 1)
+                    if run_i < len(args) and args[run_i].lower() == "run":
+                        runner, kind, rest_toks = "uv tool run", "py", args[run_i + 1 :]
+            elif exe == "pipx":
+                sub_i = _skip_leading(args, 0)
+                if sub_i < len(args) and args[sub_i].lower() == "run":
+                    runner, kind, rest_toks = "pipx run", "py", args[sub_i + 1 :]
+            if runner:
+                hit = _FlightShellClassifier._inspect_runner_argv_unpinned(runner, kind, rest_toks)
+                if hit:
+                    return hit
+        return None
+
+    # Fallback regex path for malformed/unclosed shell quotes
     for m in _NPX_SEGMENT_RE.finditer(cmd):
-        runner = re.sub(r"\s+", " ", m.group("runner").strip().lower())
+        runner = re.sub(r"\.(?:exe|cmd|bat)\b", "", re.sub(r"\s+", " ", m.group("runner").strip().lower()))
         rest = m.group("rest").strip()
         if not rest:
             continue
         raw_tokens = [tok.strip("'\"") for tok in re.findall(r"'[^']*'|\"(?:\\.|[^\"\\])*\"|\S+", rest)]
-        if runner in ("npx", "bunx", "pnpm dlx"):
-            if "--no-install" in raw_tokens or any(t in ("-h", "--help", "-v", "--version") for t in raw_tokens):
-                continue
-            pkg_specs: List[str] = []
-            first_pos: Optional[str] = None
-            idx = 0
-            while idx < len(raw_tokens):
-                tok = raw_tokens[idx]
-                if tok == "--":
-                    if idx + 1 < len(raw_tokens) and first_pos is None:
-                        first_pos = raw_tokens[idx + 1]
-                    break
-                if tok in ("-p", "--package"):
-                    if idx + 1 < len(raw_tokens):
-                        pkg_specs.append(raw_tokens[idx + 1])
-                    idx += 2
-                    continue
-                if tok.startswith("--package="):
-                    pkg_specs.append(tok.split("=", 1)[1])
-                    idx += 1
-                    continue
-                if tok in ("-c", "--call", "--shell", "--cache", "--userconfig"):
-                    idx += 2
-                    continue
-                if tok.startswith("-"):
-                    idx += 1
-                    continue
-                first_pos = tok
-                break
-            targets = pkg_specs if pkg_specs else ([first_pos] if first_pos else [])
-            if any(not _is_pinned_npm_spec(t) for t in targets):
-                return (
-                    f"Executing unpinned package via `{runner}` without an exact `pkg@X.Y.Z` version "
-                    "(or `--no-install`) violates supply-chain pinning rules (GEMINI.md Rule 12)."
-                )
-        else:
-            if any(t in ("-h", "--help", "-V", "--version", "--offline", "--no-index") for t in raw_tokens):
-                continue
-            py_specs: List[str] = []
-            first_py: Optional[str] = None
-            idx = 0
-            while idx < len(raw_tokens):
-                tok = raw_tokens[idx]
-                if tok == "--":
-                    if idx + 1 < len(raw_tokens) and first_py is None:
-                        first_py = raw_tokens[idx + 1]
-                    break
-                if tok in ("--from", "--with"):
-                    if idx + 1 < len(raw_tokens):
-                        py_specs.append(raw_tokens[idx + 1])
-                    idx += 2
-                    continue
-                if tok.startswith(("--from=", "--with=")):
-                    py_specs.append(tok.split("=", 1)[1])
-                    idx += 1
-                    continue
-                if tok in ("-p", "--python", "--index-url", "--extra-index-url"):
-                    idx += 2
-                    continue
-                if tok.startswith("-"):
-                    idx += 1
-                    continue
-                first_py = tok
-                break
-            targets = py_specs if py_specs else ([first_py] if first_py else [])
-            if any(not _is_pinned_py_spec(t) for t in targets):
-                return (
-                    f"Executing unpinned package via `{runner}` without an exact `pkg==X.Y.Z` version "
-                    "violates supply-chain pinning rules (GEMINI.md Rule 12)."
-                )
+        kind = "npm" if runner in ("npx", "bunx", "pnpm dlx", "yarn dlx", "npm exec", "npm x", "bun x") else "py"
+        hit = _FlightShellClassifier._inspect_runner_argv_unpinned(runner, kind, raw_tokens)
+        if hit:
+            return hit
     return None
 
 _SIMPLE_VAR_ASSIGN_RE = _LazyRegex(
@@ -1408,6 +1421,8 @@ _SHELL_MUTATION_INDICATOR_RE = _LazyRegex(
     r"\bcurl(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s['\"]?-[A-Za-z]*[oO]\S*|\s['\"]?--(?:output|output-dir|remote-name|remote-name-all)(?:=|\s|$))|"
     r"\bwget(?:\.(?:exe|EXE))?\b(?:[^\n;|&]*(?:\s['\"]?-(?:[A-Za-z]*P\S*|-directory-prefix(?:=|\s))|\s['\"]?-[A-Za-z]*O\s*(?!-(?:$|\s|[;&|]))\S+|\s['\"]?--output-document(?:=|\s)(?!-(?:$|\s|[;&|]))\S+)|(?![^\n;|&]*(?:\s-[A-Za-z]*O\s*-(?:$|\s|[;&|])|\s--output-document(?:=|\s)-(?:$|\s|[;&|])|\s--spider\b)))|"
     r"\b(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua)(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s-(?:[A-Za-z0-9]*[ce]\S*|[A-Za-z0-9]*i\S*|p[ie]\S*|[A-Za-z0-9]*m\s*(?!(?:unittest|pytest|py_compile|mypy|ruff|flake8|doctest|ast|tokenize|dis)\b(?![^\n;|&]*(?:\s[\"']?(?:-o(?:\b|\S)|--(?:outfile|output-file|output|log-file|override-ini|config|config-file|settings-path|junitxml|junit-xml|html|html-report|xml-report|txt-report|cobertura-xml-report|linecoverage-report|linecount-report|lineprecision-report|any-exprs-report|xslt-html-report|xslt-txt-report|cov-report|shadow-file|cache-dir|resultlog|basetemp)(?:=|\s)|--(?:fix(?:-[a-z]+)?|add-noqa)\b)|\s[\"']?format\b)))\S+)|<<)|"
+    r"\b(?:node|nodejs|bun)(?:\.(?:exe|EXE))?\b[^\n;|&]*\s['\"]?-(?:-(?:eval|print)(?:=|\s|$)|(?:r|-(?:require|import|preload|loader))(?=\s|=))|"
+    r"\b(?:node|nodejs|bun)(?:\.(?:exe|EXE))?\b(?:\s+(?:-[^\s;|&]+|module|commonjs))*\s+['\"]?-[A-Za-z0-9]*p(?=\s|['\"]|$)|"
     r"\|\s*(?:[A-Za-z0-9_.=/-]+\s+)*(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua|(?:ba|z|da|k)?sh)(?:\.(?:exe|EXE))?\b"
     r")"
 )
@@ -2405,8 +2420,9 @@ def _try_extract_standalone_py_c(
 
 _NON_PYTHON_INTERP_RE = _LazyRegex(
     r"(?:"
-    r"\b(?:node|nodejs|deno|bun|ruby|perl|php|lua|py)\b[^\n;|&]*(?:\s-(?:[A-Za-z0-9]*[ceip]\S*)\b|<<)|"
-    r"\|\s*(?:[A-Za-z0-9_.=/-]+\s+)*(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua)\b"
+    r"\b(?:node|nodejs|deno|bun|ruby|perl|php|lua|py)(?:\.exe)?\b(?:[^'\"\n;|&]|'[^']*'|\"(?:\\.|[^\"\\])*\")*"
+    r"(?:\s['\"]?-(?:[A-Za-z0-9]*[ceipr]\S*|-(?:eval|print|require|import|preload|loader)(?:=|\s|$))|<<)|"
+    r"\|\s*(?:[A-Za-z0-9_.=/-]+\s+)*(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua)(?:\.exe)?\b"
     r")",
     re.IGNORECASE,
     any_tokens=("node", "deno", "bun", "ruby", "perl", "php", "lua", "py"),
@@ -2429,7 +2445,7 @@ def _scrub_verified_readonly_python_invocations(cmd: str) -> Tuple[str, bool, Li
     with `__RO_PY__`. Never scrubs inside `$(...)`, `<(...)`, `>(...)`, or backticks.
     Returns `(scrubbed_cmd, has_unverified_interpreter, mutating_python_sources)`.
     """
-    has_unverified = bool(_NON_PYTHON_INTERP_RE.search(cmd))
+    has_unverified = bool(_NON_PYTHON_INTERP_RE.search(cmd)) or _JsEvalInspector.has_node_bun_eval_or_preload_flag(cmd)
     mutating_sources: List[str] = []
     if not _ANY_PYTHON_INLINE_OR_HEREDOC_RE.search(cmd):
         return cmd, has_unverified, mutating_sources
@@ -2689,7 +2705,10 @@ def _compiled_governance_root_patterns(root: str) -> Tuple[re.Pattern[str], ...]
     )
     non_hd_flags = rf"\s-(?:[A-Za-z0-9]*[ce]\S*|[A-Za-z0-9]*i\S*|p[ie]\S*|[A-Za-z0-9]*m\s*(?!{ro_m_mods}\b{py_m_write_guard})\S+)"
     interp_flags = rf"(?:{non_hd_flags}|<<)"
+    js_interp_names = r"(?:node|nodejs|bun)(?:\.(?:exe|EXE))?"
+    js_interp_flags = r"\s['\"]?-(?:[A-Za-z0-9]*[epr](?=\s|['\"]|=|$)|-(?:eval|print|require|import|preload|loader)(?:=|\s|$))"
     same_seg_span = r"(?:[^'\"\n;|&]|'[^']*'|\"(?:\\.|[^\"\\])*\")*?"
+    after_flag_span = r"(?:[^'\"\n;|&]|'[^']*'|\"(?:\\.|[^\"\\])*\")*?(?:'[^'\n]*?|\"(?:\\.|[^\"\\\n])*?)?"
     return (
         re.compile(rf">{{1,2}}\|?\s*['\"]?{escaped}", rx_flags),
         re.compile(rf"\b(?:cd|pushd)\s+(?:(?:/[dD]|-[LP]+|--)\s+)*['\"]?{escaped}", rx_flags),
@@ -2719,7 +2738,7 @@ def _compiled_governance_root_patterns(root: str) -> Tuple[re.Pattern[str], ...]
             rx_flags,
         ),
         re.compile(
-            rf"(?:\b{interp_names}\b[^\n;|&]*(?:{non_hd_flags}{same_seg_span}{escaped}|<<[\s\S]*?{escaped})|{escaped}{same_seg_span}(?:\b{interp_names}\b[^\n;|&]*{interp_flags}|\|\s*(?:[A-Za-z0-9_.=/-]+\s+)*{interp_names}\b))",
+            rf"(?:\b{interp_names}\b{same_seg_span}(?:{non_hd_flags}{after_flag_span}{escaped}|<<[\s\S]*?{escaped})|\b{js_interp_names}\b{same_seg_span}{js_interp_flags}{after_flag_span}{escaped}|{escaped}{same_seg_span}(?:\b{interp_names}\b{same_seg_span}{interp_flags}|\b{js_interp_names}\b{same_seg_span}{js_interp_flags}|\|\s*(?:[A-Za-z0-9_.=/-]+\s+)*{interp_names}\b))",
             rx_flags,
         ),
     )
@@ -3550,7 +3569,1011 @@ def _extract_shell_path_tokens(sub_cmd: str) -> List[str]:
                     out.append(_et)
     return out
 
-def _shell_has_unquoted_mutation(sub_cmd: str) -> bool:
+class _JsEvalInspector:
+    """
+    Fail-closed read-only inspector & scrubber for inline `node -e` / `bun -e` (and `-p`/`--eval`/`--print`)
+    Stop Gate transcript commands, plus token-aware Node/Bun eval/preload flag detection.
+    """
+
+    EVAL_HINT_RE = _LazyRegex(
+        r"\b(?:node|nodejs|bun)(?:\.exe)?\b",
+        re.IGNORECASE,
+        any_tokens=("node", "bun"),
+    )
+    DANGEROUS_ENV_RE = _LazyRegex(
+        r"\b(?:NODE_OPTIONS|NODE_PATH|BUN_CONFIG_REGISTRY|PATH|LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|DYLD_[A-Z0-9_]+)="
+    )
+    SAFE_ENV_ASSIGN_RE = _LazyRegex(
+        r"^(?:NODE_ENV|NO_COLOR|FORCE_COLOR|TERM|TZ|LANG|LC_[A-Z_]+|CI|DEBUG)="
+    )
+    SAFE_CLI_FLAGS = frozenset({
+        "--no-warnings",
+        "--no-deprecation",
+        "--trace-warnings",
+        "--no-experimental-fetch",
+        "--experimental-strip-types",
+        "--experimental-transform-types",
+        "--experimental-json-modules",
+        "--experimental-detect-module",
+        "--input-type=module",
+        "--input-type=commonjs",
+        "--smol",
+        "--silent",
+        "--bun",
+    })
+    NODE_BUN_VALUE_FLAGS = frozenset({
+        "-c", "--config", "--cwd", "--title", "--input-type", "--conditions", "--env-file",
+        "--env-file-if-exists", "--max-old-space-size", "--max-semi-space-size",
+        "--max-http-header-size", "--inspect-port", "--diagnostic-dir",
+        "--heapsnapshot-near-heap-limit", "--redirect-warnings", "--report-dir",
+        "--report-directory", "--report-filename", "--report-signal", "--cpu-prof-dir",
+        "--cpu-prof-name", "--heap-prof-dir", "--heap-prof-name", "--icu-data-dir",
+        "--openssl-config", "--dns-result-order", "--unhandled-rejections", "--port",
+        "--define", "--tsconfig-override", "--watch-path", "--target", "--outdir",
+        "--outfile", "--external", "--format", "--main-fields", "--extension-order",
+        "--jsx-factory", "--jsx-fragment", "--jsx-import-source",
+    })
+    BUN_SUBCOMMANDS = frozenset({
+        "test", "run", "build", "install", "add", "remove", "x", "init", "upgrade",
+        "link", "unlink", "pm", "create", "outdated", "update", "audit", "check", "lint",
+    })
+    SCRIPT_EXTS = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")
+    TRUSTED_INTERP_PREFIXES = ("/usr/bin/", "/usr/local/bin/", "/bin/", "/opt/homebrew/bin/")
+    REGEX_PRECEDING_KEYWORDS = frozenset({
+        "return", "case", "in", "of", "typeof", "void", "delete", "throw", "new",
+        "yield", "await", "else", "do", "instanceof", "default", "extends",
+    })
+    SAFE_BUILTIN_MODULES = frozenset({
+        "fs", "fs/promises", "path", "path/posix", "path/win32", "os", "url", "util",
+        "crypto", "zlib", "querystring", "string_decoder", "timers", "timers/promises",
+        "events", "stream", "buffer", "assert", "assert/strict", "perf_hooks", "readline",
+    })
+    FS_MODULES = frozenset({"fs", "fs/promises"})
+    SAFE_FS_MEMBERS = frozenset({
+        "readFileSync", "readFile", "readdirSync", "readdir", "statSync", "stat",
+        "lstatSync", "lstat", "existsSync", "accessSync", "access", "realpathSync",
+        "realpath", "readlinkSync", "readlink", "constants", "promises", "default",
+    })
+    SAFE_BUN_ROOT_MEMBERS = frozenset({"version", "revision", "env", "file"})
+    SAFE_BUN_FILE_MEMBERS = frozenset({
+        "text", "json", "bytes", "arrayBuffer", "exists", "size", "type", "name",
+    })
+    SAFE_PROCESS_MEMBERS = frozenset({
+        "argv", "argv0", "env", "version", "versions", "platform", "arch", "cwd",
+        "pid", "ppid", "stdout", "stderr", "hrtime", "uptime", "memoryUsage",
+        "cpuUsage", "exit", "exitCode", "execPath", "execArgv",
+    })
+    LOCAL_JSON_MOD_RE = _LazyRegex(r"^\.\.?/[^\s?#\"'\\]+\.json$")
+    FORBIDDEN_GLOBAL_OR_REFLECT_RE = _LazyRegex(
+        r"(?:"
+        r"\b(?:eval|Function|globalThis|global|__proto__|constructor|Reflect|Proxy|WebAssembly|Atomics|SharedArrayBuffer|Deno|this|"
+        r"getOwnPropertyDescriptor|getOwnPropertyDescriptors|getPrototypeOf|setPrototypeOf|defineProperty|defineProperties)\b|"
+        r"\?\.\s*[\(\[]|"
+        r"\bmodule\s*(?:\?\.|\.)\s*(?:require|_load|_compile|createRequire)\b|"
+        r"]\s*(?:\(|\?\.\s*\(|\.\s*(?:call|apply|bind)\b)"
+        r")"
+    )
+    MUTATING_IDENT_RE = _LazyRegex(
+        r"\b(?:"
+        r"writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|"
+        r"writeSync|writev|writevSync|writeHeapSnapshot|writeReport|"
+        r"rmSync|rmdir|rmdirSync|unlink|unlinkSync|"
+        r"rename|renameSync|copyFile|copyFileSync|cpSync|"
+        r"mkdir|mkdirSync|mkdtemp|mkdtempSync|"
+        r"truncate|truncateSync|ftruncate|ftruncateSync|"
+        r"chmod|chmodSync|fchmod|fchmodSync|lchmod|lchmodSync|"
+        r"chown|chownSync|fchown|fchownSync|lchown|lchownSync|"
+        r"utimes|utimesSync|futimes|futimesSync|lutimes|lutimesSync|"
+        r"linkSync|symlink|symlinkSync|openSync|"
+        r"outputFile|outputFileSync|outputJson|outputJsonSync|writeJson|writeJsonSync|"
+        r"ensureFile|ensureFileSync|ensureDir|ensureDirSync|emptyDir|emptyDirSync|removeSync|"
+        r"writeTextFile|writeTextFileSync|"
+        r"exec|execSync|execFile|execFileSync|spawn|spawnSync|fork|createRequire|getBuiltinModule"
+        r")\b"
+    )
+    STDOUT_WRITE_RE = _LazyRegex(r"\bprocess\s*\.\s*(?:stdout|stderr)\s*\.\s*write\s*\(")
+    MUTATING_SHORT_CALL_RE = _LazyRegex(
+        r"(?:(?:^|[^\w$.])(?:rm|cp|open|link|move|remove)\s*(?:\?\.)?\s*\(|(?:\?\.|\.)\s*(?:write|rm|cp|open|link|move|remove|writer)\s*(?:\?\.)?\s*\()"
+    )
+    REQUIRE_WORD_RE = _LazyRegex(r"\brequire\b")
+    DYNAMIC_IMPORT_RE = _LazyRegex(r"(?<![.\w$])\bimport\s*\(")
+    STATIC_IMPORT_STMT_RE = _LazyRegex(r"(?<![.\w$])\bimport\b(?!\s*\()([^;\n]*?)\bfrom\s+(__STR_\d+__)")
+    BARE_IMPORT_STMT_RE = _LazyRegex(r"(?<![.\w$])\bimport\s+(__STR_\d+__)")
+    IDENT_RE = _LazyRegex(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
+
+    @staticmethod
+    def _unescape_win_dq(inner: str) -> Optional[str]:
+        if "$" in inner or "`" in inner:
+            return None
+        out_w: List[str] = []
+        wi = 0
+        wn = len(inner)
+        while wi < wn:
+            if inner[wi] == "\\":
+                bs = 0
+                while wi + bs < wn and inner[wi + bs] == "\\":
+                    bs += 1
+                if wi + bs < wn and inner[wi + bs] == '"':
+                    if bs % 2 == 0:
+                        return None
+                    out_w.append("\\" * (bs // 2))
+                    out_w.append('"')
+                    wi += bs + 1
+                    continue
+                out_w.append("\\" * bs)
+                wi += bs
+                continue
+            out_w.append(inner[wi])
+            wi += 1
+        return "".join(out_w)
+
+    @classmethod
+    def has_node_bun_eval_or_preload_flag(cls, cmd: str, _depth: int = 0) -> bool:
+        """
+        Token-aware check for `node`/`nodejs`/`bun` eval/print/preload CLI flags (`-e`, `-p`,
+        `--eval`, `--print`, `-r`, `--require`, `--import`, `--preload`, `--loader`), including
+        inside subshells, groupings, command substitutions, and wrapper chains.
+        """
+        if not cmd or not cls.EVAL_HINT_RE.search(cmd):
+            return False
+        if _depth < 3:
+            for sub_payload in _extract_dollar_paren_payloads(cmd):
+                if cls.has_node_bun_eval_or_preload_flag(sub_payload, _depth + 1):
+                    return True
+            if "`" in cmd:
+                for bt_m in re.finditer(r"`([^`]+)`", cmd):
+                    if cls.has_node_bun_eval_or_preload_flag(bt_m.group(1), _depth + 1):
+                        return True
+        segs = _FlightShellClassifier._split_shlex_segments(cmd)
+        if segs is None:
+            return True
+        for seg_toks in segs:
+            verb, args = _FlightShellClassifier._strip_env_and_wrappers(seg_toks)
+            if not verb:
+                continue
+            base = verb.replace("\\", "/").rsplit("/", 1)[-1].lower()
+            if base not in ("node", "nodejs", "bun", "node.exe", "nodejs.exe", "bun.exe"):
+                continue
+            j = 0
+            while j < len(args):
+                opt = args[j]
+                if opt == "--":
+                    break
+                if not opt.startswith("-") or opt == "-":
+                    break
+                if opt in ("-e", "-p", "-r", "--eval", "--print", "--require", "--import", "--preload", "--loader"):
+                    return True
+                if opt.startswith(("--eval=", "--print=", "--require=", "--import=", "--preload=", "--loader=")):
+                    return True
+                if not opt.startswith("--") and any(c in opt[1:] for c in ("e", "p", "r")):
+                    if re.fullmatch(r"-[A-Za-z0-9]+", opt):
+                        return True
+                    if opt.startswith(("-e", "-p", "-r", "-pe", "-ep")):
+                        return True
+                opt_low = opt.lower()
+                if opt_low in cls.NODE_BUN_VALUE_FLAGS and "=" not in opt:
+                    j += 2
+                    continue
+                if opt.startswith("--") and "=" not in opt and j + 2 < len(args):
+                    nxt = args[j + 1]
+                    nxt_low = nxt.lower()
+                    if (
+                        not nxt.startswith("-")
+                        and nxt_low not in cls.BUN_SUBCOMMANDS
+                        and not nxt_low.endswith(cls.SCRIPT_EXTS)
+                        and args[j + 2].startswith("-")
+                    ):
+                        j += 2
+                        continue
+                j += 1
+        return False
+
+    @classmethod
+    def scan_js_snippet(cls, source: str) -> Optional[Tuple[str, Dict[str, str]]]:
+        """
+        Linear-time lexical scrubber for inline JS snippets: strips comments and replaces string/regex
+        literals with space-padded indexed placeholders (` __STR_N__ `) while preserving template
+        `${...}` code interiors. Fails closed (`None`) on CR/U+2028/U+2029, HTML comment markers,
+        ambiguous slash after `)`/`}`, malformed/unterminated literals, or oversized input.
+        """
+        if not isinstance(source, str) or not source.strip() or len(source) > 65536 or "\x00" in source:
+            return None
+        source = source.replace("\r\n", "\n")
+        if "\r" in source or "\u2028" in source or "\u2029" in source:
+            return None
+        out: List[str] = []
+        strings: Dict[str, str] = {}
+        str_counter = 0
+        n = len(source)
+        i = 0
+        template_brace_depths: List[int] = []
+        brace_depth = 0
+        paren_depth = 0
+        bracket_depth = 0
+
+        def _prev_non_ws_idx() -> int:
+            j = len(out) - 1
+            while j >= 0 and out[j].isspace():
+                j -= 1
+            return j
+
+        def _prev_slash_mode() -> str:
+            """Returns 'regex', 'div', or 'ambiguous' for a `/` at current position."""
+            j = _prev_non_ws_idx()
+            if j < 0:
+                return "regex"
+            last_tok = out[j]
+            last_ch = last_tok[-1]
+            if last_ch in (")", "}"):
+                return "ambiguous"
+            if last_ch in ("+", "-") and j >= 1 and out[j - 1] == last_ch:
+                return "div"
+            if last_ch in "([{,;:=!?&|^~+-*%<>":
+                return "regex"
+            if last_ch.isalnum() or last_ch in "_$":
+                k = j
+                chars: List[str] = []
+                while k >= 0 and len(out[k]) == 1 and (out[k].isalnum() or out[k] in "_$"):
+                    chars.append(out[k])
+                    k -= 1
+                while k >= 0 and out[k].isspace():
+                    k -= 1
+                if k >= 0 and out[k] == ".":
+                    return "div"
+                word = "".join(reversed(chars))
+                return "regex" if word in cls.REGEX_PRECEDING_KEYWORDS else "div"
+            return "div"
+
+        def _consume_template_body(pos: int) -> Optional[int]:
+            out.append(" __TPL__ ")
+            while pos < n:
+                c = source[pos]
+                if c == "\\":
+                    if pos + 1 >= n:
+                        return None
+                    pos += 2
+                    continue
+                if c == "`":
+                    return pos + 1
+                if c == "$" and pos + 1 < n and source[pos + 1] == "{":
+                    template_brace_depths.append(0)
+                    out.append(" ( ")
+                    return pos + 2
+                pos += 1
+            return None
+
+        while i < n:
+            ch = source[i]
+            if ch == "<" and source[i : i + 4] == "<!--":
+                return None
+            if ch == "-" and source[i : i + 3] == "-->":
+                return None
+            if ch == "/" and i + 1 < n and source[i + 1] == "/":
+                nl = source.find("\n", i + 2)
+                out.append(" ")
+                i = n if nl == -1 else nl + 1
+                continue
+            if ch == "/" and i + 1 < n and source[i + 1] == "*":
+                end_c = source.find("*/", i + 2)
+                if end_c == -1:
+                    return None
+                out.append(" ")
+                i = end_c + 2
+                continue
+            if ch == "/":
+                smode = _prev_slash_mode()
+                if smode == "ambiguous":
+                    nl_pos = source.find("\n", i + 1)
+                    rest_line = source[i + 1 : n if nl_pos == -1 else nl_pos]
+                    if any(c in rest_line for c in ("/", "'", '"', "`")):
+                        return None
+                elif smode == "regex":
+                    j = i + 1
+                    in_cls = False
+                    closed_rx = False
+                    while j < n:
+                        rc = source[j]
+                        if rc == "\n":
+                            return None
+                        if rc == "\\":
+                            if j + 1 >= n:
+                                return None
+                            j += 2
+                            continue
+                        if rc == "[":
+                            in_cls = True
+                            j += 1
+                            continue
+                        if rc == "]" and in_cls:
+                            in_cls = False
+                            j += 1
+                            continue
+                        if rc == "/" and not in_cls:
+                            closed_rx = True
+                            j += 1
+                            break
+                        j += 1
+                    if not closed_rx:
+                        return None
+                    while j < n and source[j].isalpha():
+                        j += 1
+                    out.append(" __REGEX__ ")
+                    i = j
+                    continue
+            if ch in ("'", '"'):
+                q = ch
+                j = i + 1
+                buf: List[str] = []
+                closed_s = False
+                while j < n:
+                    sc = source[j]
+                    if sc == "\n":
+                        return None
+                    if sc == "\\":
+                        if j + 1 >= n:
+                            return None
+                        nxt = source[j + 1]
+                        if nxt == "\n":
+                            j += 2
+                            continue
+                        buf.append("\\")
+                        buf.append(nxt)
+                        j += 2
+                        continue
+                    if sc == q:
+                        closed_s = True
+                        j += 1
+                        break
+                    buf.append(sc)
+                    j += 1
+                if not closed_s:
+                    return None
+                tok = f"__STR_{str_counter}__"
+                str_counter += 1
+                strings[tok] = "".join(buf)
+                out.append(f" {tok} ")
+                i = j
+                continue
+            if ch == "`":
+                nxt_pos = _consume_template_body(i + 1)
+                if nxt_pos is None:
+                    return None
+                i = nxt_pos
+                continue
+            if ch == "{":
+                if template_brace_depths:
+                    template_brace_depths[-1] += 1
+                else:
+                    brace_depth += 1
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "}":
+                if template_brace_depths:
+                    if template_brace_depths[-1] == 0:
+                        template_brace_depths.pop()
+                        out.append(" ) ")
+                        nxt_pos = _consume_template_body(i + 1)
+                        if nxt_pos is None:
+                            return None
+                        i = nxt_pos
+                        continue
+                    template_brace_depths[-1] -= 1
+                else:
+                    brace_depth -= 1
+                    if brace_depth < 0:
+                        return None
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth -= 1
+                if paren_depth < 0:
+                    return None
+            elif ch == "[":
+                bracket_depth += 1
+            elif ch == "]":
+                bracket_depth -= 1
+                if bracket_depth < 0:
+                    return None
+            out.append(ch)
+            i += 1
+
+        if template_brace_depths or brace_depth != 0 or paren_depth != 0 or bracket_depth != 0:
+            return None
+        return "".join(out), strings
+
+    @classmethod
+    def _classify_module_spec(cls, mod_val: str) -> str:
+        """Returns 'fs', 'safe', or '' (rejected) under a strict read-only module allowlist."""
+        if not mod_val or "\\" in mod_val:
+            return ""
+        trimmed = mod_val.strip()
+        if cls.LOCAL_JSON_MOD_RE.match(trimmed):
+            return "safe"
+        low = trimmed.lower()
+        base = low[5:] if low.startswith("node:") else low
+        if base in cls.FS_MODULES:
+            return "fs"
+        if base in cls.SAFE_BUILTIN_MODULES:
+            return "safe"
+        return ""
+
+    @classmethod
+    def _parse_safe_fs_destructure(cls, brace_body: str, *, sep: str) -> Optional[List[str]]:
+        """
+        Validates a flat `{ a, b: alias }` (sep=':') or `{ a, b as alias }` (sep='as') destructuring
+        against `SAFE_FS_MEMBERS`. Rejects computed keys, nested braces, defaults, and rest spread.
+        Returns alias names bound to `.promises` (which themselves must be tracked as `fs` handles).
+        """
+        if any(c in brace_body for c in ("{", "}", "[", "]", "...")):
+            return None
+        promises_aliases: List[str] = []
+        for raw_item in brace_body.split(","):
+            item = raw_item.strip()
+            if not item:
+                continue
+            if "=" in item:
+                return None
+            if sep == ":":
+                if ":" in item:
+                    orig, alias = [p.strip() for p in item.split(":", 1)]
+                else:
+                    orig, alias = item, item
+            else:
+                m_as = re.fullmatch(r"([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)", item)
+                if m_as:
+                    orig, alias = m_as.group(1), m_as.group(2)
+                else:
+                    orig, alias = item, item
+            if not cls.IDENT_RE.match(orig) or not cls.IDENT_RE.match(alias):
+                return None
+            if orig not in cls.SAFE_FS_MEMBERS:
+                return None
+            if orig in ("promises", "default"):
+                promises_aliases.append(alias)
+        return promises_aliases
+
+    @classmethod
+    def is_readonly_snippet(cls, source: str) -> bool:
+        """
+        Fail-closed read-only classifier for inline `node -e` / `bun -e` inspection snippets.
+        Uses strict allowlists for modules (`SAFE_BUILTIN_MODULES` + `.json`), `fs` handle members
+        (`SAFE_FS_MEMBERS`), `Bun` / `Bun.file` members, and `process` members.
+        """
+        scanned = cls.scan_js_snippet(source)
+        if scanned is None:
+            return False
+        code_text, strings = scanned
+        if "\\u" in code_text or "\\x" in code_text:
+            return False
+        if cls.FORBIDDEN_GLOBAL_OR_REFLECT_RE.search(code_text):
+            return False
+        if cls.MUTATING_IDENT_RE.search(code_text):
+            return False
+        # Reject computed / non-integer bracket property reads (e.g. `(()=>{})[c]`, `f["write"+"FileSync"]`)
+        for m_br in re.finditer(r"(\b[A-Za-z_$][A-Za-z0-9_$]*|[)\]])\s*\[", code_text):
+            if m_br.group(1) in cls.REGEX_PRECEDING_KEYWORDS:
+                continue
+            if not re.match(r"\s*\d+\s*\]", code_text[m_br.end() :]):
+                return False
+
+        fs_vars: set[str] = set()
+        fs_decl_spans: List[Tuple[int, int]] = []
+        bun_file_vars: set[str] = set()
+        bun_decl_spans: List[Tuple[int, int]] = []
+
+        def _register_fs_destructure(body: str, base_off: int, sep: str = ":") -> bool:
+            p_aliases = cls._parse_safe_fs_destructure(body, sep=sep)
+            if p_aliases is None:
+                return False
+            for pa in p_aliases:
+                fs_vars.add(pa)
+                for m_pa in re.finditer(rf"\b{re.escape(pa)}\b", body):
+                    fs_decl_spans.append((base_off + m_pa.start(), base_off + m_pa.end()))
+            return True
+
+        # 1. Validate EVERY `require` token (no aliasing, no member require, strict module allowlist)
+        for m_req in cls.REQUIRE_WORD_RE.finditer(code_text):
+            before = code_text[: m_req.start()].rstrip()
+            if before.endswith("."):
+                return False
+            tail = code_text[m_req.end() :]
+            m_arg = re.match(r"\s*\(\s*(__STR_\d+__)\s*\)", tail)
+            if not m_arg:
+                return False
+            mod_kind = cls._classify_module_spec(strings.get(m_arg.group(1), ""))
+            if not mod_kind:
+                return False
+            if mod_kind == "fs":
+                after_call = tail[m_arg.end() :]
+                # Case A: direct member chain `require("fs").readFileSync(...)` or `require("fs").promises.readFile(...)`
+                m_chain = re.match(r"\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)", after_call)
+                if m_chain:
+                    mem = m_chain.group(1)
+                    if mem not in cls.SAFE_FS_MEMBERS:
+                        return False
+                    after_mem = after_call[m_chain.end() :]
+                    if mem in ("promises", "default"):
+                        m_chain2 = re.match(r"\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)", after_mem)
+                        if m_chain2:
+                            if m_chain2.group(1) not in cls.SAFE_FS_MEMBERS or m_chain2.group(1) in ("promises", "default"):
+                                return False
+                            continue
+                        m_bind_p = re.search(r"(?:^|[;,\n])\s*(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*$", before)
+                        if m_bind_p:
+                            fs_vars.add(m_bind_p.group(1))
+                            fs_decl_spans.append((m_bind_p.start(1), m_bind_p.end(1)))
+                            continue
+                        return False
+                    continue
+                # Case B: `const fs = require("fs")`
+                m_bind = re.search(r"(?:^|[;,\n])\s*(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*$", before)
+                if m_bind:
+                    fs_vars.add(m_bind.group(1))
+                    fs_decl_spans.append((m_bind.start(1), m_bind.end(1)))
+                    continue
+                # Case C: `const { readFileSync, promises: p } = require("fs")`
+                m_destr = re.search(r"(?:^|[;,\n])\s*(?:const|let|var)\s*\{([^{}]*)\}\s*=\s*$", before)
+                if m_destr:
+                    if not _register_fs_destructure(m_destr.group(1), m_destr.start(1), sep=":"):
+                        return False
+                    continue
+                return False
+
+        # 2. Validate EVERY dynamic `import(...)`
+        for m_dimp in cls.DYNAMIC_IMPORT_RE.finditer(code_text):
+            before = code_text[: m_dimp.start()].rstrip()
+            tail = code_text[m_dimp.end() :]
+            m_arg = re.match(r"\s*(__STR_\d+__)\s*\)", tail)
+            if not m_arg:
+                return False
+            mod_kind = cls._classify_module_spec(strings.get(m_arg.group(1), ""))
+            if not mod_kind:
+                return False
+            if mod_kind == "fs":
+                after_call = tail[m_arg.end() :]
+                # Case A: `const fsp = await import("node:fs/promises")`
+                m_bind = re.search(
+                    r"(?:^|[;,\n])\s*(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s*$",
+                    before,
+                )
+                if m_bind:
+                    fs_vars.add(m_bind.group(1))
+                    fs_decl_spans.append((m_bind.start(1), m_bind.end(1)))
+                    continue
+                # Case B: `const { readFile } = await import("node:fs/promises")`
+                m_destr = re.search(
+                    r"(?:^|[;,\n])\s*(?:const|let|var)\s*\{([^{}]*)\}\s*=\s*await\s*$",
+                    before,
+                )
+                if m_destr:
+                    if not _register_fs_destructure(m_destr.group(1), m_destr.start(1), sep=":"):
+                        return False
+                    continue
+                # Case C: `import("node:fs/promises").then(m => ...)` or `.then(({ readFile }) => ...)`
+                m_then_id = re.match(r"\s*\.\s*then\s*\(\s*(?:async\s+)?\(?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)?\s*=>", after_call)
+                if m_then_id:
+                    fs_vars.add(m_then_id.group(1))
+                    abs_off = m_dimp.end() + m_arg.end()
+                    fs_decl_spans.append((abs_off + m_then_id.start(1), abs_off + m_then_id.end(1)))
+                    continue
+                m_then_d = re.match(r"\s*\.\s*then\s*\(\s*(?:async\s+)?\(\s*\{([^{}]*)\}\s*\)\s*=>", after_call)
+                if m_then_d:
+                    abs_off = m_dimp.end() + m_arg.end() + m_then_d.start(1)
+                    if not _register_fs_destructure(m_then_d.group(1), abs_off, sep=":"):
+                        return False
+                    continue
+                return False
+
+        # 3. Validate static ESM `import` statements
+        for m_bare in cls.BARE_IMPORT_STMT_RE.finditer(code_text):
+            if not cls._classify_module_spec(strings.get(m_bare.group(1), "")):
+                return False
+        for m_imp in cls.STATIC_IMPORT_STMT_RE.finditer(code_text):
+            spec_str = strings.get(m_imp.group(2), "")
+            mod_kind = cls._classify_module_spec(spec_str)
+            if not mod_kind:
+                return False
+            if mod_kind == "fs":
+                clause = m_imp.group(1).strip()
+                clause_base = m_imp.start(1)
+                m_ns = re.fullmatch(r"\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)", clause)
+                if m_ns:
+                    fs_vars.add(m_ns.group(1))
+                    off = m_imp.group(1).find(m_ns.group(1))
+                    fs_decl_spans.append((clause_base + off, clause_base + off + len(m_ns.group(1))))
+                    continue
+                m_def = re.fullmatch(r"([A-Za-z_$][A-Za-z0-9_$]*)", clause)
+                if m_def:
+                    fs_vars.add(m_def.group(1))
+                    off = m_imp.group(1).find(m_def.group(1))
+                    fs_decl_spans.append((clause_base + off, clause_base + off + len(m_def.group(1))))
+                    continue
+                m_named = re.fullmatch(r"(?:([A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*)?\{([^{}]*)\}", clause)
+                if m_named:
+                    if m_named.group(1):
+                        fs_vars.add(m_named.group(1))
+                        off = m_imp.group(1).find(m_named.group(1))
+                        fs_decl_spans.append((clause_base + off, clause_base + off + len(m_named.group(1))))
+                    brace_off = m_imp.group(1).find(m_named.group(2))
+                    if not _register_fs_destructure(m_named.group(2), clause_base + brace_off, sep="as"):
+                        return False
+                    continue
+                return False
+
+        # 4. Enforce strict read-only member access on all tracked `fs` handles (with fixed-point alias propagation for `.promises`/`.default`)
+        checked_fs_vars: set[str] = set()
+        while fs_vars - checked_fs_vars:
+            for vname in sorted(fs_vars - checked_fs_vars):
+                checked_fs_vars.add(vname)
+                for m_v in re.finditer(rf"(?<![.\w$])\b{re.escape(vname)}\b", code_text):
+                    if any(ds <= m_v.start() and m_v.end() <= de for ds, de in fs_decl_spans):
+                        continue
+                    after = code_text[m_v.end() :]
+                    m_mem = re.match(r"\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)", after)
+                    if m_mem:
+                        mem = m_mem.group(1)
+                        if mem not in cls.SAFE_FS_MEMBERS:
+                            return False
+                        if mem in ("promises", "default"):
+                            after_p = after[m_mem.end() :]
+                            m_mem2 = re.match(r"\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)", after_p)
+                            if not m_mem2:
+                                before_v = code_text[: m_v.start()].rstrip()
+                                m_bp = re.search(r"(?:^|[;,\n])\s*(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*$", before_v)
+                                if m_bp:
+                                    fs_vars.add(m_bp.group(1))
+                                    fs_decl_spans.append((m_bp.start(1), m_bp.end(1)))
+                                else:
+                                    m_bpd = re.search(r"(?:^|[;,\n])\s*(?:const|let|var)\s*\{([^{}]*)\}\s*=\s*$", before_v)
+                                    if m_bpd and _register_fs_destructure(m_bpd.group(1), m_bpd.start(1), sep=":"):
+                                        continue
+                                    return False
+                            elif m_mem2.group(1) not in cls.SAFE_FS_MEMBERS or m_mem2.group(1) in ("promises", "default"):
+                                return False
+                        continue
+                    before_v = code_text[: m_v.start()].rstrip()
+                    m_vd = re.search(r"(?:^|[;,\n])\s*(?:const|let|var)\s*\{([^{}]*)\}\s*=\s*$", before_v)
+                    if m_vd:
+                        if not _register_fs_destructure(m_vd.group(1), m_vd.start(1), sep=":"):
+                            return False
+                        continue
+                    return False
+
+        # 5. Enforce strict read-only member access on `Bun` & `Bun.file(...)`
+        for m_bun in re.finditer(r"(?<![.\w$])\bBun\b", code_text):
+            after = code_text[m_bun.end() :]
+            m_bmem = re.match(r"\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)", after)
+            if not m_bmem or m_bmem.group(1) not in cls.SAFE_BUN_ROOT_MEMBERS:
+                return False
+            if m_bmem.group(1) == "file":
+                open_p = m_bun.end() + m_bmem.end()
+                while open_p < len(code_text) and code_text[open_p].isspace():
+                    open_p += 1
+                close_p: Optional[int] = None
+                if open_p < len(code_text) and code_text[open_p] == "(":
+                    p_depth = 0
+                    pi = open_p
+                    while pi < len(code_text):
+                        if code_text[pi] == "(":
+                            p_depth += 1
+                        elif code_text[pi] == ")":
+                            p_depth -= 1
+                            if p_depth == 0:
+                                close_p = pi + 1
+                                break
+                        pi += 1
+                if close_p is None:
+                    return False
+                after_bf = code_text[close_p:]
+                m_bf_mem = re.match(r"\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)", after_bf)
+                if m_bf_mem:
+                    if m_bf_mem.group(1) not in cls.SAFE_BUN_FILE_MEMBERS:
+                        return False
+                    continue
+                before_b = code_text[: m_bun.start()].rstrip()
+                m_bbind = re.search(r"(?:^|[;,\n])\s*(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*$", before_b)
+                if m_bbind:
+                    bun_file_vars.add(m_bbind.group(1))
+                    bun_decl_spans.append((m_bbind.start(1), m_bbind.end(1)))
+                    continue
+                return False
+
+        for bv in sorted(bun_file_vars):
+            for m_bv in re.finditer(rf"(?<![.\w$])\b{re.escape(bv)}\b", code_text):
+                if any(ds <= m_bv.start() and m_bv.end() <= de for ds, de in bun_decl_spans):
+                    continue
+                m_bm = re.match(r"\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)", code_text[m_bv.end() :])
+                if not m_bm or m_bm.group(1) not in cls.SAFE_BUN_FILE_MEMBERS:
+                    return False
+
+        # 6. Enforce strict read-only member access on `process`
+        for m_proc in re.finditer(r"(?<![.\w$])\bprocess\b", code_text):
+            m_pmem = re.match(r"\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)", code_text[m_proc.end() :])
+            if not m_pmem or m_pmem.group(1) not in cls.SAFE_PROCESS_MEMBERS:
+                return False
+
+        # 7. Defense-in-depth check on short write/delete calls (permitting only `process.stdout/stderr.write(`)
+        check_code = cls.STDOUT_WRITE_RE.sub("process._ro_write(", code_text)
+        if cls.MUTATING_SHORT_CALL_RE.search(check_code):
+            return False
+        return True
+
+    @classmethod
+    def try_extract_standalone_js_eval(cls, seg: str) -> Optional[List[str]]:
+        """Extracts inline `node`/`nodejs`/`bun` `-e`/`-p`/`--eval`/`--print` source(s) if shell-safe, else None."""
+        seg_no_comments = _strip_unquoted_shell_comments(seg)
+        if _segment_has_unquoted_redirection_or_subst(seg_no_comments) or cls.DANGEROUS_ENV_RE.search(seg_no_comments):
+            return None
+        seg_clean = _strip_benign_fd_null_redirections(seg_no_comments)
+
+        tokens: List[Tuple[str, str, Optional[str], Optional[str]]] = []
+        i = 0
+        n = len(seg_clean)
+        while i < n:
+            while i < n and seg_clean[i].isspace():
+                i += 1
+            if i >= n or seg_clean[i] == "#":
+                break
+            raw_parts: List[str] = []
+            win_parts: List[str] = []
+            win_valid = True
+            prefix_bare: List[str] = []
+            saw_quote = False
+            quote_kinds: set[str] = set()
+            while i < n and not seg_clean[i].isspace():
+                ch = seg_clean[i]
+                if ch == "'":
+                    saw_quote = True
+                    quote_kinds.add("sq")
+                    j = seg_clean.find("'", i + 1)
+                    if j == -1:
+                        return None
+                    piece = seg_clean[i + 1 : j]
+                    raw_parts.append(piece)
+                    win_parts.append(piece)
+                    i = j + 1
+                elif ch == '"':
+                    saw_quote = True
+                    quote_kinds.add("dq")
+                    j = i + 1
+                    buf: List[str] = []
+                    closed = False
+                    while j < n:
+                        if seg_clean[j] == "\\" and j + 1 < n:
+                            buf.append(seg_clean[j : j + 2])
+                            j += 2
+                            continue
+                        if seg_clean[j] == '"':
+                            closed = True
+                            i = j + 1
+                            break
+                        buf.append(seg_clean[j])
+                        j += 1
+                    if not closed:
+                        return None
+                    raw_dq = "".join(buf)
+                    dec = _unescape_safe_dq_py(raw_dq)
+                    if dec is None:
+                        return None
+                    raw_parts.append(dec)
+                    dec_win = cls._unescape_win_dq(raw_dq)
+                    if dec_win is None:
+                        win_valid = False
+                    else:
+                        win_parts.append(dec_win)
+                elif ch == "\\":
+                    if i + 1 >= n:
+                        return None
+                    quote_kinds.add("esc")
+                    raw_parts.append(seg_clean[i + 1])
+                    win_parts.append(seg_clean[i + 1])
+                    if not saw_quote:
+                        prefix_bare.append(seg_clean[i + 1])
+                    i += 2
+                elif ch == "$":
+                    return None
+                elif ch in "|&;()<>`":
+                    return None
+                else:
+                    quote_kinds.add("bare")
+                    raw_parts.append(ch)
+                    win_parts.append(ch)
+                    if not saw_quote:
+                        prefix_bare.append(ch)
+                    i += 1
+            kind = "sq" if quote_kinds == {"sq"} else ("dq" if quote_kinds == {"dq"} else ("mixed" if saw_quote else "bare"))
+            tokens.append((
+                kind,
+                "".join(raw_parts),
+                "".join(win_parts) if win_valid else None,
+                "".join(prefix_bare) if saw_quote else None,
+            ))
+
+        if not tokens:
+            return None
+        idx = 0
+        while idx < len(tokens):
+            _k, tok, _wt, _pb = tokens[idx]
+            if cls.SAFE_ENV_ASSIGN_RE.match(tok) or tok in ("command", "env", "nice", "nohup", "time"):
+                idx += 1
+                continue
+            break
+        if idx >= len(tokens):
+            return None
+        interp_raw = tokens[idx][1]
+        if ("/" in interp_raw or "\\" in interp_raw) and not interp_raw.startswith(cls.TRUSTED_INTERP_PREFIXES):
+            return None
+        interp_base = interp_raw.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if interp_base not in ("node", "nodejs", "bun", "node.exe", "nodejs.exe", "bun.exe"):
+            return None
+        idx += 1
+
+        def _trailing_args_safe(start_idx: int) -> bool:
+            for tk in tokens[start_idx:]:
+                val = tk[1]
+                if val == "--":
+                    return True
+                if val.startswith("-"):
+                    return False
+            return True
+
+        def _emit_cands(code_s: str, win_s: Optional[str], kind_s: str) -> Optional[List[str]]:
+            if not code_s:
+                return None
+            if kind_s in ("dq", "mixed"):
+                if win_s is None:
+                    return None
+                if win_s != code_s:
+                    return [code_s, win_s]
+            return [code_s]
+
+        while idx < len(tokens):
+            kind, opt, win_opt, bare_pref = tokens[idx]
+            if opt in ("-e", "-p", "-pe", "-ep", "--eval", "--print"):
+                if idx + 1 >= len(tokens):
+                    return None
+                code_kind, code_str, win_code_str, _ = tokens[idx + 1]
+                if code_kind not in ("sq", "dq"):
+                    return None
+                if not _trailing_args_safe(idx + 2):
+                    return None
+                return _emit_cands(code_str, win_code_str, code_kind)
+            if opt.startswith(("--eval=", "--print=")):
+                if kind not in ("mixed", "sq", "dq"):
+                    return None
+                eq_idx = opt.find("=")
+                code_str = opt[eq_idx + 1 :]
+                win_code_str = win_opt[win_opt.find("=") + 1 :] if (win_opt is not None and "=" in win_opt) else None
+                if not _trailing_args_safe(idx + 1):
+                    return None
+                return _emit_cands(code_str, win_code_str, kind)
+            if kind == "mixed" and bare_pref in ("-e", "-p", "-pe", "-ep"):
+                code_str = opt[len(bare_pref) :]
+                win_code_str = win_opt[len(bare_pref) :] if win_opt is not None else None
+                if not _trailing_args_safe(idx + 1):
+                    return None
+                return _emit_cands(code_str, win_code_str, kind)
+            if opt == "--input-type" and idx + 1 < len(tokens) and tokens[idx + 1][1] in ("module", "commonjs"):
+                idx += 2
+                continue
+            if opt in cls.SAFE_CLI_FLAGS:
+                idx += 1
+                continue
+            return None
+        return None
+
+    @classmethod
+    def scrub_readonly_invocations(cls, cmd: str) -> str:
+        """
+        Replaces standalone top-level read-only `node -e` / `bun -e` (and `-p`/`--eval`/`--print`)
+        segments with `__RO_JS__` for Stop Gate transcript classification. Fails closed when
+        dangerous JS env vars appear anywhere in `cmd`, on piped-into interpreters (`... | node`),
+        command substitutions (`$(...)` / backticks), or subshells (`(...)`).
+        """
+        if not cls.EVAL_HINT_RE.search(cmd) or cls.DANGEROUS_ENV_RE.search(cmd):
+            return cmd
+        out_chunks: List[str] = []
+        seg_start = 0
+        i = 0
+        n = len(cmd)
+        qmode = ""
+        paren_depth = 0
+        dq_subst_depth = 0
+        in_backtick = False
+        preceded_by_pipe = False
+
+        def _process_seg(seg_text: str, from_pipe: bool) -> str:
+            if from_pipe or paren_depth > 0 or dq_subst_depth > 0 or in_backtick or not cls.EVAL_HINT_RE.search(seg_text):
+                return seg_text
+            js_cands = cls.try_extract_standalone_js_eval(seg_text)
+            if js_cands and all(cls.is_readonly_snippet(c) for c in js_cands):
+                leading_ws = seg_text[: len(seg_text) - len(seg_text.lstrip())]
+                trailing_ws = seg_text[len(seg_text.rstrip()) :]
+                return f"{leading_ws}__RO_JS__{trailing_ws}"
+            return seg_text
+
+        while i < n:
+            ch = cmd[i]
+            if not qmode:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
+                    nl = cmd.find("\n", i + 1)
+                    i = n if nl == -1 else nl
+                    continue
+                if ch == "`":
+                    in_backtick = not in_backtick
+                    i += 1
+                    continue
+                if ch in ("'", '"'):
+                    qmode = ch
+                    i += 1
+                    continue
+                if ch == "(":
+                    paren_depth += 1
+                    i += 1
+                    continue
+                if ch == ")":
+                    paren_depth = max(0, paren_depth - 1)
+                    i += 1
+                    continue
+                if paren_depth == 0 and not in_backtick:
+                    if ch in (";", "\n"):
+                        out_chunks.append(_process_seg(cmd[seg_start:i], preceded_by_pipe))
+                        out_chunks.append(ch)
+                        i += 1
+                        seg_start = i
+                        preceded_by_pipe = False
+                        continue
+                    if cmd[i : i + 2] in ("&&", "||"):
+                        out_chunks.append(_process_seg(cmd[seg_start:i], preceded_by_pipe))
+                        out_chunks.append(cmd[i : i + 2])
+                        i += 2
+                        seg_start = i
+                        preceded_by_pipe = False
+                        continue
+                    if ch == "|":
+                        out_chunks.append(_process_seg(cmd[seg_start:i], preceded_by_pipe))
+                        out_chunks.append(ch)
+                        i += 1
+                        seg_start = i
+                        preceded_by_pipe = True
+                        continue
+                i += 1
+            elif qmode == "'":
+                if ch == "'":
+                    qmode = ""
+                i += 1
+            else:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == "$" and i + 1 < n and cmd[i + 1] == "(":
+                    dq_subst_depth += 1
+                    i += 2
+                    continue
+                if ch == "(" and dq_subst_depth > 0:
+                    dq_subst_depth += 1
+                    i += 1
+                    continue
+                if ch == ")" and dq_subst_depth > 0:
+                    dq_subst_depth -= 1
+                    i += 1
+                    continue
+                if ch == '"' and dq_subst_depth == 0:
+                    qmode = ""
+                i += 1
+
+        out_chunks.append(_process_seg(cmd[seg_start:], preceded_by_pipe))
+        return "".join(out_chunks)
+
+
+def _shell_has_unquoted_mutation(sub_cmd: str, *, allow_readonly_js_eval: bool = False) -> bool:
     if _FlightShellClassifier.inspect_sed_write(sub_cmd)[0]:
         return True
     if _FlightShellClassifier.inspect_py_tool_write(sub_cmd)[0]:
@@ -3561,18 +4584,26 @@ def _shell_has_unquoted_mutation(sub_cmd: str) -> bool:
     scrubbed = _QUOTED_SPAN_RE.sub('"__QUOTED__"', _strip_benign_fd_null_redirections(expanded))
     if "$'" in scrubbed:
         return True
-    if not _SHELL_MUTATION_INDICATOR_RE.search(scrubbed):
+    has_indicator = bool(_SHELL_MUTATION_INDICATOR_RE.search(scrubbed)) or _JsEvalInspector.has_node_bun_eval_or_preload_flag(expanded)
+    if not has_indicator:
         return False
-    if "python" in sub_cmd.lower():
-        ro_scrubbed, _unverified, _mut_srcs = _scrub_verified_readonly_python_invocations(sub_cmd)
-        if ro_scrubbed != sub_cmd:
-            exp_ro = _unquote_single_tokens(_strip_unquoted_shell_comments(ro_scrubbed))
-            if _FlightShellClassifier._has_unquoted_ansi_c_quote(exp_ro):
-                return True
-            scrubbed_ro = _QUOTED_SPAN_RE.sub('"__QUOTED__"', _strip_benign_fd_null_redirections(exp_ro))
-            if "$'" in scrubbed_ro:
-                return True
-            return bool(_SHELL_MUTATION_INDICATOR_RE.search(scrubbed_ro))
+    work_cmd = sub_cmd
+    if "python" in work_cmd.lower():
+        ro_scrubbed, _unverified, _mut_srcs = _scrub_verified_readonly_python_invocations(work_cmd)
+        if ro_scrubbed != work_cmd:
+            work_cmd = ro_scrubbed
+    if allow_readonly_js_eval and _JsEvalInspector.EVAL_HINT_RE.search(work_cmd):
+        js_scrubbed = _JsEvalInspector.scrub_readonly_invocations(work_cmd)
+        if js_scrubbed != work_cmd:
+            work_cmd = js_scrubbed
+    if work_cmd != sub_cmd:
+        exp_ro = _unquote_single_tokens(_strip_unquoted_shell_comments(work_cmd))
+        if _FlightShellClassifier._has_unquoted_ansi_c_quote(exp_ro):
+            return True
+        scrubbed_ro = _QUOTED_SPAN_RE.sub('"__QUOTED__"', _strip_benign_fd_null_redirections(exp_ro))
+        if "$'" in scrubbed_ro:
+            return True
+        return bool(_SHELL_MUTATION_INDICATOR_RE.search(scrubbed_ro)) or _JsEvalInspector.has_node_bun_eval_or_preload_flag(exp_ro)
     return True
 
 
@@ -3632,6 +4663,154 @@ class _FlightShellClassifier:
         "--unbuffered", "--null-data", "--sandbox", "--follow-symlinks",
         "--debug", "--help", "--version",
     })
+    _UNPINNED_RUNNER_HINT_TOKENS = ("npx", "bunx", "pnpm", "yarn", "npm", "bun", "uvx", "uv", "pipx")
+    _UNPINNED_LEADING_VAL_FLAGS = frozenset({
+        "--dir", "-C", "--prefix", "--directory", "--python", "--cwd",
+        "--cache", "--cache-dir", "--registry", "--loglevel",
+        "--userconfig", "--globalconfig", "--config-file", "--project",
+    })
+    _UNPINNED_NPM_SKIP_VAL_OPTS = frozenset({
+        "-c", "--call", "--shell", "--script-shell", "--cache", "--cache-dir",
+        "--userconfig", "--globalconfig", "--prefix", "--cwd", "--dir", "--directory",
+        "-C", "--workspace", "-w", "--registry", "--loglevel",
+    })
+    _UNPINNED_PY_SKIP_VAL_OPTS = frozenset({
+        "-p", "--python", "--index-url", "--extra-index-url", "--default-index",
+        "--find-links", "-f", "--directory", "-C", "--project", "--cache-dir", "--config-file",
+    })
+    _UNPINNED_NPM_BOOL_FLAGS = frozenset({"-y", "--yes", "-q", "--quiet", "--no", "--ignore-existing", "--offline", "--prefer-offline"})
+    _UNPINNED_PY_BOOL_FLAGS = frozenset({"-q", "--quiet", "-v", "--verbose", "--isolated", "--refresh", "--prerelease", "--no-cache"})
+
+    @classmethod
+    def _inspect_runner_argv_unpinned(cls, runner: str, kind: str, raw_tokens: List[str]) -> Optional[str]:
+        if not raw_tokens:
+            return None
+        if kind == "npm":
+            pkg_specs: List[str] = []
+            first_pos: Optional[str] = None
+            saw_no_install_before_pos = False
+            saw_unknown_flag = False
+            idx = 0
+            while idx < len(raw_tokens):
+                tok = raw_tokens[idx]
+                if tok == "--":
+                    if idx + 1 < len(raw_tokens) and first_pos is None:
+                        first_pos = raw_tokens[idx + 1]
+                    break
+                if tok in ("-h", "--help", "-v", "--version"):
+                    return None
+                if tok == "--no-install" and runner in ("npx", "npm exec", "npm x"):
+                    saw_no_install_before_pos = True
+                    idx += 1
+                    continue
+                if tok in ("-p", "--package"):
+                    val = raw_tokens[idx + 1] if idx + 1 < len(raw_tokens) else ""
+                    pkg_specs.append(val)
+                    idx += 2
+                    continue
+                if tok.startswith("--package="):
+                    pkg_specs.append(tok.split("=", 1)[1])
+                    idx += 1
+                    continue
+                if tok.startswith("-p") and len(tok) > 2 and not tok.startswith("--"):
+                    pkg_specs.append(tok[2:])
+                    idx += 1
+                    continue
+                if tok in cls._UNPINNED_NPM_SKIP_VAL_OPTS:
+                    idx += 2
+                    continue
+                if any(tok.startswith(opt + "=") for opt in cls._UNPINNED_NPM_SKIP_VAL_OPTS):
+                    idx += 1
+                    continue
+                if tok in cls._UNPINNED_NPM_BOOL_FLAGS:
+                    idx += 1
+                    continue
+                if tok.startswith("-"):
+                    saw_unknown_flag = True
+                    idx += 1
+                    continue
+                if saw_unknown_flag:
+                    saw_unknown_flag = False
+                    if _is_pinned_npm_spec(tok) and idx + 1 < len(raw_tokens) and not raw_tokens[idx + 1].startswith("-"):
+                        pkg_specs.append(tok)
+                        idx += 1
+                        continue
+                first_pos = tok
+                break
+            non_empty_specs = [s for s in pkg_specs if s.strip()]
+            targets = list(pkg_specs)
+            if first_pos and not non_empty_specs:
+                targets.append(first_pos)
+            if saw_no_install_before_pos and not any("@latest" in t.lower() for t in targets):
+                return None
+            if any(not _is_pinned_npm_spec(t) for t in targets):
+                return (
+                    f"Executing unpinned package via `{runner}` without an exact `pkg@X.Y.Z` version "
+                    "(or `--no-install`) violates supply-chain pinning rules (GEMINI.md Rule 12)."
+                )
+            return None
+
+        py_specs: List[str] = []
+        has_non_empty_from = False
+        first_py: Optional[str] = None
+        saw_unknown_flag = False
+        idx = 0
+        while idx < len(raw_tokens):
+            tok = raw_tokens[idx]
+            if tok == "--":
+                if idx + 1 < len(raw_tokens) and first_py is None:
+                    first_py = raw_tokens[idx + 1]
+                break
+            if tok in ("-h", "--help", "-V", "--version", "--offline", "--no-index"):
+                return None
+            if tok in ("--from", "--with", "-w"):
+                val = raw_tokens[idx + 1] if idx + 1 < len(raw_tokens) else ""
+                if tok == "--from" and val.strip():
+                    has_non_empty_from = True
+                py_specs.append(val)
+                idx += 2
+                continue
+            if tok.startswith(("--from=", "--with=", "-w=")):
+                val = tok.split("=", 1)[1]
+                if tok.startswith("--from=") and val.strip():
+                    has_non_empty_from = True
+                py_specs.append(val)
+                idx += 1
+                continue
+            if tok.startswith("-w") and len(tok) > 2 and not tok.startswith("--"):
+                py_specs.append(tok[2:])
+                idx += 1
+                continue
+            if tok in cls._UNPINNED_PY_SKIP_VAL_OPTS:
+                idx += 2
+                continue
+            if any(tok.startswith(opt + "=") for opt in cls._UNPINNED_PY_SKIP_VAL_OPTS):
+                idx += 1
+                continue
+            if tok in cls._UNPINNED_PY_BOOL_FLAGS:
+                idx += 1
+                continue
+            if tok.startswith("-"):
+                saw_unknown_flag = True
+                idx += 1
+                continue
+            if saw_unknown_flag:
+                saw_unknown_flag = False
+                if _is_pinned_py_spec(tok) and idx + 1 < len(raw_tokens) and not raw_tokens[idx + 1].startswith("-"):
+                    py_specs.append(tok)
+                    idx += 1
+                    continue
+            first_py = tok
+            break
+        targets = list(py_specs)
+        if first_py and not has_non_empty_from:
+            targets.append(first_py)
+        if any(not _is_pinned_py_spec(t) for t in targets):
+            return (
+                f"Executing unpinned package via `{runner}` without an exact `pkg==X.Y.Z` version "
+                "violates supply-chain pinning rules (GEMINI.md Rule 12)."
+            )
+        return None
     _UNQUOTED_WIN_DRIVE_RE = re.compile(
         r"(?:^|(?<=[\s;|&()<>`'\"=,\[{}]))"
         r"(?:"

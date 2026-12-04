@@ -410,7 +410,7 @@ class TestAdr0018UpstreamTrackingAndNotices(unittest.TestCase):
         self.assertIsInstance(entry, dict)
         self.assertEqual(entry["repo"], "DeadInternetStudios/100x-engineer-skill")
         self.assertEqual(entry["track"], "release")
-        self.assertEqual(entry["last_synced_commit"], "v0.1.1")
+        self.assertEqual(entry["last_synced_commit"], "v0.1.5")
 
         # Fallback dictionary in guard/upstream.py must mirror seed identically
         with tempfile.TemporaryDirectory(prefix="plumbwork_adr0018_up_") as td:

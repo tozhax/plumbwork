@@ -430,9 +430,16 @@ class TestAdr0012RestrictedModelAllowlistSeam(_TempCase):
                     self.assertIn(expected_label, res.get("reason", ""))
                     self.assertNotIn("unmapped", res.get("reason", "").lower())
 
-            # Negative controls: Hydrogen, Argon, Opus, GPT-5.4, and unknown placeholders fail closed (force_ask).
+            # Negative controls: Fast-tier Hydrogen denies; unlisted flagships (Argon, Opus, GPT-5.4) and unknown placeholders force_ask.
+            res_hyd_ctrl = agy_hooks.handle_pre_tool_use(
+                {
+                    "modelName": "Gemini 4 Hydrogen (XHigh)",
+                    "effort": "xhigh",
+                    "toolCall": {"name": "edit_file", "args": {"Path": "skills/rustify/SKILL.md"}},
+                }
+            )
+            self.assertEqual(res_hyd_ctrl.get("decision"), "deny", res_hyd_ctrl)
             for payload in (
-                {"modelName": "Gemini 4 Hydrogen (XHigh)", "effort": "xhigh"},
                 {"modelName": "Gemini 4 Argon (High)", "effort": "high"},
                 {"modelName": "Claude Opus 5.5 (High)", "effort": "high"},
                 {"modelName": "GPT-5.4 (High)", "effort": "high"},
@@ -472,10 +479,10 @@ class TestAdr0012RestrictedModelAllowlistSeam(_TempCase):
                     "toolCall": {"name": "edit_file", "args": {"Path": "skills/rustify/SKILL.md"}},
                 }
             )
-            self.assertEqual(res_hyd.get("decision"), "force_ask", res_hyd)
+            self.assertEqual(res_hyd.get("decision"), "deny", res_hyd)
 
         # 2. Stale pre-upgrade host upstream_state.json holding retired Hydrogen is reconciled in memory
-        #    so Hydrogen is immediately blocked post-upgrade without waiting for upstream_watcher.
+        #    so Hydrogen is immediately denied post-upgrade without waiting for upstream_watcher.
         stale_state = {
             "last_audited_model": "Gemini 4 Hydrogen (XHigh)",
             "last_model_slug": "gemini-4-hydrogen-xhigh",
@@ -491,7 +498,7 @@ class TestAdr0012RestrictedModelAllowlistSeam(_TempCase):
                 "toolCall": {"name": "edit_file", "args": {"Path": "skills/rustify/SKILL.md"}},
             }
         )
-        self.assertEqual(res_post_upgrade.get("decision"), "force_ask", res_post_upgrade)
+        self.assertEqual(res_post_upgrade.get("decision"), "deny", res_post_upgrade)
 
     def test_seed_reconciliation_upgrades_retired_models_and_adds_rust_anything(self) -> None:
         seed = json.loads(
@@ -607,7 +614,7 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
             "#[expect(lint, reason = \"...\")]",
             "MSRV < 1.81",
             "approved_in",
-            "=5.0.2 --locked",
+            "=5.1.1 --locked",
             "binding end-state",
             "Port Bugs Included",
             "trend.stalled",
@@ -619,7 +626,7 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
         self.assertIsNotNone(re.search(r"(?<!\d)0%", skill_text))
         self.assertIsNotNone(re.search(r"3x\b[^\n]{0,60}\b50\b", skill_text))
 
-        # Canonical managed/dynamic runtime & rust-anything v5.0.2 patterns in managed-go-python.md
+        # Canonical managed/dynamic runtime & rust-anything v5.1.1 patterns in managed-go-python.md
         for absorbed in (
             "napi-rs",
             "wasm",
@@ -648,7 +655,7 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
             "kill switch",
             "catch_unwind",
             "post-lift reshape",
-            "=5.0.2 --locked",
+            "=5.1.1 --locked",
         ):
             self.assertIn(absorbed, managed_text)
         self.assertIsNotNone(re.search(r"(?<!\d)0%", managed_text))
@@ -768,7 +775,7 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
                 "repo": "erkamyaman/rust-anything",
                 "branch": "main",
                 "track": "release",
-                "last_synced_commit": "v5.0.2",
+                "last_synced_commit": "v5.1.1",
                 "target_skills": ["rustify", "rust-harden"],
             },
         )
@@ -797,7 +804,7 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
 
         def fake_fetch(url, user_agent="", timeout=10.0, max_bytes=10_000_000, deadline=None, headers=None):
             if "erkamyaman/rust-anything/releases/latest" in url or "erkamyaman/rust-anything-stale/releases/latest" in url:
-                return json.dumps({"tag_name": "v5.0.2", "name": "v5.0.2"})
+                return json.dumps({"tag_name": "v5.1.1", "name": "v5.1.1"})
             raise AssertionError(f"Unexpected URL: {url}")
 
         with mock.patch.dict(
@@ -808,11 +815,11 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
             with mock.patch("porter.net.safe_fetch_url", side_effect=fake_fetch):
                 rows = {r["name"]: r for r in bridge.check_repositories()}
 
-        self.assertEqual(rows["rust-anything"]["local_sha"], "v5.0.2")
-        self.assertEqual(rows["rust-anything"]["remote_sha"], "v5.0.2")
+        self.assertEqual(rows["rust-anything"]["local_sha"], "v5.1.1")
+        self.assertEqual(rows["rust-anything"]["remote_sha"], "v5.1.1")
         self.assertEqual(rows["rust-anything"]["status"], "Up-to-date")
         self.assertEqual(rows["rust-anything-stale"]["local_sha"], "v2.0.0")
-        self.assertEqual(rows["rust-anything-stale"]["remote_sha"], "v5.0.2")
+        self.assertEqual(rows["rust-anything-stale"]["remote_sha"], "v5.1.1")
         self.assertEqual(rows["rust-anything-stale"]["status"], "Updates Available")
 
     def test_check_skills_sh_seed_digest_parity_and_release_tracking(self) -> None:

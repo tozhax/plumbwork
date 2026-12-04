@@ -96,7 +96,11 @@ REMOTE_SCRIPT_PIPE_PAT = (
     + r"(?:(?:ba|z|da|k)?sh|python3?|node)\b)"
 )
 REMOTE_SCRIPT_PROCSUB_PAT = (
-    r"(?i:(?:" + _INTERP_PREFIX + r"(?:(?:ba|z|da|k)?sh|source)|\.)\s+<\(\s*(?:curl|wget)\b)"
+    r"(?i:(?:^|[\s;&|(`])(?:"
+    + _INTERP_PREFIX
+    + r"(?:(?:ba|z|da|k)?sh|source|eval|python3?|node)\b(?:\s+-[^\n;|&\"']{0,48}\s*|\s+)(?:[\"'][^\"'\n]{0,64})?(?:<\(|\$\(|`)"
+    r"|\.\s+<\()"
+    r"\s*(?:(?:/?[A-Za-z0-9._-]+/)+)?(?:curl|wget)\b)"
 )
 BYPASS_CLI_FLAG_PAT = r"(?i:(?:--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox)\b)"
 
@@ -112,13 +116,29 @@ _KNOWN_SECRET_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "GitHub token"),
     (re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b"), "Anthropic API key"),
     (re.compile(r"\bsk-proj-[A-Za-z0-9_-]{20,}\b"), "OpenAI project API key"),
+    (re.compile(r"\bsk-or-v1-[0-9a-fA-F]{40,}\b"), "OpenRouter API key"),
     (re.compile(r"\bsk-(?:live-|test-)?[A-Za-z0-9_-]{20,}\b"), "API secret key"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "Google API key"),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "AWS access key ID"),
     (re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"), "Slack token"),
+    (re.compile(r"\bxapp-[0-9]+-[A-Z0-9]+-[0-9]+-[A-Za-z0-9]{20,}\b"), "Slack app-level token"),
     (re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b"), "GitLab token"),
+    (re.compile(r"\bgl(?:ptt|dt)-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"), "GitLab trigger/deploy token"),
     (re.compile(r"\bnpm_[A-Za-z0-9]{20,}\b"), "npm token"),
     (re.compile(r"\bpypi-[A-Za-z0-9_-]{20,}\b"), "PyPI token"),
+    (re.compile(r"\bAGE-SECRET-KEY-1[0-9A-Z]{50,}\b"), "age private key"),
+    (re.compile(r"\bdckr_pat_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"), "Docker Hub token"),
+    (re.compile(r"\bntn_[0-9A-Za-z]{20,}\b"), "Notion token"),
+    (re.compile(r"\bpplx-[A-Za-z0-9]{20,}\b"), "Perplexity API key"),
+    (re.compile(r"\blin_api_[A-Za-z0-9]{20,}\b"), "Linear API key"),
+    (re.compile(r"\bPMAK-[0-9a-fA-F]{20,}-[0-9a-fA-F]{20,}\b"), "Postman API key"),
+    (re.compile(r"\bpul-[0-9a-fA-F]{32,}\b"), "Pulumi access token"),
+    (re.compile(r"\bsntrys_[A-Za-z0-9_=+/.-]{30,}(?![A-Za-z0-9_=+/.-])"), "Sentry auth token"),
+    (re.compile(r"\bsbp_[0-9a-fA-F]{32,}\b"), "Supabase access token"),
+    (re.compile(r"\bglsa_[A-Za-z0-9]{20,}_[0-9a-fA-F]{8}\b"), "Grafana service account token"),
+    (re.compile(r"\bdp\.(?:st|pt)\.(?:[A-Za-z0-9_-]+\.)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"), "Doppler token"),
+    (re.compile(r"\brubygems_[0-9a-fA-F]{32,}\b"), "RubyGems API key"),
+    (re.compile(r"\bNRAK-[A-Z0-9]{20,}\b"), "New Relic API key"),
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"), "PEM private key"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "JWT token"),
 )
@@ -1204,9 +1224,14 @@ def _extract_runner_and_specs_single(unwrapped: List[str]) -> Tuple[Optional[str
 
     def _skip_leading_flags(tokens: List[str], start: int) -> int:
         i = start
+        leading_val_flags = {
+            "--dir", "-C", "--prefix", "--directory", "--python", "--cwd",
+            "--cache", "--cache-dir", "--registry", "--loglevel",
+            "--userconfig", "--globalconfig", "--config-file", "--project",
+        }
         while i < len(tokens) and tokens[i].startswith("-"):
             # Skip known value-taking global flags before subcommands (e.g. `pnpm --dir foo dlx`)
-            if tokens[i] in ("--dir", "-C", "--prefix", "--directory", "--python") and i + 1 < len(tokens):
+            if tokens[i] in leading_val_flags and i + 1 < len(tokens):
                 i += 2
             else:
                 i += 1
@@ -1220,7 +1245,7 @@ def _extract_runner_and_specs_single(unwrapped: List[str]) -> Tuple[Optional[str
             runner, rest = "npm", unwrapped[sub_i + 1:]
     elif exe == "npm":
         sub_i = _skip_leading_flags(unwrapped, 1)
-        if sub_i < len(unwrapped) and unwrapped[sub_i].lower() == "exec":
+        if sub_i < len(unwrapped) and unwrapped[sub_i].lower() in ("exec", "x"):
             runner, rest = "npm", unwrapped[sub_i + 1:]
     elif exe == "bun":
         sub_i = _skip_leading_flags(unwrapped, 1)
@@ -1230,8 +1255,10 @@ def _extract_runner_and_specs_single(unwrapped: List[str]) -> Tuple[Optional[str
         runner, rest = "py", unwrapped[1:]
     elif exe == "uv":
         sub_i = _skip_leading_flags(unwrapped, 1)
-        if sub_i + 1 < len(unwrapped) and unwrapped[sub_i].lower() == "tool" and unwrapped[sub_i + 1].lower() == "run":
-            runner, rest = "py", unwrapped[sub_i + 2:]
+        if sub_i < len(unwrapped) and unwrapped[sub_i].lower() == "tool":
+            run_i = _skip_leading_flags(unwrapped, sub_i + 1)
+            if run_i < len(unwrapped) and unwrapped[run_i].lower() == "run":
+                runner, rest = "py", unwrapped[run_i + 1:]
     elif exe == "pipx":
         sub_i = _skip_leading_flags(unwrapped, 1)
         if sub_i < len(unwrapped) and unwrapped[sub_i].lower() == "run":
@@ -1241,17 +1268,22 @@ def _extract_runner_and_specs_single(unwrapped: List[str]) -> Tuple[Optional[str
         return None, []
 
     specs: List[str] = []
-    pkg_flag_opts = {"-p", "--package", "--from", "--with"}
+    pkg_flag_opts = {"--from", "--with", "-w"} if runner == "py" else {"-p", "--package"}
     known_bool_flags = {
         "-y", "--yes", "-q", "--quiet", "--no", "--no-install", "--ignore-existing",
         "--offline", "--prefer-offline", "--isolated", "--verbose", "-v", "--refresh",
     }
     skip_val_opts = {
         "-c", "--call", "--python", "-C", "--directory", "--dir", "--cwd", "--prefix",
-        "--workspace", "-w", "--shell", "--script-shell", "--loglevel",
+        "--workspace", "--shell", "--script-shell", "--loglevel",
         "--index-url", "--extra-index-url", "--default-index", "--find-links", "-f",
         "--registry", "--cache", "--cache-dir", "--userconfig", "--globalconfig",
+        "--config-file", "--project",
     }
+    if runner == "npm":
+        skip_val_opts.add("-w")
+    else:
+        skip_val_opts.add("-p")
     saw_unknown_flag = False
     idx = 0
     while idx < len(rest):
@@ -1269,7 +1301,11 @@ def _extract_runner_and_specs_single(unwrapped: List[str]) -> Tuple[Optional[str
             specs.append(tok.split("=", 1)[1])
             idx += 1
             continue
-        if tok.startswith("-p") and len(tok) > 2 and not tok.startswith("--"):
+        if runner == "npm" and tok.startswith("-p") and len(tok) > 2 and not tok.startswith("--"):
+            specs.append(tok[2:])
+            idx += 1
+            continue
+        if runner == "py" and tok.startswith("-w") and len(tok) > 2 and not tok.startswith("--"):
             specs.append(tok[2:])
             idx += 1
             continue

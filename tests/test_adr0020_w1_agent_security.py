@@ -894,7 +894,7 @@ class TestAdr0020W1AgentSecurity(unittest.TestCase):
         self.assertIn("### 9. Mobile Security (OWASP MASVS)", sec_md)
         self.assertIn("### 10. CI/CD Pipelines & AI Agent Setup Security", sec_md)
         self.assertIn("Optional Deterministic Pre-Scan (`safe-anything`, MIT)", sec_md)
-        self.assertIn("cargo install safe-anything --version =1.1.0 --locked", sec_md)
+        self.assertIn("cargo install safe-anything --version =1.2.1 --locked", sec_md)
         self.assertIn("--offline --json", sec_md)
         self.assertIn(".agents/", sec_md)
         self.assertIn("hooks.json", sec_md)

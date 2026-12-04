@@ -10,7 +10,7 @@ description: >-
 
 # ui-refinery
 
-> **Upstream Attribution (MIT):** Adapted from [miqdadbadjuber/anti-slop](https://github.com/miqdadbadjuber/anti-slop) (MIT License, Copyright (c) 2026 Miqdad Badjuber), [bendrape1-byte/silk-design](https://github.com/bendrape1-byte/silk-design) (MIT License, Copyright (c) 2026 Ben Drape), [DeadInternetStudios/100x-engineer-skill](https://github.com/DeadInternetStudios/100x-engineer-skill) (MIT License, Copyright (c) 2026 Dead Internet Studios; multi-viewport DOM matrix taxonomy), and [erkamyaman/unslop-anything](https://github.com/erkamyaman/unslop-anything) (MIT License, Copyright (c) 2026 Erkam Yaman; `UI-6`–`UI-10` web accessibility checks and native mobile reference taxonomy), modified and extended for this harness. Full license notices ship in `THIRD_PARTY_NOTICES.md`.
+> **Upstream Attribution (MIT):** Adapted from [miqdadbadjuber/anti-slop](https://github.com/miqdadbadjuber/anti-slop) (MIT License, Copyright (c) 2026 Miqdad Badjuber), [bendrape1-byte/silk-design](https://github.com/bendrape1-byte/silk-design) (MIT License, Copyright (c) 2026 Ben Drape), [DeadInternetStudios/100x-engineer-skill](https://github.com/DeadInternetStudios/100x-engineer-skill) (MIT License, Copyright (c) 2026 Dead Internet Studios; multi-viewport DOM matrix taxonomy), and [erkamyaman/unslop-anything](https://github.com/erkamyaman/unslop-anything) (MIT License, Copyright (c) 2026 Erkam Yaman; `UI-3`/`UI-6`–`UI-10` Tailwind v4 & web accessibility checks and native mobile reference taxonomy), modified and extended for this harness. Full license notices ship in `THIRD_PARTY_NOTICES.md`.
 
 > UI Refinery: Design, Copy, Accessibility, Motion & Comment Quality Filter
 
@@ -438,7 +438,7 @@ Load only the specific reference module needed for the active task:
 - **Copywriting & De-AI Prose (`/copy-polish`):** [references/copywriting.md](./references/copywriting.md) + `~/.gemini/config/skills/ui-refinery/scripts/check_synthetic_markers.py`
 - **WCAG AA Contrast & Keyboard A11y (`/a11y-check`):** [references/human-a11y.md](./references/human-a11y.md) + `~/.gemini/config/skills/ui-refinery/scripts/contrast-check.py` & `~/.gemini/config/skills/ui-refinery/scripts/contrast-mcp.py`
 - **Mobile Overflow & Tap Targets (`/mobile-layout`):** [references/layoutmobile.md](./references/layoutmobile.md) + `~/.gemini/config/skills/ui-refinery/scripts/check_ui_matrix.py` (optional Python Playwright)
-- **Native Mobile UI (SwiftUI / UIKit / Compose / RN / Flutter):** [references/native-mobile.md](./references/native-mobile.md) (plus optional pinned `unslop-anything` `v3.2.0` pre-scan)
+- **Native Mobile UI (SwiftUI / UIKit / Compose / RN / Flutter):** [references/native-mobile.md](./references/native-mobile.md) (plus optional pinned `unslop-anything` `v3.4.1` pre-scan)
 - **Kinetic Showcase Motion — `MOTION 3` (`/motion-physics`):** [references/motion-physics.md](./references/motion-physics.md) (`references/motion-physics/assets/`, `references/motion-physics/references/`, `references/motion-physics/templates/`)
 
 

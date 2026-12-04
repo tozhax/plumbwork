@@ -44,7 +44,7 @@ KNOWN_BUILTIN_SKILLS: Tuple[str, ...] = (
     "swarm_pane",
     "ui-plugin-navigation",
 )
-DEFAULT_BUILTIN_BUNDLE_CHECKSUM = "builtin:1e8e8e379e0eae832d24483eb2a960ac695ec7bad1efddb16642e4f7c6e65409"
+DEFAULT_BUILTIN_BUNDLE_CHECKSUM = "builtin:8efc2e35ba0dd2fa8189db3baeb10d6487ffdd6c32ef55f400cc8d950eabaa8b"
 DEFAULT_KNOWN_PLACEHOLDER_MODELS: Dict[str, str] = {
     "MODEL_PLACEHOLDER_M535": "Gemini 4 Neon (XHigh)",
     "MODEL_PLACEHOLDER_M427": "Gemini 4 Carbon (High)",
@@ -638,7 +638,7 @@ class UpstreamAuditorBridge:
                 "anti-slop": {
                     "repo": "miqdadbadjuber/anti-slop",
                     "branch": "main",
-                    "last_synced_commit": "f07c572",
+                    "last_synced_commit": "6437589",
                     "target_skills": ["ui-refinery"],
                 },
                 "everything-claude-code": {
@@ -655,7 +655,7 @@ class UpstreamAuditorBridge:
                 "mattpocock-skills": {
                     "repo": "mattpocock/skills",
                     "branch": "main",
-                    "last_synced_commit": "bbadaa6",
+                    "last_synced_commit": "e4d08bb",
                     "target_skills": ["deep-grill", "diagnosing-bugs", "skills/harness/references/test-design.md", "retro"],
                 },
                 "rea": {
@@ -669,14 +669,14 @@ class UpstreamAuditorBridge:
                     "repo": "erkamyaman/rust-anything",
                     "branch": "main",
                     "track": "release",
-                    "last_synced_commit": "v5.0.2",
+                    "last_synced_commit": "v5.1.1",
                     "target_skills": ["rustify", "rust-harden"],
                 },
                 "100x-engineer-skill": {
                     "repo": "DeadInternetStudios/100x-engineer-skill",
                     "branch": "main",
                     "track": "release",
-                    "last_synced_commit": "v0.1.1",
+                    "last_synced_commit": "v0.1.5",
                     "target_skills": [
                         "skills/harness/references/test-design.md",
                         "ui-refinery",
@@ -687,7 +687,7 @@ class UpstreamAuditorBridge:
                     "repo": "erkamyaman/safe-anything",
                     "branch": "main",
                     "track": "release",
-                    "last_synced_commit": "v1.1.0",
+                    "last_synced_commit": "v1.2.1",
                     "target_skills": [
                         "skills/audit/references/security-review.md",
                     ],
@@ -696,7 +696,7 @@ class UpstreamAuditorBridge:
                     "repo": "erkamyaman/unslop-anything",
                     "branch": "main",
                     "track": "release",
-                    "last_synced_commit": "v3.2.0",
+                    "last_synced_commit": "v3.4.1",
                     "target_skills": [
                         "ui-refinery",
                     ],
@@ -705,7 +705,7 @@ class UpstreamAuditorBridge:
                     "repo": "erkamyaman/rea-games",
                     "branch": "main",
                     "track": "release",
-                    "last_synced_commit": "v1.1.0",
+                    "last_synced_commit": "v1.2.1",
                     "target_skills": [
                         "renew",
                         "game-engineering",

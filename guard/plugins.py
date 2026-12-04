@@ -712,7 +712,7 @@ _UPSTREAM_CREDIT_METADATA: Dict[str, Tuple[str, str, str]] = {
     "erkamyaman/unslop-anything": (
         "https://github.com/erkamyaman/unslop-anything",
         "MIT",
-        "Deterministic web accessibility checks `UI-6`–`UI-10` (`./skills/ui-refinery/scripts/check_ui_slop.py`) and native mobile reference (`./skills/ui-refinery/references/native-mobile.md`)",
+        "Deterministic Tailwind v4 & web accessibility checks `UI-3`/`UI-6`–`UI-10` (`./skills/ui-refinery/scripts/check_ui_slop.py`) and native mobile reference (`./skills/ui-refinery/references/native-mobile.md`)",
     ),
     "erkamyaman/rea-games": (
         "https://github.com/erkamyaman/rea-games",
