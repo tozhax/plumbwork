@@ -22,6 +22,7 @@ import unittest
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from typing import List
 from unittest import mock
 
 import hermetic  # noqa: F401  (isolates HOME/XDG/ANTIGRAVITY_CONFIG_DIR before harness imports)
@@ -234,11 +235,16 @@ class TestTrustedSkillScriptHeredocExemption(unittest.TestCase):
             tilde_sed = "sed -n 's/a/b/w~/custom_agy_cfg_adr0023/GEMINI.md' /etc/hostname"
             self.assertTrue(_command_mutates_governance(tilde_sed))
 
-        # Backslash-escaped path segment inside governance directory (unquoted shell escape)
-        cfg_s = str(self.cfg)
-        escaped_cfg = cfg_s[:-2] + "\\" + cfg_s[-2:]
-        bs_sed = f'sed -i "s/a/b/" {escaped_cfg}/GEMINI.md'
-        self.assertTrue(_command_mutates_governance(bs_sed))
+        # Backslash-escaped path segment inside governance directory (unquoted shell escape).
+        # On POSIX, `str(self.cfg)` uses `/` separators so inserting `\` escapes the next char;
+        # on Windows `\` inside `X:\...` is an OS path separator (intentionally normalized to `/`),
+        # so also assert a drive-less, tilde-less POSIX governance path across every OS.
+        if os.name != "nt":
+            cfg_s = str(self.cfg)
+            escaped_cfg = cfg_s[:-2] + "\\" + cfg_s[-2:]
+            bs_sed = f'sed -i "s/a/b/" {escaped_cfg}/GEMINI.md'
+            self.assertTrue(_command_mutates_governance(bs_sed))
+        self.assertTrue(_command_mutates_governance(r'sed -i "s/a/b/" /usr/bin/plumb-\guard'))
 
     def test_differential_posix_and_windows_governance_deny_corpus(self) -> None:
         """MISTAKES.md invariant: verify existing attack vectors remain denied on POSIX & mocked Windows roots."""

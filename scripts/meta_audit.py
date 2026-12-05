@@ -3370,7 +3370,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1 if failed else 0
 
     print("=" * 64)
-    print("    Plumbwork — Meta-Audit & Self-Check    ")
+    print("    Plumbwork - Meta-Audit & Self-Check    ")
     print("=" * 64)
     print(f"Target Repository: {engine.repo_root}")
     print(f"Results          : {len(criticals)} Critical, {len(warnings)} Warnings, {len(infos)} Info")

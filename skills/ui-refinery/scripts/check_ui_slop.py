@@ -47,6 +47,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -1697,12 +1698,27 @@ def _load_design_tokens(path: Path) -> Optional[DesignTokens]:
 
 
 def _discover_ancestor_file(start_dir: Path, filename: str, *, max_levels: int = 8) -> Optional[Path]:
-    """Walks up lexically from abspath(start_dir) refusing symlinked ancestor dirs and non-regular matches."""
+    """Walks up lexically from abspath(start_dir) refusing non-system symlinked ancestor dirs and non-regular matches."""
     try:
         cur = Path(os.path.abspath(start_dir))
     except (OSError, RuntimeError, ValueError) as exc:
         raise ValueError(f"Cannot inspect ancestor directory {start_dir}: {exc}") from exc
+    stop_roots = {
+        Path(os.path.abspath(os.sep)),
+        Path("/tmp"),
+        Path("/var"),
+        Path("/private"),
+        Path("/private/tmp"),
+        Path("/private/var"),
+        Path(os.path.abspath(tempfile.gettempdir())),
+    }
+    try:
+        stop_roots.add(Path(tempfile.gettempdir()).resolve())
+    except OSError:
+        pass
     for _ in range(max_levels):
+        if cur in stop_roots:
+            break
         if cur.is_symlink():
             raise ValueError(f"Refusing symlinked ancestor directory while searching for {filename}: {cur}")
         cand = cur / filename
