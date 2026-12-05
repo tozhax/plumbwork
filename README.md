@@ -347,7 +347,7 @@ plumbwork/
 │   └── verify_invariants.py               # Deterministic invariant & property-ledger scan
 ├── agents/                                # 9 read-only subagent definitions (7 auditors + build-error-resolver + research)
 ├── skills/                                # 19 top-level skills + on-demand references/ & scripts/
-├── tests/                                 # Hermetic unittest suite (1122 tests)
+├── tests/                                 # Hermetic unittest suite (1133 tests)
 └── templates/                             # ARCHITECTURE, DECISIONS, HANDOFF, MISTAKES, REPOSTATE, SECURITY_POSTURE, chisle.SKILL, procoder.SKILL, vulkan.SKILL & config templates
 ```
 
@@ -566,7 +566,7 @@ existing tests were only extended, never weakened. Workflow runs for pull reques
 maintainer's approval, and their result is advisory (see [`CONTRIBUTING.md`](CONTRIBUTING.md)).
 
 ```bash
-# Hermetic unit test suite (1122 tests)
+# Hermetic unit test suite (1133 tests)
 python3 -m unittest discover -s tests -v
 
 # Harness self-audit (Rule 17); --strict also fails on warnings

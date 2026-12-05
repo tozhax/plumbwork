@@ -480,6 +480,24 @@ def _resolve_transcript_path(payload: Dict[str, Any]) -> Optional[Path]:
         try:
             cand = Path(raw_tx).expanduser()
             if not cand.is_symlink() and cand.is_file():
+                if cand.name == "transcript.jsonl":
+                    full_sib = cand.with_name("transcript_full.jsonl")
+                    try:
+                        if (
+                            not full_sib.is_symlink()
+                            and full_sib.is_file()
+                            and full_sib.resolve().parent == cand.resolve().parent
+                        ):
+                            st_full = full_sib.stat()
+                            st_cand = cand.stat()
+                            if (
+                                st_full.st_size > 0
+                                and st_full.st_size >= st_cand.st_size
+                                and st_full.st_mtime >= st_cand.st_mtime
+                            ):
+                                return full_sib
+                    except (OSError, RuntimeError, ValueError):
+                        pass
                 return cand
         except (OSError, RuntimeError, ValueError):
             return None
@@ -488,15 +506,40 @@ def _resolve_transcript_path(payload: Dict[str, Any]) -> Optional[Path]:
     if conv_id and conv_id != "default" and "\x00" not in conv_id and _CONV_ID_FALLBACK_RE.match(conv_id):
         try:
             brain_root = Path.home() / ".gemini" / "antigravity" / "brain"
-            fallback = brain_root / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
-            if (
-                not fallback.is_symlink()
-                and fallback.is_file()
-                and is_within(fallback.resolve(), brain_root.resolve())
-            ):
-                return fallback
+            logs_dir = brain_root / conv_id / ".system_generated" / "logs"
+            resolved_brain = brain_root.resolve()
         except (OSError, RuntimeError, ValueError):
             return None
+        cand_stats: Dict[str, Tuple[Path, os.stat_result]] = {}
+        for fname in ("transcript_full.jsonl", "transcript.jsonl"):
+            fallback = logs_dir / fname
+            try:
+                if (
+                    not fallback.is_symlink()
+                    and fallback.is_file()
+                    and is_within(fallback.resolve(), resolved_brain)
+                ):
+                    cand_stats[fname] = (fallback, fallback.stat())
+            except (OSError, RuntimeError, ValueError):
+                continue
+        full_info = cand_stats.get("transcript_full.jsonl")
+        compact_info = cand_stats.get("transcript.jsonl")
+        if full_info and compact_info:
+            full_p, st_full = full_info
+            compact_p, st_compact = compact_info
+            if (
+                st_full.st_size > 0
+                and st_full.st_size >= st_compact.st_size
+                and st_full.st_mtime >= st_compact.st_mtime
+            ):
+                return full_p
+            if st_compact.st_size > 0:
+                return compact_p
+            return full_p
+        if full_info:
+            return full_info[0]
+        if compact_info:
+            return compact_info[0]
     return None
 
 
@@ -993,25 +1036,50 @@ def _iter_jsonl_tail_entries(
                 if pos > min_offset:
                     nl_idx = buf.find(b"\n")
                     if nl_idx == -1:
-                        carry = buf if len(buf) <= max_line_bytes else b""
+                        if len(buf) > max_line_bytes:
+                            if raise_on_error:
+                                raise ValueError("JSONL line exceeds max_line_bytes")
+                            carry = b""
+                        else:
+                            carry = buf
                         continue
                     carry = buf[:nl_idx]
                     complete_bytes = buf[nl_idx + 1 :]
                 else:
-                    complete_bytes = buf
+                    if min_offset > 0:
+                        nl_idx = buf.find(b"\n")
+                        if nl_idx == -1:
+                            break
+                        complete_bytes = buf[nl_idx + 1 :]
+                    else:
+                        complete_bytes = buf
                     carry = b""
 
-                lines = complete_bytes.decode("utf-8", errors="replace").splitlines()
+                lines = complete_bytes.decode("utf-8", errors="replace").split("\n")
                 for raw in reversed(lines):
-                    raw = raw.strip()
+                    if raw.endswith("\r"):
+                        raw = raw[:-1]
+                    raw = raw.strip(" \t")
+                    if not raw:
+                        continue
+                    if len(raw.encode("utf-8")) > max_line_bytes:
+                        if raise_on_error:
+                            raise ValueError("JSONL line exceeds max_line_bytes")
+                        continue
                     if not raw.startswith("{"):
+                        if raise_on_error:
+                            raise ValueError("Malformed non-object JSONL line")
                         continue
                     try:
                         entry = json.loads(raw)
                     except ValueError:
+                        if raise_on_error:
+                            raise
                         continue
                     if isinstance(entry, dict):
                         yield entry
+                    elif raise_on_error:
+                        raise ValueError("Malformed non-dict JSONL entry")
     except OSError:
         if raise_on_error:
             raise
@@ -1161,7 +1229,7 @@ _WRITE_TARGET_ARG_KEYS = (
 )
 
 
-def _extract_write_targets(args: Any) -> List[str]:
+def _extract_write_targets(args: Any, *, unwrap_json: bool = False) -> List[str]:
     if isinstance(args, str):
         s = args.strip()
         if s.startswith("{"):
@@ -1176,16 +1244,20 @@ def _extract_write_targets(args: Any) -> List[str]:
     targets: List[str] = []
     for key in _WRITE_TARGET_ARG_KEYS:
         val = args.get(key)
-        if isinstance(val, str) and val.strip() and val not in targets:
-            targets.append(val)
+        if isinstance(val, str) and val.strip():
+            norm_val = _VerificationCmdSpecs.unwrap_json_str(val) if unwrap_json else val.strip()
+            if norm_val and norm_val not in targets:
+                targets.append(norm_val)
     edits = args.get("edits")
     if isinstance(edits, list):
         for item in edits:
             if isinstance(item, dict):
                 for key in _WRITE_TARGET_ARG_KEYS:
                     val = item.get(key)
-                    if isinstance(val, str) and val.strip() and val not in targets:
-                        targets.append(val)
+                    if isinstance(val, str) and val.strip():
+                        norm_val = _VerificationCmdSpecs.unwrap_json_str(val) if unwrap_json else val.strip()
+                        if norm_val and norm_val not in targets:
+                            targets.append(norm_val)
     return targets
 
 
@@ -1280,9 +1352,12 @@ _PY_M_BUILD_MODULES = frozenset({
 class _VerificationCmdSpecs:
     CLEAN_EXIT_ZERO_RE = _LazyRegex(r"(?m)^\s*Command\s+exited\s+with\s+code\s+0\.?\s*$")
     CLEAN_EXIT_ZERO_INLINE_RE = _LazyRegex(r"\bCommand\s+exited\s+with\s+code\s+0\b")
+    EXIT_CODE_ZERO_RE = _LazyRegex(r"(?m)^\s*Exit\s+code:\s*0\.?\s*$")
+    CMD_OUTPUT_HEADER_RE = _LazyRegex(r"(?im)^\s*Command\s+output\s*:\s*$")
+    BG_OUTPUT_HEADER_RE = _LazyRegex(r"(?im)^\s*(?:Command\s+output|Output)\s*:\s*$")
     ABNORMAL_EXIT_RE = _LazyRegex(
-        r"(?im)(?:^\s*(?:Exit\s+code:\s*[1-9]\d*|Terminated\s+by\s+signal|Killed|Timed\s+out)\b|"
-        r"\bCommand\s+(?:exited\s+with\s+code\s+[1-9]\d*|timed\s+out|killed|terminated)\b)"
+        r"(?im)(?:^\s*(?:Exit\s+code:\s*-?[1-9]\d*|Terminated\s+by\s+signal|Killed|Timed\s+out)\b|"
+        r"\bCommand\s+(?:exited\s+with\s+code\s+-?[1-9]\d*|timed\s+out|killed|terminated)\b)"
     )
     SYNTAX_ONLY_PY_MODULES = frozenset({"py_compile", "compileall"})
     CUSTOM_VERIFY_SCRIPT_RE = _LazyRegex(
@@ -1304,13 +1379,58 @@ class _VerificationCmdSpecs:
         "rubocop", "luacheck", "meson", "elixirc", "tap", "clippy-driver", "swiftc",
     })
     LEADING_V_VERSION_VERBS = frozenset({"node", "nodejs", "bun", "deno", "pwsh", "powershell"})
-    LEADING_V_VALUE_FLAGS_LOWER = frozenset({
-        "-c", "--cwd", "--title", "--input-type", "--conditions", "--env-file",
-        "--env-file-if-exists", "--config", "-r", "--require", "--import", "--preload",
-        "--loader", "--max-old-space-size", "--inspect-port", "--eval", "-e", "--print",
-        "-p", "--tsconfig-override", "--define", "--port", "--watch-path", "-command",
-        "-file", "-executionpolicy",
+    NODE_VALUE_FLAGS_LOWER = frozenset({
+        "--title", "--input-type", "--conditions", "--env-file", "--env-file-if-exists",
+        "--config", "-r", "--require", "--import", "--preload", "--loader",
+        "--max-old-space-size", "--inspect-port", "--test-name-pattern", "--test-reporter",
+        "--test-reporter-destination", "--test-concurrency", "--test-shard", "--test-timeout",
+        "--watch-path",
     })
+    LEADING_V_VALUE_FLAGS_LOWER = NODE_VALUE_FLAGS_LOWER | frozenset({
+        "-c", "--cwd", "--eval", "-e", "--print", "-p", "--tsconfig-override",
+        "--define", "--port", "-command", "-file", "-executionpolicy",
+    })
+    ENV_VALUE_FLAGS = frozenset({"-u", "-C", "--unset", "--chdir"})
+    ENV_FORBIDDEN_FLAGS = frozenset({"-S", "--split-string"})
+    TIMEOUT_VALUE_FLAGS = frozenset({"-k", "-s", "--kill-after", "--signal"})
+    PKG_EXEC_VALUE_FLAGS = frozenset({"-p", "--package", "--from", "--with", "--python", "--spec"})
+    RUNNER_RUN_VALUE_FLAGS = frozenset({
+        "--extra", "--group", "--with", "--python", "-p", "--directory", "--project",
+        "--package", "--env-file", "--from", "--cwd",
+    })
+    SUBCMD_VALUE_FLAGS: Dict[str, frozenset[str]] = {
+        "pnpm": frozenset({"-F", "--filter", "--filter-prod", "-C", "--dir"}),
+        "npm": frozenset({"--prefix", "-C", "--workspace", "-w"}),
+        "yarn": frozenset({"--cwd"}),
+        "bun": frozenset({"--cwd", "-c", "--config"}),
+        "cargo": frozenset({"-C", "--manifest-path", "--config", "--color", "-Z"}),
+        "go": frozenset({"-C"}),
+        "just": frozenset({"-f", "--justfile", "-d", "--working-directory"}),
+        "plumb-guard": frozenset({"--workspace", "-w"}),
+    }
+    SUBCMD_BOOL_FLAGS: Dict[str, frozenset[str]] = {
+        "pnpm": frozenset({
+            "-r", "--recursive", "-s", "--silent", "-w", "--workspace-root", "--if-present",
+            "--no-bail", "--offline", "--prefer-offline", "--frozen-lockfile", "--aggregate-output",
+            "--stream", "--parallel",
+        }),
+        "npm": frozenset({
+            "-s", "--silent", "--workspaces", "--ws", "--if-present", "--offline",
+            "--prefer-offline", "--no-audit", "--no-fund", "--quiet", "-q",
+        }),
+        "yarn": frozenset({
+            "-s", "--silent", "--offline", "--prefer-offline", "--frozen-lockfile",
+            "--immutable", "--no-progress",
+        }),
+        "bun": frozenset({
+            "-s", "--silent", "--smol", "--hot", "--watch", "--bun", "-b",
+            "--prefer-offline", "--frozen-lockfile",
+        }),
+        "cargo": frozenset({"-q", "--quiet", "--offline", "--frozen", "--locked", "--verbose", "-v", "-vv"}),
+        "go": frozenset(),
+        "just": frozenset({"-q", "--quiet", "-v", "--verbose", "--unsorted"}),
+        "plumb-guard": frozenset({"-q", "--quiet", "--json", "--strict"}),
+    }
     BARE_V_VERSION_COMPILERS = frozenset({"gcc", "g++", "clang", "clang++", "cc", "c++", "rustc"})
     COMPILER_VALUE_FLAGS = frozenset({
         "-I", "-L", "-D", "-U", "-B", "-x", "-o", "-l", "-C", "-A", "-W", "-F",
@@ -1329,11 +1449,135 @@ class _VerificationCmdSpecs:
     PIPEFAIL_RE = _LazyRegex(r"\bset\s+(?:-[A-Za-z]*o\s+pipefail|-[A-Za-z]*e[A-Za-z]*o\s+pipefail)\b")
     WIN_EXEC_SUFFIXES = (".exe", ".cmd", ".bat")
 
+    @staticmethod
+    def unwrap_json_str(raw_val: str) -> str:
+        """Unwraps one layer of JSON string encoding (compact `transcript.jsonl` double-quoted args)."""
+        s = raw_val.strip()
+        if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+            try:
+                decoded = json.loads(s)
+            except ValueError:
+                return s
+            if isinstance(decoded, str):
+                return decoded.strip()
+        return s
+
+    @classmethod
+    def skip_opt_tokens(
+        cls,
+        tokens: Sequence[str],
+        start: int,
+        val_flags: frozenset[str],
+        *,
+        lower_match: bool = True,
+        reject_flags: frozenset[str] = frozenset(),
+        reject_short_chars: str = "",
+        reject_noop: bool = False,
+        allow_env_assign: bool = False,
+    ) -> Tuple[int, bool]:
+        """Skips wrapper CLI options up to `--` or first non-option; returns `(next_idx, rejected)`."""
+        idx = start
+        n = len(tokens)
+        while idx < n:
+            tk = tokens[idx]
+            if tk == "--":
+                idx += 1
+                break
+            if tk.startswith("-"):
+                cmp_tk = tk.lower() if lower_match else tk
+                base_tk = cmp_tk.split("=", 1)[0]
+                if base_tk in reject_flags or (
+                    reject_short_chars and not tk.startswith("--") and any(c in tk[1:] for c in reject_short_chars)
+                ):
+                    return idx, True
+                if reject_noop:
+                    if (
+                        tk in cls.NOOP_SHORT_FLAGS
+                        or tk.lower() in cls.NOOP_FLAGS
+                        or tk == "-v"
+                        or (re.fullmatch(r"-[A-Za-z]{2,}", tk) and any(c in tk[1:] for c in ("V", "h")))
+                    ):
+                        return idx, True
+                if "=" not in tk and cmp_tk in val_flags and idx + 1 < n:
+                    idx += 2
+                else:
+                    idx += 1
+                continue
+            if allow_env_assign and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tk):
+                idx += 1
+                continue
+            break
+        return idx, False
+
+    @classmethod
+    def segment_toggles_errexit(cls, raw_seg: str) -> Optional[bool]:
+        """Returns True if a bare top-level `set` segment enables `errexit` (`-e`), False if it disables it (`+e`), else None."""
+        s = (raw_seg or "").strip()
+        if not s or any(ch in s for ch in "(){}"):
+            return None
+        toks = s.split()
+        pos = 1 if toks and toks[0] == "builtin" else 0
+        if pos >= len(toks) or toks[pos] != "set":
+            return None
+        toggled: Optional[bool] = None
+        i = pos + 1
+        while i < len(toks):
+            tk = toks[i]
+            if tk == "--":
+                break
+            if len(tk) > 1 and tk[0] in ("-", "+") and tk[1:].isalpha():
+                enabling = tk[0] == "-"
+                if "e" in tk[1:]:
+                    toggled = enabling
+                if tk.endswith("o") and i + 1 < len(toks):
+                    if toks[i + 1] == "errexit":
+                        toggled = enabling
+                    i += 2
+                    continue
+            i += 1
+        return toggled
+
+    @classmethod
+    def extract_subcmd_positionals(cls, verb: str, arg_tokens: List[str], *, strict: bool = False) -> List[str]:
+        """Extracts lowercased positional subcommand tokens, skipping known runner global flags and `cargo +toolchain`."""
+        val_flags = cls.SUBCMD_VALUE_FLAGS.get(verb, frozenset())
+        bool_flags = cls.SUBCMD_BOOL_FLAGS.get(verb, frozenset())
+        pos: List[str] = []
+        i = 0
+        n = len(arg_tokens)
+        while i < n:
+            tok = arg_tokens[i]
+            if tok == "--":
+                break
+            pre_target = (not pos) or (verb in ("npm", "pnpm", "yarn", "bun") and pos == ["run"])
+            if not pos and verb == "cargo" and tok.startswith("+") and len(tok) > 1:
+                i += 1
+                continue
+            if tok.startswith("-"):
+                if pre_target:
+                    if "=" in tok:
+                        i += 1
+                        continue
+                    if tok in val_flags:
+                        if i + 1 < n:
+                            i += 2
+                            continue
+                        return []
+                    if not strict or tok in bool_flags:
+                        i += 1
+                        continue
+                    return []
+                i += 1
+                continue
+            pos.append(tok.lower())
+            i += 1
+        return pos
+
     @classmethod
     def strip_unquoted_comments(cls, scrubbed: str) -> str:
         out_lines: List[str] = []
-        for ln in scrubbed.splitlines():
-            m = re.search(r"(?:^|[\s;&|()])#", ln)
+        for ln in scrubbed.split("\n"):
+            m = re.search(r"(?:^|[ \t;&|()])#", ln)
             out_lines.append(ln[: m.start()] if m else ln)
         return "\n".join(out_lines)
 
@@ -1363,6 +1607,358 @@ class _VerificationCmdSpecs:
                 return True
         return False
 
+    @classmethod
+    def classify_with_lang(cls, cmd_line: str, *, strict_evidence: bool = True) -> Tuple[str, str]:
+        """
+        Classifies a shell command as `("full", "")`, `("syntax_only", "py"|"js")`, or `("", "")`.
+        """
+        if not cmd_line or not cmd_line.strip():
+            return "", ""
+        scrubbed = _scrub_shell_quotes_and_substitutions(cmd_line)
+        if scrubbed is None:
+            if strict_evidence:
+                return "", ""
+            surface = _BENIGN_STDERR_REDIR_RE.sub(" ", cmd_line)
+        else:
+            surface = cls.strip_unquoted_comments(_BENIGN_STDERR_REDIR_RE.sub(" ", scrubbed))
+
+        parts = cls.SHELL_SEP_SPLIT_RE.split(surface)
+        segs: List[str] = [parts[i].strip() for i in range(0, len(parts), 2)]
+        seps: List[str] = [parts[i] for i in range(1, len(parts), 2)]
+        has_pipefail = bool(cls.PIPEFAIL_RE.search(surface))
+
+        if strict_evidence:
+            for sep in seps:
+                if sep in ("||", "&"):
+                    return "", ""
+                if sep == "|" and not has_pipefail:
+                    return "", ""
+
+        credited: List[Tuple[int, str, str, bool]] = []
+        errexit_active = False
+        errexit_disabled_at: List[int] = []
+        paren_depth = 0
+        brace_depth = 0
+        for seg_idx, seg in enumerate(segs):
+            if not seg:
+                continue
+            prev_sep = seps[seg_idx - 1] if seg_idx > 0 else ""
+            has_group_chars = any(ch in seg for ch in "(){}")
+            at_top_level = paren_depth == 0 and brace_depth == 0 and not has_group_chars
+            if at_top_level:
+                raw_set_toks = seg.split()
+                is_bare_set = bool(
+                    raw_set_toks
+                    and (
+                        raw_set_toks[0] == "set"
+                        or (raw_set_toks[0] == "builtin" and len(raw_set_toks) > 1 and raw_set_toks[1] == "set")
+                    )
+                )
+                if is_bare_set:
+                    toggled_e = cls.segment_toggles_errexit(seg)
+                    if toggled_e is True:
+                        if seg_idx == 0 or prev_sep in (";", "\n"):
+                            errexit_active = True
+                    elif toggled_e is False:
+                        errexit_active = False
+                        errexit_disabled_at.append(seg_idx)
+                    continue
+            paren_depth = max(0, paren_depth + seg.count("(") - seg.count(")"))
+            brace_depth = max(0, brace_depth + seg.count("{") - seg.count("}"))
+
+            tokens = [t.strip("()'\"{};") for t in seg.split() if t.strip("()'\"{};")]
+            if not tokens:
+                continue
+            if errexit_active and any(cls.norm_verb(t) in ("set", "shopt") for t in tokens):
+                errexit_active = False
+                errexit_disabled_at.append(seg_idx)
+            if strict_evidence and any(t.lower() in cls.CONTROL_FLOW_KEYWORDS for t in tokens):
+                return "", ""
+            idx = 0
+            negated = False
+            wrapper_rejected = False
+            while idx < len(tokens):
+                tok = tokens[idx]
+                low_tok = cls.norm_verb(tok)
+                if tok == "!":
+                    negated = True
+                    idx += 1
+                    continue
+                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) or low_tok in (
+                    "command", "builtin", "nice", "nohup", "time", "sudo",
+                ):
+                    idx += 1
+                    continue
+                if low_tok == "env":
+                    idx, wrapper_rejected = cls.skip_opt_tokens(
+                        tokens,
+                        idx + 1,
+                        cls.ENV_VALUE_FLAGS,
+                        lower_match=False,
+                        reject_flags=cls.ENV_FORBIDDEN_FLAGS,
+                        reject_short_chars="S" if strict_evidence else "",
+                        reject_noop=strict_evidence,
+                        allow_env_assign=True,
+                    )
+                    if wrapper_rejected:
+                        break
+                    continue
+                if low_tok in ("npx", "bunx", "uvx"):
+                    idx, wrapper_rejected = cls.skip_opt_tokens(
+                        tokens,
+                        idx + 1,
+                        cls.PKG_EXEC_VALUE_FLAGS,
+                        lower_match=True,
+                        reject_noop=strict_evidence,
+                    )
+                    if wrapper_rejected:
+                        break
+                    continue
+                if low_tok == "timeout" and idx + 1 < len(tokens):
+                    idx, wrapper_rejected = cls.skip_opt_tokens(
+                        tokens,
+                        idx + 1,
+                        cls.TIMEOUT_VALUE_FLAGS,
+                        lower_match=True,
+                        reject_noop=strict_evidence,
+                    )
+                    if wrapper_rejected:
+                        break
+                    if idx < len(tokens):
+                        idx += 1  # consume duration operand
+                    continue
+                if low_tok in ("poetry", "pipenv", "uv") and idx + 1 < len(tokens) and tokens[idx + 1].lower() == "run":
+                    idx, wrapper_rejected = cls.skip_opt_tokens(
+                        tokens,
+                        idx + 2,
+                        cls.RUNNER_RUN_VALUE_FLAGS,
+                        lower_match=True,
+                        reject_noop=strict_evidence,
+                    )
+                    if wrapper_rejected:
+                        break
+                    continue
+                if low_tok in ("bundle", "bundler") and idx + 1 < len(tokens) and tokens[idx + 1].lower() == "exec":
+                    idx += 2
+                    continue
+                break
+            if wrapper_rejected or idx >= len(tokens):
+                continue
+            raw_verb = tokens[idx]
+            verb = cls.norm_verb(raw_verb)
+            arg_tokens = tokens[idx + 1 :]
+            if strict_evidence:
+                allow_short_clusters = verb not in cls.SINGLE_DASH_LONG_FLAG_VERBS
+                has_noop_flag = False
+                for a in arg_tokens:
+                    if a in cls.NOOP_SHORT_FLAGS or a.lower() in cls.NOOP_FLAGS:
+                        has_noop_flag = True
+                        break
+                    if allow_short_clusters and re.fullmatch(r"-[A-Za-z]{2,}", a) and ("V" in a[1:] or "h" in a[1:]):
+                        has_noop_flag = True
+                        break
+                if has_noop_flag:
+                    continue
+                pre_dd_args = arg_tokens[: arg_tokens.index("--")] if "--" in arg_tokens else arg_tokens
+                if verb in cls.SHORT_V_VERSION_VERBS:
+                    if any(
+                        a == "-v" or (allow_short_clusters and re.fullmatch(r"-[A-Za-z]{2,}", a) and "v" in a[1:])
+                        for a in pre_dd_args
+                    ):
+                        continue
+                if verb in cls.LEADING_V_VERSION_VERBS:
+                    saw_leading_v = False
+                    k = 0
+                    while k < len(pre_dd_args):
+                        tok_a = pre_dd_args[k]
+                        if tok_a == "-v" or (allow_short_clusters and re.fullmatch(r"-[A-Za-z]{2,}", tok_a) and "v" in tok_a[1:]):
+                            saw_leading_v = True
+                            break
+                        if tok_a.startswith("-"):
+                            if (
+                                tok_a.lower() in cls.LEADING_V_VALUE_FLAGS_LOWER
+                                and not (verb in ("node", "nodejs") and tok_a.lower() == "-c")
+                                and "=" not in tok_a
+                            ):
+                                k += 2
+                                continue
+                            k += 1
+                            continue
+                        break
+                    if saw_leading_v:
+                        continue
+                if verb in cls.BARE_V_VERSION_COMPILERS and "-v" in pre_dd_args:
+                    has_source_operand = False
+                    k = 0
+                    while k < len(pre_dd_args):
+                        tok_a = pre_dd_args[k]
+                        if tok_a.startswith("-"):
+                            if tok_a in cls.COMPILER_VALUE_FLAGS and "=" not in tok_a:
+                                k += 2
+                                continue
+                            k += 1
+                            continue
+                        has_source_operand = True
+                        break
+                    if not has_source_operand:
+                        continue
+
+            seg_kind = ""
+            seg_syn_lang = ""
+            if verb in _COMPILER_OR_TEST_CMD_VERBS:
+                seg_kind = "full"
+            elif verb == "plumb-guard":
+                rest = cls.extract_subcmd_positionals(verb, arg_tokens, strict=strict_evidence)
+                if rest:
+                    sub = rest[0]
+                    if sub in ("verify-invariants", "self-audit"):
+                        seg_kind = "full"
+                    elif sub == "test-boundary" and len(rest) > 1 and rest[1] in (
+                        "verify", "run-reproducible", "ledger-run", "ledger-status",
+                    ):
+                        seg_kind = "full"
+            elif verb in _SUBCMD_BUILD_RUNNERS:
+                rest = cls.extract_subcmd_positionals(verb, arg_tokens, strict=strict_evidence)
+                if rest:
+                    sub = (
+                        rest[1]
+                        if (rest[0] == "run" and len(rest) > 1 and verb in ("npm", "pnpm", "yarn", "bun"))
+                        else rest[0]
+                    )
+                    if sub in _SUBCMD_BUILD_RUNNERS[verb] or sub.startswith(
+                        ("test:", "build:", "lint:", "typecheck:", "check:", "verify:", "test-", "check-", "lint-")
+                    ):
+                        seg_kind = "full"
+            elif re.fullmatch(r"python(?:3(?:\.\d+)?)?|py", verb):
+                j = idx + 1
+                while j < len(tokens):
+                    tok_j = tokens[j]
+                    if tok_j == "-m" and j + 1 < len(tokens):
+                        mod = tokens[j + 1].lower()
+                        after_mod = tokens[j + 2 :]
+                        if mod in cls.SYNTAX_ONLY_PY_MODULES:
+                            if not strict_evidence or any(t for t in after_mod if not t.startswith("-")):
+                                seg_kind = "syntax_only"
+                                seg_syn_lang = "py"
+                        elif mod in _PY_M_BUILD_MODULES:
+                            seg_kind = "full"
+                        break
+                    if tok_j in ("-W", "-X", "--check-hash-based-pycs"):
+                        j += 2
+                        continue
+                    if not tok_j.startswith("-"):
+                        if cls.CUSTOM_VERIFY_SCRIPT_RE.match(
+                            tok_j.replace("\\", "/").rsplit("/", 1)[-1]
+                        ):
+                            seg_kind = "full"
+                        break
+                    j += 1
+            elif verb in cls.SCRIPT_INTERP_VERBS:
+                if strict_evidence and verb in ("sh", "bash", "zsh", "dash", "ksh") and any(
+                    re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", a) for a in arg_tokens
+                ):
+                    continue
+                if verb in ("node", "nodejs"):
+                    has_node_eval = False
+                    has_node_test = False
+                    has_node_check = False
+                    first_script = ""
+                    ni = 0
+                    while ni < len(arg_tokens):
+                        na = arg_tokens[ni]
+                        if na == "--":
+                            if ni + 1 < len(arg_tokens):
+                                first_script = arg_tokens[ni + 1]
+                            break
+                        low_na = na.lower()
+                        if low_na in ("-e", "--eval", "-p", "--print") or low_na.startswith(("--eval=", "--print=")):
+                            has_node_eval = True
+                            break
+                        if re.fullmatch(r"-[A-Za-z]{2,}", na) and ("e" in na[1:] or "p" in na[1:]):
+                            has_node_eval = True
+                            break
+                        if low_na == "--test":
+                            has_node_test = True
+                            ni += 1
+                            continue
+                        if low_na in ("-c", "--check"):
+                            has_node_check = True
+                            ni += 1
+                            continue
+                        if na.startswith("-"):
+                            if "=" not in low_na and low_na in cls.NODE_VALUE_FLAGS_LOWER and ni + 1 < len(arg_tokens):
+                                ni += 2
+                            else:
+                                ni += 1
+                            continue
+                        first_script = na
+                        break
+                    if not has_node_eval:
+                        if has_node_test:
+                            seg_kind = "full"
+                        elif has_node_check and first_script:
+                            seg_kind = "syntax_only"
+                            seg_syn_lang = "js"
+                        elif first_script and cls.CUSTOM_VERIFY_SCRIPT_RE.match(
+                            first_script.replace("\\", "/").rsplit("/", 1)[-1]
+                        ):
+                            seg_kind = "full"
+                else:
+                    for j in range(idx + 1, len(tokens)):
+                        if not tokens[j].startswith("-"):
+                            if cls.CUSTOM_VERIFY_SCRIPT_RE.match(
+                                tokens[j].replace("\\", "/").rsplit("/", 1)[-1]
+                            ):
+                                seg_kind = "full"
+                            break
+            elif cls.CUSTOM_VERIFY_SCRIPT_RE.match(
+                raw_verb.replace("\\", "/").rsplit("/", 1)[-1]
+            ) and ("/" in raw_verb or "\\" in raw_verb or raw_verb.startswith(".")):
+                seg_kind = "full"
+
+            if seg_kind:
+                if strict_evidence and negated:
+                    return "", ""
+                credited.append((seg_idx, seg_kind, seg_syn_lang, errexit_active))
+
+        if not credited:
+            return "", ""
+        if not strict_evidence:
+            for _si, sk, sl, _se in reversed(credited):
+                if sk == "full":
+                    return "full", ""
+            return credited[-1][1], credited[-1][2]
+
+        surviving: List[Tuple[str, str]] = []
+        for s_idx, s_kind, s_lang, s_errexit in credited:
+            masked = False
+            for tail_idx in range(s_idx, len(seps)):
+                if seps[tail_idx] in (";", "\n") and any(s for s in segs[tail_idx + 1 :]):
+                    if not s_errexit or any(d > s_idx for d in errexit_disabled_at):
+                        masked = True
+                        break
+                    if any(seps[k] == "&&" for k in range(s_idx, tail_idx)):
+                        masked = True
+                        break
+                    # Check whether an earlier `&&` in the same `;`/`\n` clause suppresses `set -e`
+                    k_back = s_idx - 1
+                    while k_back >= 0 and seps[k_back] not in (";", "\n"):
+                        if seps[k_back] == "&&":
+                            masked = True
+                            break
+                        k_back -= 1
+                    if masked:
+                        break
+            if not masked:
+                surviving.append((s_kind, s_lang))
+
+        for sk, _sl in surviving:
+            if sk == "full":
+                return "full", ""
+        if surviving:
+            return surviving[-1]
+        return "", ""
+
 
 def _extract_cmd_from_args_obj(args_obj: Any) -> str:
     if isinstance(args_obj, str):
@@ -1378,7 +1974,9 @@ def _extract_cmd_from_args_obj(args_obj: Any) -> str:
         for k in ("CommandLine", "command", "cmd", "command_line"):
             v = args_obj.get(k)
             if isinstance(v, str) and v.strip():
-                return v.strip()
+                unwrapped = _VerificationCmdSpecs.unwrap_json_str(v)
+                if unwrapped:
+                    return unwrapped
     return ""
 
 
@@ -1386,7 +1984,9 @@ def _extract_entry_command_line(entry: Dict[str, Any]) -> str:
     for k in ("CommandLine", "command", "cmd"):
         v = entry.get(k)
         if isinstance(v, str) and v.strip():
-            return v.strip()
+            unwrapped = _VerificationCmdSpecs.unwrap_json_str(v)
+            if unwrapped:
+                return unwrapped
     for ak in ("args", "tool_args", "arguments", "input"):
         c = _extract_cmd_from_args_obj(entry.get(ak))
         if c:
@@ -1475,201 +2075,12 @@ def _scrub_shell_quotes_and_substitutions(cmd_line: str) -> Optional[str]:
 def _classify_verification_command(cmd_line: str, *, strict_evidence: bool = True) -> str:
     """
     Classifies a shell command as `"full"` (compiler/typechecker/linter/test runner or repo verify script),
-    `"syntax_only"` (`python -m py_compile` / `compileall` with explicit targets), or `""`.
+    `"syntax_only"` (`python -m py_compile` / `compileall` / `node -c` with explicit targets), or `""`.
     When `strict_evidence=True`, fails closed on unquoted comments, command substitution/unclosed quotes,
-    failure-masking separators (`||`, `&`, pipes without `pipefail`, trailing `;`/`\n`), `!` negation,
-    shell control flow (`if`/`case`/`while`/`until`), and no-op flags (`--version`, `--collect-only`, `--no-run`, `bash -n`).
+    failure-masking separators (`||`, `&`, pipes without `pipefail`, trailing `;`/`\n` without safe `set -e`),
+    `!` negation, shell control flow (`if`/`case`/`while`/`until`), and no-op flags (`--version`, `--collect-only`, `--no-run`, `bash -n`).
     """
-    if not cmd_line or not cmd_line.strip():
-        return ""
-    scrubbed = _scrub_shell_quotes_and_substitutions(cmd_line)
-    if scrubbed is None:
-        if strict_evidence:
-            return ""
-        surface = _BENIGN_STDERR_REDIR_RE.sub(" ", cmd_line)
-    else:
-        surface = _VerificationCmdSpecs.strip_unquoted_comments(_BENIGN_STDERR_REDIR_RE.sub(" ", scrubbed))
-
-    parts = _VerificationCmdSpecs.SHELL_SEP_SPLIT_RE.split(surface)
-    segs: List[str] = [parts[i].strip() for i in range(0, len(parts), 2)]
-    seps: List[str] = [parts[i] for i in range(1, len(parts), 2)]
-    has_pipefail = bool(_VerificationCmdSpecs.PIPEFAIL_RE.search(surface))
-
-    if strict_evidence:
-        for sep in seps:
-            if sep in ("||", "&"):
-                return ""
-            if sep == "|" and not has_pipefail:
-                return ""
-
-    best = ""
-    last_ver_seg_idx = -1
-    for seg_idx, seg in enumerate(segs):
-        if not seg:
-            continue
-        tokens = [t.strip("()'\"") for t in seg.split() if t.strip("()'\"")]
-        if not tokens:
-            continue
-        if strict_evidence and any(t.lower() in _VerificationCmdSpecs.CONTROL_FLOW_KEYWORDS for t in tokens):
-            return ""
-        idx = 0
-        negated = False
-        while idx < len(tokens):
-            tok = tokens[idx]
-            low_tok = _VerificationCmdSpecs.norm_verb(tok)
-            if tok == "!":
-                negated = True
-                idx += 1
-                continue
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) or low_tok in (
-                "command", "builtin", "env", "nice", "nohup", "time", "sudo", "npx", "bunx", "uvx",
-            ):
-                idx += 1
-                continue
-            if low_tok == "timeout" and idx + 1 < len(tokens):
-                idx += 2
-                continue
-            if low_tok in ("poetry", "pipenv", "uv") and idx + 1 < len(tokens) and tokens[idx + 1].lower() == "run":
-                idx += 2
-                continue
-            if low_tok in ("bundle", "bundler") and idx + 1 < len(tokens) and tokens[idx + 1].lower() == "exec":
-                idx += 2
-                continue
-            break
-        if idx >= len(tokens):
-            continue
-        raw_verb = tokens[idx]
-        verb = _VerificationCmdSpecs.norm_verb(raw_verb)
-        arg_tokens = tokens[idx + 1 :]
-        if strict_evidence:
-            allow_short_clusters = verb not in _VerificationCmdSpecs.SINGLE_DASH_LONG_FLAG_VERBS
-            has_noop_flag = False
-            for a in arg_tokens:
-                if a in _VerificationCmdSpecs.NOOP_SHORT_FLAGS or a.lower() in _VerificationCmdSpecs.NOOP_FLAGS:
-                    has_noop_flag = True
-                    break
-                if allow_short_clusters and re.fullmatch(r"-[A-Za-z]{2,}", a) and ("V" in a[1:] or "h" in a[1:]):
-                    has_noop_flag = True
-                    break
-            if has_noop_flag:
-                continue
-            pre_dd_args = arg_tokens[: arg_tokens.index("--")] if "--" in arg_tokens else arg_tokens
-            if verb in _VerificationCmdSpecs.SHORT_V_VERSION_VERBS:
-                if any(
-                    a == "-v" or (allow_short_clusters and re.fullmatch(r"-[A-Za-z]{2,}", a) and "v" in a[1:])
-                    for a in pre_dd_args
-                ):
-                    continue
-            if verb in _VerificationCmdSpecs.LEADING_V_VERSION_VERBS:
-                saw_leading_v = False
-                k = 0
-                while k < len(pre_dd_args):
-                    tok_a = pre_dd_args[k]
-                    if tok_a == "-v" or (allow_short_clusters and re.fullmatch(r"-[A-Za-z]{2,}", tok_a) and "v" in tok_a[1:]):
-                        saw_leading_v = True
-                        break
-                    if tok_a.startswith("-"):
-                        if tok_a.lower() in _VerificationCmdSpecs.LEADING_V_VALUE_FLAGS_LOWER and "=" not in tok_a:
-                            k += 2
-                            continue
-                        k += 1
-                        continue
-                    break
-                if saw_leading_v:
-                    continue
-            if verb in _VerificationCmdSpecs.BARE_V_VERSION_COMPILERS and "-v" in pre_dd_args:
-                has_source_operand = False
-                k = 0
-                while k < len(pre_dd_args):
-                    tok_a = pre_dd_args[k]
-                    if tok_a.startswith("-"):
-                        if tok_a in _VerificationCmdSpecs.COMPILER_VALUE_FLAGS and "=" not in tok_a:
-                            k += 2
-                            continue
-                        k += 1
-                        continue
-                    has_source_operand = True
-                    break
-                if not has_source_operand:
-                    continue
-
-        seg_kind = ""
-        if verb in _COMPILER_OR_TEST_CMD_VERBS:
-            seg_kind = "full"
-        elif verb == "plumb-guard":
-            rest = [t.lower() for t in arg_tokens if not t.startswith("-")]
-            if rest:
-                sub = rest[0]
-                if sub in ("verify-invariants", "self-audit"):
-                    seg_kind = "full"
-                elif sub == "test-boundary" and len(rest) > 1 and rest[1] in (
-                    "verify", "run-reproducible", "ledger-run", "ledger-status",
-                ):
-                    seg_kind = "full"
-        elif verb in _SUBCMD_BUILD_RUNNERS:
-            rest = [t.lower() for t in arg_tokens if not t.startswith("-")]
-            if rest:
-                sub = (
-                    rest[1]
-                    if (rest[0] == "run" and len(rest) > 1 and verb in ("npm", "pnpm", "yarn", "bun"))
-                    else rest[0]
-                )
-                if sub in _SUBCMD_BUILD_RUNNERS[verb] or sub.startswith(
-                    ("test:", "build:", "lint:", "typecheck:", "check:", "verify:", "test-", "check-", "lint-")
-                ):
-                    seg_kind = "full"
-        elif re.fullmatch(r"python(?:3(?:\.\d+)?)?|py", verb):
-            j = idx + 1
-            while j < len(tokens):
-                tok_j = tokens[j]
-                if tok_j == "-m" and j + 1 < len(tokens):
-                    mod = tokens[j + 1].lower()
-                    after_mod = tokens[j + 2 :]
-                    if mod in _VerificationCmdSpecs.SYNTAX_ONLY_PY_MODULES:
-                        if not strict_evidence or any(t for t in after_mod if not t.startswith("-")):
-                            seg_kind = "syntax_only"
-                    elif mod in _PY_M_BUILD_MODULES:
-                        seg_kind = "full"
-                    break
-                if tok_j in ("-W", "-X", "--check-hash-based-pycs"):
-                    j += 2
-                    continue
-                if not tok_j.startswith("-"):
-                    if _VerificationCmdSpecs.CUSTOM_VERIFY_SCRIPT_RE.match(
-                        tok_j.replace("\\", "/").rsplit("/", 1)[-1]
-                    ):
-                        seg_kind = "full"
-                    break
-                j += 1
-        elif verb in _VerificationCmdSpecs.SCRIPT_INTERP_VERBS:
-            if strict_evidence and verb in ("sh", "bash", "zsh", "dash", "ksh") and any(
-                re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", a) for a in arg_tokens
-            ):
-                continue
-            for j in range(idx + 1, len(tokens)):
-                if not tokens[j].startswith("-"):
-                    if _VerificationCmdSpecs.CUSTOM_VERIFY_SCRIPT_RE.match(
-                        tokens[j].replace("\\", "/").rsplit("/", 1)[-1]
-                    ):
-                        seg_kind = "full"
-                    break
-        elif _VerificationCmdSpecs.CUSTOM_VERIFY_SCRIPT_RE.match(
-            raw_verb.replace("\\", "/").rsplit("/", 1)[-1]
-        ) and ("/" in raw_verb or "\\" in raw_verb or raw_verb.startswith(".")):
-            seg_kind = "full"
-
-        if seg_kind:
-            if strict_evidence and negated:
-                return ""
-            last_ver_seg_idx = seg_idx
-            if seg_kind == "full" or not best:
-                best = seg_kind
-
-    if strict_evidence and best and last_ver_seg_idx >= 0:
-        for tail_idx in range(last_ver_seg_idx, len(seps)):
-            if seps[tail_idx] in (";", "\n") and any(s for s in segs[tail_idx + 1 :]):
-                return ""
-    return best
+    return _VerificationCmdSpecs.classify_with_lang(cmd_line, strict_evidence=strict_evidence)[0]
 
 
 def _invokes_compiler_or_test_runner(cmd_line: str) -> bool:

@@ -110,8 +110,6 @@ class _StopQualityRules:
         r")",
         re.IGNORECASE,
     )
-    INLINE_BLOCK_COMMENT_RE = _LazyRegex(r"/\*.*?\*/")
-    PURE_BLOCK_COMMENT_LINE_RE = _LazyRegex(r"^\s*(?:/\*.*|\*(?:\s|$).*)")
     NON_PY_PROD_STUB_RE = _LazyRegex(
         r"(?:"
         r"\b(?:todo|unimplemented)!\s*\(|"
@@ -147,17 +145,610 @@ class _StopQualityRules:
         re.IGNORECASE,
     )
 
+    NON_TOOL_RESULT_STEP_TYPES = frozenset({
+        "CHECKPOINT", "EPHEMERAL_MESSAGE", "KNOWLEDGE_ARTIFACTS", "TASK_BOUNDARY",
+        "USER_SETTINGS", "USER_SETTINGS_CHANGE", "CONVERSATION_START", "COMPACTION", "METADATA",
+    })
+    JS_SYNTAX_ONLY_EXTS = frozenset({".js", ".mjs", ".cjs"})
+    BRAIN_CONV_ID_RE = _LazyRegex(r"^[A-Za-z0-9._-]+$")
+    CANONICAL_SHELL_HDR_LINE_RE = _LazyRegex(
+        r"^(?:Created At|Completed At|Started At|Finished At|Working Directory|Cwd|"
+        r"Command|Status|Task ID|Command ID|Exit code)\s*:",
+        re.IGNORECASE,
+    )
+    TRUSTED_VERIFY_BIN_PREFIXES = (
+        "/usr/bin/", "/bin/", "/usr/local/bin/", "/opt/homebrew/bin/",
+        ".venv/bin/", "venv/bin/", ".venv/scripts/", "venv/scripts/",
+    )
+    SAFE_ENV_BOOL_FLAGS = frozenset({"-i", "--ignore-environment"})
+    SAFE_ENV_VAL_FLAGS = frozenset({"-u", "--unset"})
+    SAFE_TIMEOUT_BOOL_FLAGS = frozenset({"--preserve-status", "--foreground", "--verbose"})
+    SAFE_TIMEOUT_VAL_FLAGS = frozenset({"-k", "-s", "--kill-after", "--signal"})
+    SAFE_RUNNER_RUN_BOOL_FLAGS = frozenset({
+        "--frozen", "--locked", "--offline", "--no-sync", "--quiet", "-q",
+        "--verbose", "-v", "--all-extras", "--all-groups", "--dev", "--no-dev",
+    })
+    SAFE_RUNNER_RUN_VAL_FLAGS = frozenset({"--extra", "--group"})
+    SAFE_NODE_CHECK_BOOL_FLAGS = frozenset({
+        "-c", "--check", "--no-warnings", "--no-deprecation", "--throw-deprecation",
+        "--trace-deprecation", "--trace-warnings", "--experimental-strip-types",
+    })
+    SAFE_NODE_CHECK_VAL_FLAGS = frozenset({"--input-type"})
+    SAFE_COMPILEALL_BOOL_FLAGS = frozenset({"-q", "-qq", "-f", "-l", "--quiet", "--hardlink-dupes"})
+    SAFE_COMPILEALL_VAL_FLAGS = frozenset({"-j", "-r", "-x", "-o", "--workers", "--invalidation-mode"})
+    SAFE_PYRIGHT_BOOL_FLAGS = frozenset({
+        "--outputjson", "--stats", "--verbose", "--warnings", "--lib", "--dependencies", "--skipunresearched",
+    })
+    SAFE_PYRIGHT_VAL_FLAGS = frozenset({"--level", "--pythonversion", "--pythonplatform", "--threads"})
+    SAFE_PYLINT_BOOL_FLAGS = frozenset({"-E", "--errors-only", "-v", "--verbose", "-rn", "-sn"})
+    SAFE_PYLINT_VAL_FLAGS = frozenset({
+        "-j", "--jobs", "-d", "--disable", "-e", "--enable", "--msg-template",
+        "--fail-under", "--fail-on", "--recursive", "--ignore", "--ignore-paths",
+        "--max-line-length", "--confidence", "--reports", "--score",
+    })
+    SAFE_RUFF_FMT_BOOL_FLAGS = frozenset({
+        "--check", "--diff", "--quiet", "-q", "--verbose", "-v", "--silent", "-s",
+        "--respect-gitignore", "--no-respect-gitignore", "--preview", "--no-preview",
+        "--isolated", "--no-cache", "--force-exclude", "--no-force-exclude",
+    })
+    SAFE_RUFF_FMT_VAL_FLAGS = frozenset({
+        "--line-length", "--target-version", "--exclude", "--extend-exclude",
+        "--extension", "--range", "--stdin-filename",
+    })
+    _WIN_PATH_SEP_NEIGHBORS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:-")
+    _CAPABILITY_ATTR_CHAINS = frozenset({
+        "os.name", "sys.platform", "sys.version_info", "platform.system",
+        "shutil.which", "importlib.util.find_spec", "os.geteuid",
+    })
+    _CAPABILITY_IDENT_NAMES = frozenset({"IS_ROOT", "IS_WINDOWS", "POSIX"})
+    _JS_REGEX_EXTS = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"})
+    _JS_REGEX_PREV_CHARS = frozenset("=(,[!&|?:;{}~+-%^<>")
+    _JS_REGEX_PREV_KEYWORDS = frozenset({
+        "return", "case", "throw", "typeof", "in", "of", "void", "delete", "yield", "await", "new",
+    })
+    _RS_CHAR_LITERAL_RE = _LazyRegex(
+        r"^'(?:[^'\\\n]|\\(?:['\"\\nrt0]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}))'"
+    )
+    _RS_RAW_STR_START_RE = _LazyRegex(r"^(?:[bc])?r(#*)\"")
+
+    @classmethod
+    def _is_safe_stop_verify_segment(cls, raw_seg: str, *, preceded_by_pipe: bool) -> bool:
+        """
+        Fail-closed Stop-Gate-only allowlist recognizer for source-non-mutating verification segments
+        (`python -m compileall|pyright|pylint`, `python -m ruff format --check|--diff`,
+        `python -m pytest -p no:<plugin>`, and `node -c|--check <file>`). Never weakens PreToolUse.
+        """
+        if preceded_by_pipe or not raw_seg or not raw_seg.strip():
+            return False
+        from ._shell_guard import _FlightShellClassifier, _strip_benign_fd_null_redirections
+
+        seg_no_fd = _strip_benign_fd_null_redirections(raw_seg.strip())
+        # Fail closed on unquoted shell redirections, expansions, subshells, backgrounding,
+        # backslash-newline continuations, option backslash escapes, or Win quote diffs.
+        norm_chars: List[str] = []
+        qmode = ""
+        tok_start = True
+        tok_is_opt = False
+        i = 0
+        n = len(seg_no_fd)
+        while i < n:
+            ch = seg_no_fd[i]
+            if not qmode:
+                if ch in (" ", "\t"):
+                    tok_start = True
+                    tok_is_opt = False
+                    norm_chars.append(ch)
+                    i += 1
+                    continue
+                if ch == "\\":
+                    if i + 1 >= n:
+                        return False
+                    nxt = seg_no_fd[i + 1]
+                    if nxt in ("\n", "\r") or tok_is_opt:
+                        return False
+                    if (
+                        i > 0
+                        and seg_no_fd[i - 1] in cls._WIN_PATH_SEP_NEIGHBORS
+                        and nxt in cls._WIN_PATH_SEP_NEIGHBORS
+                    ):
+                        norm_chars.append("/")
+                        i += 1
+                        continue
+                    return False
+                if ch in ("'", '"'):
+                    qmode = ch
+                    tok_start = False
+                    norm_chars.append(ch)
+                    i += 1
+                    continue
+                if ch in ("$", "`", "(", ")", "<", ">", "{", "}", "&", "\n", "\r"):
+                    return False
+                if tok_start:
+                    tok_is_opt = ch == "-"
+                    tok_start = False
+                norm_chars.append(ch)
+                i += 1
+            elif qmode == "'":
+                if ch in ("\n", "\r"):
+                    return False
+                norm_chars.append(ch)
+                if ch == "'":
+                    qmode = ""
+                i += 1
+            else:
+                if ch == "\\":
+                    if i + 1 >= n:
+                        return False
+                    nxt_dq = seg_no_fd[i + 1]
+                    if nxt_dq in ('"', "\n", "\r"):
+                        return False
+                    norm_chars.append(ch)
+                    norm_chars.append(nxt_dq)
+                    i += 2
+                    continue
+                if ch in ("$", "`", "\n", "\r"):
+                    return False
+                norm_chars.append(ch)
+                if ch == '"':
+                    qmode = ""
+                i += 1
+        if qmode:
+            return False
+
+        import shlex
+
+        try:
+            tokens = shlex.split("".join(norm_chars), posix=True)
+        except ValueError:
+            return False
+        if not tokens or any(("\n" in tk or "\r" in tk) for tk in tokens):
+            return False
+
+        def _consume_allowlisted_opts(
+            start_i: int,
+            bool_flags: frozenset[str],
+            val_flags: frozenset[str],
+            *,
+            lower_cmp: bool = True,
+            allow_safe_env: bool = False,
+        ) -> Tuple[int, bool]:
+            k = start_i
+            while k < len(tokens):
+                tk = tokens[k]
+                if tk == "--":
+                    return k + 1, True
+                if tk.startswith("-"):
+                    cmp_tk = tk.lower() if lower_cmp else tk
+                    if cmp_tk in bool_flags:
+                        k += 1
+                        continue
+                    base_tk = cmp_tk.split("=", 1)[0]
+                    if base_tk in val_flags:
+                        if "=" in cmp_tk:
+                            k += 1
+                            continue
+                        if k + 1 < len(tokens):
+                            k += 2
+                            continue
+                        return k, False
+                    return k, False
+                if allow_safe_env and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tk):
+                    if tk.split("=", 1)[0] not in _FlightShellClassifier.SAFE_READONLY_ENV_KEYS:
+                        return k, False
+                    k += 1
+                    continue
+                break
+            return k, True
+
+        idx = 0
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+                if tok.split("=", 1)[0] not in _FlightShellClassifier.SAFE_READONLY_ENV_KEYS:
+                    return False
+                idx += 1
+                continue
+            low_w = _VerificationCmdSpecs.norm_verb(tok)
+            if low_w in ("command", "builtin", "time", "nice", "nohup"):
+                idx += 1
+                continue
+            if low_w == "env":
+                idx, ok = _consume_allowlisted_opts(
+                    idx + 1, cls.SAFE_ENV_BOOL_FLAGS, cls.SAFE_ENV_VAL_FLAGS, lower_cmp=False, allow_safe_env=True
+                )
+                if not ok:
+                    return False
+                continue
+            if low_w == "timeout" and idx + 1 < len(tokens):
+                idx, ok = _consume_allowlisted_opts(
+                    idx + 1, cls.SAFE_TIMEOUT_BOOL_FLAGS, cls.SAFE_TIMEOUT_VAL_FLAGS, lower_cmp=True
+                )
+                if not ok or idx >= len(tokens) or not re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", tokens[idx]):
+                    return False
+                idx += 1
+                continue
+            if low_w in ("uv", "poetry", "pipenv") and idx + 1 < len(tokens) and tokens[idx + 1].lower() == "run":
+                idx, ok = _consume_allowlisted_opts(
+                    idx + 2, cls.SAFE_RUNNER_RUN_BOOL_FLAGS, cls.SAFE_RUNNER_RUN_VAL_FLAGS, lower_cmp=True
+                )
+                if not ok:
+                    return False
+                continue
+            break
+        if idx >= len(tokens):
+            return False
+
+        raw_verb = tokens[idx]
+        norm_vpath = raw_verb.replace("\\", "/")
+        if "/" in norm_vpath:
+            if ".." in norm_vpath.split("/") or not norm_vpath.lower().startswith(cls.TRUSTED_VERIFY_BIN_PREFIXES):
+                return False
+        verb = _VerificationCmdSpecs.norm_verb(raw_verb)
+        args = tokens[idx + 1 :]
+
+        def _check_allowlisted_mod_args(
+            mod_tokens: Sequence[str],
+            bool_flags: frozenset[str],
+            val_flags: frozenset[str],
+            *,
+            lower_cmp: bool = True,
+            allow_short_attached_digits: frozenset[str] = frozenset(),
+            allow_pylint_output_fmt: bool = False,
+        ) -> bool:
+            mi = 0
+            after_dd = False
+            while mi < len(mod_tokens):
+                ma = mod_tokens[mi]
+                if not after_dd and ma == "--":
+                    after_dd = True
+                    mi += 1
+                    continue
+                if after_dd or not ma.startswith("-") or ma == "-":
+                    mi += 1
+                    continue
+                cmp_ma = ma.lower() if lower_cmp else ma
+                if cmp_ma in bool_flags:
+                    mi += 1
+                    continue
+                if allow_short_attached_digits and len(ma) > 2 and ma[:2] in allow_short_attached_digits and ma[2:].isdigit():
+                    mi += 1
+                    continue
+                if allow_pylint_output_fmt:
+                    if ma in ("-f", "--output-format"):
+                        if mi + 1 >= len(mod_tokens) or ":" in mod_tokens[mi + 1]:
+                            return False
+                        mi += 2
+                        continue
+                    if ma.startswith("--output-format="):
+                        if ":" in ma.split("=", 1)[1]:
+                            return False
+                        mi += 1
+                        continue
+                    if ma.startswith("-f") and not ma.startswith("--") and len(ma) > 2:
+                        if ":" in ma[2:]:
+                            return False
+                        mi += 1
+                        continue
+                base_ma = cmp_ma.split("=", 1)[0]
+                if base_ma in val_flags:
+                    if "=" in cmp_ma:
+                        mi += 1
+                        continue
+                    if mi + 1 < len(mod_tokens):
+                        mi += 2
+                        continue
+                    return False
+                return False
+            return True
+
+        if verb in ("node", "nodejs"):
+            has_check = False
+            ai = 0
+            while ai < len(args):
+                a = args[ai]
+                if a == "--":
+                    ai += 1
+                    break
+                if not a.startswith("-"):
+                    break
+                low_a = a.lower()
+                if low_a in ("-c", "--check"):
+                    has_check = True
+                    ai += 1
+                    continue
+                if low_a in cls.SAFE_NODE_CHECK_BOOL_FLAGS:
+                    ai += 1
+                    continue
+                base_na = low_a.split("=", 1)[0]
+                if base_na in cls.SAFE_NODE_CHECK_VAL_FLAGS:
+                    if "=" in low_a:
+                        ai += 1
+                        continue
+                    if ai + 1 < len(args):
+                        ai += 2
+                        continue
+                    return False
+                return False
+            if not has_check:
+                return False
+            rem_node = args[ai:]
+            return len(rem_node) == 1 and bool(rem_node[0]) and not rem_node[0].startswith("-")
+
+        if verb == "py" or re.fullmatch(r"python(?:3(?:\.\d+)?)?", verb):
+            safe_short_py = frozenset("BEISsuqO")
+            pi = 0
+            mod_name = ""
+            mod_args: List[str] = []
+            while pi < len(args):
+                tok = args[pi]
+                if tok == "--" or not tok.startswith("-") or tok == "-":
+                    return False
+                if tok == "--check-hash-based-pycs":
+                    if pi + 1 >= len(args):
+                        return False
+                    pi += 2
+                    continue
+                if tok.startswith("--check-hash-based-pycs="):
+                    pi += 1
+                    continue
+                if tok.startswith("--"):
+                    return False
+                sb = tok[1:]
+                if not sb:
+                    return False
+                j = 0
+                saw_m = False
+                while j < len(sb):
+                    ch = sb[j]
+                    if ch in ("W", "X"):
+                        val_wx = sb[j + 1 :]
+                        if not val_wx:
+                            if pi + 1 >= len(args):
+                                return False
+                            pi += 1
+                            val_wx = args[pi]
+                        if ch == "X" and "pycache_prefix" in val_wx.lower():
+                            return False
+                        break
+                    if ch == "m":
+                        rem = sb[j + 1 :]
+                        if rem:
+                            mod_name = rem.lower()
+                            mod_args = args[pi + 1 :]
+                        elif pi + 1 < len(args):
+                            mod_name = args[pi + 1].lower()
+                            mod_args = args[pi + 2 :]
+                        else:
+                            return False
+                        saw_m = True
+                        break
+                    if ch not in safe_short_py:
+                        return False
+                    j += 1
+                if saw_m:
+                    break
+                pi += 1
+            if not mod_name:
+                return False
+            if mod_name == "compileall":
+                return _check_allowlisted_mod_args(
+                    mod_args,
+                    cls.SAFE_COMPILEALL_BOOL_FLAGS,
+                    cls.SAFE_COMPILEALL_VAL_FLAGS,
+                    lower_cmp=False,
+                    allow_short_attached_digits=frozenset({"-j", "-r", "-o"}),
+                )
+            if mod_name == "pyright":
+                return _check_allowlisted_mod_args(
+                    mod_args, cls.SAFE_PYRIGHT_BOOL_FLAGS, cls.SAFE_PYRIGHT_VAL_FLAGS, lower_cmp=True
+                )
+            if mod_name == "pylint":
+                return _check_allowlisted_mod_args(
+                    mod_args,
+                    cls.SAFE_PYLINT_BOOL_FLAGS,
+                    cls.SAFE_PYLINT_VAL_FLAGS,
+                    lower_cmp=False,
+                    allow_short_attached_digits=frozenset({"-j"}),
+                    allow_pylint_output_fmt=True,
+                )
+            if mod_name == "ruff":
+                if not mod_args or mod_args[0] != "format":
+                    return False
+                tail = mod_args[1:]
+                if _FlightShellClassifier._extract_py_tool_write_targets("ruff", tail)[0]:
+                    return False
+                saw_check = False
+                ti = 0
+                while ti < len(tail):
+                    ta = tail[ti]
+                    if ta == "--":
+                        break
+                    if not ta.startswith("-") or ta == "-":
+                        ti += 1
+                        continue
+                    if ta in ("--check", "--diff"):
+                        saw_check = True
+                        ti += 1
+                        continue
+                    if ta in cls.SAFE_RUFF_FMT_BOOL_FLAGS:
+                        ti += 1
+                        continue
+                    base_ta = ta.split("=", 1)[0]
+                    if base_ta in cls.SAFE_RUFF_FMT_VAL_FLAGS:
+                        if "=" in ta:
+                            ti += 1
+                            continue
+                        if ti + 1 < len(tail):
+                            ti += 2
+                            continue
+                        return False
+                    return False
+                return saw_check
+            if mod_name == "pytest":
+                mi = 0
+                saw_no_plugin = False
+                remaining: List[str] = []
+                after_dd = False
+                while mi < len(mod_args):
+                    ma = mod_args[mi]
+                    if not after_dd and ma == "--":
+                        after_dd = True
+                        remaining.append(ma)
+                        mi += 1
+                        continue
+                    if not after_dd:
+                        pval: Optional[str] = None
+                        step = 1
+                        if ma in ("-p", "--plugin"):
+                            if mi + 1 >= len(mod_args):
+                                return False
+                            pval = mod_args[mi + 1]
+                            step = 2
+                        elif ma.startswith("--plugin="):
+                            pval = ma.split("=", 1)[1]
+                        elif ma.startswith("-p") and not ma.startswith("--") and len(ma) > 2:
+                            pval = ma[2:]
+                        if pval is not None:
+                            if not pval.startswith("no:") or len(pval) <= 3:
+                                return False
+                            saw_no_plugin = True
+                            mi += step
+                            continue
+                    remaining.append(ma)
+                    mi += 1
+                return saw_no_plugin and not _FlightShellClassifier._extract_py_tool_write_targets("pytest", remaining)[0]
+        return False
+
+    @classmethod
+    def _scrub_safe_stop_verify_segments(cls, cmd_line: str) -> str:
+        """Replaces verified source-non-mutating verification segments with `true` while leaving all other segments intact."""
+        out: List[str] = []
+        n = len(cmd_line)
+        i = 0
+        seg_start = 0
+        qmode = ""
+        preceded_by_pipe = False
+        changed = False
+        while i < n:
+            ch = cmd_line[i]
+            if not qmode:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch in ("'", '"'):
+                    qmode = ch
+                    i += 1
+                    continue
+                if ch == "#":
+                    if i == seg_start or cmd_line[i - 1] in " \t":
+                        nl = cmd_line.find("\n", i)
+                        i = n if nl == -1 else nl
+                        continue
+                two = cmd_line[i : i + 2]
+                if two in ("&>", ">&", "<&"):
+                    i += 2
+                    continue
+                sep = ""
+                if two in ("&&", "||", "|&"):
+                    sep = two
+                elif ch in (";", "\n", "|", "&"):
+                    sep = ch
+                if sep:
+                    seg = cmd_line[seg_start:i]
+                    if cls._is_safe_stop_verify_segment(seg, preceded_by_pipe=preceded_by_pipe):
+                        out.append(" true ")
+                        changed = True
+                    else:
+                        out.append(seg)
+                    out.append(sep)
+                    preceded_by_pipe = sep in ("|", "|&")
+                    i += len(sep)
+                    seg_start = i
+                    continue
+                i += 1
+            elif qmode == "'":
+                if ch == "'":
+                    qmode = ""
+                i += 1
+            else:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == '"':
+                    qmode = ""
+                i += 1
+        tail_seg = cmd_line[seg_start:]
+        if not qmode and cls._is_safe_stop_verify_segment(tail_seg, preceded_by_pipe=preceded_by_pipe):
+            out.append(" true ")
+            changed = True
+        else:
+            out.append(tail_seg)
+        return "".join(out) if changed else cmd_line
+
+    @staticmethod
+    def _strip_posix_line_continuations(cmd_line: str) -> str:
+        """Removes POSIX `\\<newline>` line continuations outside single quotes before shell inspection."""
+        if "\\\n" not in cmd_line and "\\\r\n" not in cmd_line:
+            return cmd_line
+        out: List[str] = []
+        n = len(cmd_line)
+        i = 0
+        qmode = ""
+        while i < n:
+            ch = cmd_line[i]
+            if not qmode:
+                if ch == "\\":
+                    if cmd_line[i : i + 3] == "\\\r\n":
+                        i += 3
+                        continue
+                    if cmd_line[i : i + 2] == "\\\n":
+                        i += 2
+                        continue
+                    if i + 1 < n:
+                        out.append(cmd_line[i : i + 2])
+                        i += 2
+                        continue
+                elif ch in ("'", '"'):
+                    qmode = ch
+                out.append(ch)
+                i += 1
+            elif qmode == "'":
+                if ch == "'":
+                    qmode = ""
+                out.append(ch)
+                i += 1
+            else:
+                if ch == "\\":
+                    if cmd_line[i : i + 3] == "\\\r\n":
+                        i += 3
+                        continue
+                    if cmd_line[i : i + 2] == "\\\n":
+                        i += 2
+                        continue
+                    if i + 1 < n:
+                        out.append(cmd_line[i : i + 2])
+                        i += 2
+                        continue
+                elif ch == '"':
+                    qmode = ""
+                out.append(ch)
+                i += 1
+        return "".join(out)
+
     @classmethod
     def is_mutating_shell_command(cls, cmd_line: str) -> bool:
         """
         Returns True when `cmd_line` performs an unquoted shell mutation (or git worktree/history write).
-        Strips benign stderr/null redirections (`2>/dev/null`, `2>&1`) on the fast path, and lazily
-        reuses `_shell_guard._shell_has_unquoted_mutation` so pure read-only `python3 -c` and
-        `node -e` / `bun -e` diagnostics and quoted `>` tokens do not trigger false `(shell source edit)` blocks.
+        Strips benign stderr/null redirections (`2>/dev/null`, `2>&1`) on the fast path, scrubs
+        verified Stop-Gate-safe verification segments (`compileall`/`pyright`/`pylint`, `ruff format --check`,
+        `pytest -p no:...`, `node -c/--check`), and lazily reuses `_shell_guard._shell_has_unquoted_mutation`
+        so pure read-only `python3 -c` and `node -e` / `bun -e` diagnostics and quoted `>` tokens do not
+        trigger false `(shell source edit)` blocks.
         """
         if not cmd_line:
             return False
-        cleaned = _BENIGN_STDERR_REDIR_RE.sub(" ", cmd_line)
+        norm_cmd = cls._strip_posix_line_continuations(cmd_line)
+        cleaned = _BENIGN_STDERR_REDIR_RE.sub(" ", norm_cmd)
         if not cls.TX_SHELL_WRITE_HINT_RE.search(cleaned):
             return False
         from ._shell_guard import (
@@ -167,9 +758,11 @@ class _StopQualityRules:
             _strip_unquoted_shell_comments,
         )
 
-        if _shell_has_unquoted_mutation(cmd_line, allow_readonly_js_eval=True):
+        effective_cmd = cls._scrub_safe_stop_verify_segments(norm_cmd)
+        if _shell_has_unquoted_mutation(effective_cmd, allow_readonly_js_eval=True):
             return True
-        unquoted = _QUOTED_SPAN_RE.sub('"__QUOTED__"', _strip_unquoted_shell_comments(cleaned))
+        eff_cleaned = _BENIGN_STDERR_REDIR_RE.sub(" ", effective_cmd)
+        unquoted = _QUOTED_SPAN_RE.sub('"__QUOTED__"', _strip_unquoted_shell_comments(eff_cleaned))
         return bool(
             re.search(
                 rf"\bgit(?:\.(?:exe|EXE))?{_GIT_GLOBAL_OPTS}\s+(?:apply|checkout|cherry-pick|merge|revert)\b",
@@ -208,14 +801,231 @@ class _StopQualityRules:
     )
 
     @classmethod
-    def strip_inline_comments(cls, code_line: str, *, is_python: bool = False) -> str:
-        """Strips inline `/* ... */` spans on C-like files; never treats Python or bare `* (` continuations as comments."""
-        if is_python:
-            return code_line
-        stripped = cls.INLINE_BLOCK_COMMENT_RE.sub(" ", code_line)
-        if stripped.lstrip().startswith("/*"):
+    def is_new_file_capability_skip(cls, added_body: str) -> bool:
+        """
+        AST-validated check for genuine capability-gated `@unittest.skipIf`/`@unittest.skipUnless`/
+        `@pytest.mark.skipif` decorators on brand-new test files (ignores `reason=` text and rejects
+        tautological constant conditions like `(True)`, `not False`, `True or ...`, or string literals).
+        """
+        if not added_body or not _NEW_FILE_CAPABILITY_SKIP_RE.search(added_body):
+            return False
+        try:
+            tree = ast.parse(f"{added_body.strip()}\ndef _f():\n    pass\n")
+        except SyntaxError:
+            return False
+        if not tree.body or not isinstance(tree.body[0], ast.FunctionDef) or len(tree.body[0].decorator_list) != 1:
+            return False
+        dec = tree.body[0].decorator_list[0]
+        if not isinstance(dec, ast.Call):
+            return False
+        cond_node: Optional[ast.expr] = None
+        if dec.args:
+            cond_node = dec.args[0]
+        else:
+            for kw in dec.keywords:
+                if kw.arg == "condition":
+                    cond_node = kw.value
+                    break
+        if cond_node is None:
+            return False
+
+        def _const_truthiness(node: ast.AST) -> Optional[bool]:
+            if isinstance(node, ast.Constant):
+                return bool(node.value)
+            if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+                inner = _const_truthiness(node.operand)
+                return None if inner is None else (not inner)
+            return None
+
+        if _const_truthiness(cond_node) is not None:
+            return False
+
+        def _attr_chain(node: ast.AST) -> str:
+            parts: List[str] = []
+            cur = node
+            while isinstance(cur, ast.Attribute):
+                parts.append(cur.attr)
+                cur = cur.value
+            if isinstance(cur, ast.Name):
+                parts.append(cur.id)
+                return ".".join(reversed(parts))
             return ""
-        return stripped
+
+        saw_cap = False
+        for node in ast.walk(cond_node):
+            if isinstance(node, ast.BoolOp):
+                if isinstance(node.op, ast.Or) and any(_const_truthiness(v) is True for v in node.values):
+                    return False
+                if isinstance(node.op, ast.And) and any(_const_truthiness(v) is False for v in node.values):
+                    return False
+            if isinstance(node, ast.Attribute) and _attr_chain(node) in cls._CAPABILITY_ATTR_CHAINS:
+                saw_cap = True
+            elif isinstance(node, ast.Name) and node.id in cls._CAPABILITY_IDENT_NAMES:
+                saw_cap = True
+        return saw_cap
+
+    @classmethod
+    def strip_block_comments_line(
+        cls,
+        code_line: str,
+        in_block_comment: bool = False,
+        *,
+        is_python: bool = False,
+        ext: str = "",
+        ml_state: Optional[List[str]] = None,
+    ) -> Tuple[str, bool]:
+        """Language- and quote-aware linear C-style `/* ... */` and `//` stripper preserving `*slot`, Rust lifetimes/raw strings, JS regex/templates, and multiline strings."""
+        if is_python:
+            return code_line, False
+        ext_low = ext.lower()
+        ml = ml_state[0] if ml_state is not None else ""
+        out: List[str] = []
+        i = 0
+        n = len(code_line)
+        in_blk = in_block_comment
+        while i < n:
+            if ml:
+                if ml == "`":
+                    allow_esc = ext_low != ".go"
+                    while i < n:
+                        c2 = code_line[i]
+                        out.append(c2)
+                        if allow_esc and c2 == "\\" and i + 1 < n:
+                            out.append(code_line[i + 1])
+                            i += 2
+                            continue
+                        i += 1
+                        if c2 == "`":
+                            ml = ""
+                            break
+                    continue
+                if ml == '"""':
+                    while i < n:
+                        if code_line[i : i + 3] == '"""':
+                            out.append('"""')
+                            i += 3
+                            ml = ""
+                            break
+                        c2 = code_line[i]
+                        out.append(c2)
+                        if c2 == "\\" and i + 1 < n:
+                            out.append(code_line[i + 1])
+                            i += 2
+                            continue
+                        i += 1
+                    continue
+                if ml.startswith("r"):
+                    close_seq = '"' + "#" * (len(ml) - 2)
+                    end_r = code_line.find(close_seq, i)
+                    if end_r == -1:
+                        out.append(code_line[i:])
+                        i = n
+                    else:
+                        out.append(code_line[i : end_r + len(close_seq)])
+                        i = end_r + len(close_seq)
+                        ml = ""
+                    continue
+            if in_blk:
+                end_idx = code_line.find("*/", i)
+                if end_idx == -1:
+                    if ml_state is not None:
+                        ml_state[0] = ml
+                    return "".join(out), True
+                out.append(" ")
+                i = end_idx + 2
+                in_blk = False
+                continue
+            ch = code_line[i]
+            if code_line[i : i + 3] == '"""':
+                out.append('"""')
+                i += 3
+                ml = '"""'
+                continue
+            if ext_low == ".rs" and ch in ("r", "b", "c"):
+                prev_ch = code_line[i - 1] if i > 0 else ""
+                if not (prev_ch.isalnum() or prev_ch == "_"):
+                    m_raw = cls._RS_RAW_STR_START_RE.match(code_line[i:])
+                    if m_raw:
+                        raw_open = m_raw.group(0)
+                        out.append(raw_open)
+                        i += len(raw_open)
+                        ml = "r" + m_raw.group(1) + '"'
+                        continue
+            if ext_low == ".rs" and ch == "'":
+                m_ch = cls._RS_CHAR_LITERAL_RE.match(code_line[i:])
+                if m_ch:
+                    out.append(m_ch.group(0))
+                    i += m_ch.end()
+                else:
+                    out.append(ch)
+                    i += 1
+                continue
+            if ch == "`":
+                out.append(ch)
+                i += 1
+                ml = "`"
+                continue
+            if ch in ("'", '"'):
+                q = ch
+                out.append(ch)
+                i += 1
+                while i < n:
+                    c2 = code_line[i]
+                    out.append(c2)
+                    if c2 == "\\" and i + 1 < n:
+                        out.append(code_line[i + 1])
+                        i += 2
+                        continue
+                    i += 1
+                    if c2 == q:
+                        break
+                continue
+            if code_line[i : i + 2] == "//":
+                break
+            if code_line[i : i + 2] == "/*":
+                out.append(" ")
+                i += 2
+                in_blk = True
+                continue
+            if ext_low in cls._JS_REGEX_EXTS and ch == "/":
+                prefix_s = "".join(out).rstrip()
+                is_re_ctx = not prefix_s or prefix_s[-1] in cls._JS_REGEX_PREV_CHARS
+                if not is_re_ctx:
+                    m_kw = re.search(r"([A-Za-z_$][A-Za-z0-9_$]*)$", prefix_s)
+                    if m_kw and m_kw.group(1) in cls._JS_REGEX_PREV_KEYWORDS:
+                        is_re_ctx = True
+                if is_re_ctx:
+                    j = i + 1
+                    in_cc = False
+                    closed_re = False
+                    while j < n:
+                        rc = code_line[j]
+                        if rc == "\\" and j + 1 < n:
+                            j += 2
+                            continue
+                        if rc == "[":
+                            in_cc = True
+                        elif rc == "]":
+                            in_cc = False
+                        elif rc == "/" and not in_cc:
+                            closed_re = True
+                            j += 1
+                            break
+                        j += 1
+                    if closed_re:
+                        out.append(code_line[i:j])
+                        i = j
+                        continue
+            out.append(ch)
+            i += 1
+        if ml_state is not None:
+            ml_state[0] = ml
+        return "".join(out), in_blk
+
+    @classmethod
+    def strip_inline_comments(cls, code_line: str, *, is_python: bool = False, ext: str = "") -> str:
+        """Strips inline `/* ... */` and `//` spans on C-like files; never treats Python or bare `* (` continuations as comments."""
+        return cls.strip_block_comments_line(code_line, False, is_python=is_python, ext=ext)[0]
 
     @classmethod
     def read_workspace_bytes_safe(
@@ -480,6 +1290,43 @@ class _StopQualityRules:
         ]
 
     @classmethod
+    def _is_antigravity_brain_scratch_path(cls, norm_path: str) -> bool:
+        """
+        True strictly for regular non-symlink paths inside `~/.gemini/antigravity/brain/<conv_id>/scratch/`.
+        Rejects `..`, NULs, symlinked brain roots, and symlink components escaping to workspace files.
+        """
+        if not norm_path or "\x00" in norm_path:
+            return False
+        if ".." in norm_path.split("/"):
+            return False
+        is_win_drive = bool(re.match(r"^[A-Za-z]:/", norm_path))
+        if is_win_drive and os.name != "nt":
+            return False
+        try:
+            p = Path(norm_path).expanduser()
+            if not p.is_absolute():
+                return False
+            brain_abs = Path(os.path.abspath(Path.home() / ".gemini" / "antigravity" / "brain"))
+            cand_abs = Path(os.path.abspath(p))
+            if cand_abs == brain_abs or not is_within(cand_abs, brain_abs):
+                return False
+            if brain_abs.is_symlink():
+                return False
+            rel = cand_abs.relative_to(brain_abs)
+            if len(rel.parts) < 3 or not cls.BRAIN_CONV_ID_RE.match(rel.parts[0]) or rel.parts[1] != "scratch":
+                return False
+            cur = brain_abs
+            for part in rel.parts:
+                cur = cur / part
+                if cur.is_symlink():
+                    return False
+            brain_res = brain_abs.resolve()
+            cand_res = cand_abs.resolve()
+            return cand_res != brain_res and is_within(cand_res, brain_res)
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    @classmethod
     def is_workspace_source_code_target(cls, raw_target: str, workspaces: Sequence[Path]) -> Tuple[bool, bool]:
         """Returns `(is_ws_source_code, is_non_py)` using `_parse_file_uri` and lexical/resolved workspace containment."""
         if not raw_target:
@@ -496,6 +1343,8 @@ class _StopQualityRules:
             return False, False
         is_non_py = suffix != ".py"
         if not workspaces:
+            if cls._is_antigravity_brain_scratch_path(norm):
+                return False, False
             return True, is_non_py
         m_win = re.match(r"^([A-Za-z]):/(.*)$", norm)
         if m_win:
@@ -523,6 +1372,8 @@ class _StopQualityRules:
         payload: Dict[str, Any],
         workspaces: Sequence[Path],
         modified_diff_paths: Sequence[str] = (),
+        *,
+        defer_state: Optional[List[bool]] = None,
     ) -> List[str]:
         """
         Chronological post-last-code-write verification-evidence gate (ADR-0019):
@@ -570,14 +1421,16 @@ class _StopQualityRules:
 
         # pending_calls items: (call_id, tool_name, args_obj, cmd_line)
         pending_calls: List[Tuple[str, str, Any, str]] = []
-        # pending_bg maps tid -> (launch_op_idx, ver_kind)
-        pending_bg: Dict[str, Tuple[int, str]] = {}
+        # pending_bg maps tid -> (launch_op_idx, ver_kind, syntax_lang)
+        pending_bg: Dict[str, Tuple[int, str, str]] = {}
         op_idx = 0
         last_code_write_idx = -1
         written_has_non_py = any(ext != ".py" for ext in diff_code_exts)
+        written_code_exts: set[str] = set(diff_code_exts)
         written_code_samples: List[str] = []
         last_pass_launch_idx = -1
         last_full_pass_launch_idx = -1
+        last_syntax_pass_lang = ""
 
         def _norm_tool(raw_name: Any) -> str:
             s = str(raw_name or "").strip().lower()
@@ -590,40 +1443,108 @@ class _StopQualityRules:
                     return v.strip()
             return ""
 
-        def _record_code_write(idx_val: int, label: str, *, non_py: bool = False) -> None:
+        def _record_code_write(
+            idx_val: int, label: str, *, non_py: bool = False, ext: str = ""
+        ) -> None:
             nonlocal last_code_write_idx, written_has_non_py
             last_code_write_idx = idx_val
             if non_py:
                 written_has_non_py = True
+            if ext:
+                written_code_exts.add(ext)
             if label and label not in written_code_samples and len(written_code_samples) < 3:
                 written_code_samples.append(label)
 
-        def _credit_pass(launch_idx: int, ver_kind: str) -> None:
-            nonlocal last_pass_launch_idx, last_full_pass_launch_idx
+        def _credit_pass(launch_idx: int, ver_kind: str, syntax_lang: str = "py") -> None:
+            nonlocal last_pass_launch_idx, last_full_pass_launch_idx, last_syntax_pass_lang
             if launch_idx > last_pass_launch_idx:
                 last_pass_launch_idx = launch_idx
+                last_syntax_pass_lang = syntax_lang if ver_kind == "syntax_only" else ""
             if ver_kind == "full" and launch_idx > last_full_pass_launch_idx:
                 last_full_pass_launch_idx = launch_idx
 
-        def _is_clean_zero_result(entry_obj: Dict[str, Any], content_str: str, is_err: bool) -> bool:
+        def _is_clean_zero_result(
+            entry_obj: Dict[str, Any],
+            content_str: str,
+            is_err: bool,
+            *,
+            allow_exit_code_header: bool = False,
+        ) -> bool:
             if is_err:
                 return False
             raw_exit = entry_obj.get("exitCode") if entry_obj.get("exitCode") is not None else entry_obj.get("exit_code")
             if raw_exit is not None:
                 return isinstance(raw_exit, int) and not isinstance(raw_exit, bool) and raw_exit == 0
-            return bool(_VerificationCmdSpecs.CLEAN_EXIT_ZERO_RE.search(content_str)) and not bool(
-                _VerificationCmdSpecs.ABNORMAL_EXIT_RE.search(content_str)
+            hdr_re = (
+                _VerificationCmdSpecs.BG_OUTPUT_HEADER_RE
+                if allow_exit_code_header
+                else _VerificationCmdSpecs.CMD_OUTPUT_HEADER_RE
             )
+            m_out = hdr_re.search(content_str)
+            header_slice = content_str[: m_out.start()] if m_out else content_str
+            has_zero = bool(_VerificationCmdSpecs.CLEAN_EXIT_ZERO_RE.search(header_slice)) or (
+                allow_exit_code_header and bool(_VerificationCmdSpecs.EXIT_CODE_ZERO_RE.search(header_slice))
+            )
+            return has_zero and not bool(_VerificationCmdSpecs.ABNORMAL_EXIT_RE.search(header_slice))
+
+        def _looks_like_shell_result(entry_obj: Dict[str, Any], content_str: str) -> bool:
+            if entry_obj.get("exitCode") is not None or entry_obj.get("exit_code") is not None:
+                return True
+            if not content_str:
+                return False
+            m_out = _VerificationCmdSpecs.CMD_OUTPUT_HEADER_RE.search(content_str)
+            head = content_str[: m_out.start()] if m_out else content_str[:600]
+            if re.search(r"(?m)^\s*(?:Showing lines|Partial read)\b", head):
+                return False
+            for raw_ln in head.splitlines():
+                ln = raw_ln.strip()
+                if not ln:
+                    continue
+                if (
+                    re.match(r"^Command\s+exited\s+with\s+code\s+-?\d+\.?\s*$", ln)
+                    or cls.TX_BG_TASK_ID_RE.search(ln)
+                    or _VerificationCmdSpecs.ABNORMAL_EXIT_RE.search(ln)
+                ):
+                    return True
+                if cls.CANONICAL_SHELL_HDR_LINE_RE.match(ln):
+                    continue
+                return False
+            return False
+
+        def _extract_bg_arg_str(args_obj: Any, keys: Tuple[str, ...]) -> str:
+            if isinstance(args_obj, str):
+                s = args_obj.strip()
+                if s.startswith("{"):
+                    try:
+                        args_obj = json.loads(s)
+                    except ValueError:
+                        return ""
+                else:
+                    return ""
+            if isinstance(args_obj, dict):
+                for k in keys:
+                    v = args_obj.get(k)
+                    if isinstance(v, str) and v.strip():
+                        unwrapped = _VerificationCmdSpecs.unwrap_json_str(v)
+                        if unwrapped:
+                            return unwrapped
+            return ""
 
         def _flush_pending_writes() -> None:
             nonlocal op_idx
             for _cid, tc_name, tc_args, _tc_cmd in pending_calls:
                 if tc_name in WRITE_TOOL_NAMES:
                     op_idx += 1
-                    for tgt in _extract_write_targets(tc_args):
+                    for tgt in _extract_write_targets(tc_args, unwrap_json=True):
                         is_src, is_non_py = cls.is_workspace_source_code_target(tgt, workspaces)
                         if is_src:
-                            _record_code_write(op_idx, Path(tgt.replace("\\", "/")).name, non_py=is_non_py)
+                            tgt_clean = tgt.replace("\\", "/")
+                            _record_code_write(
+                                op_idx,
+                                Path(tgt_clean).name,
+                                non_py=is_non_py,
+                                ext=Path(tgt_clean).suffix.lower(),
+                            )
             pending_calls.clear()
 
         for entry in tail_entries:
@@ -637,14 +1558,19 @@ class _StopQualityRules:
                 or (isinstance(err_field, dict) and bool(err_field))
             )
 
+            if step_type in cls.NON_TOOL_RESULT_STEP_TYPES:
+                continue
+
             if step_type == "SYSTEM_MESSAGE":
                 sender = str(entry.get("sender") or "").strip()
-                m_done = cls.TX_COMPLETED_TASK_ID_RE.search(content)
+                m_bg_out = _VerificationCmdSpecs.BG_OUTPUT_HEADER_RE.search(content)
+                sys_hdr = content[: m_bg_out.start()] if m_bg_out else content
+                m_done = cls.TX_COMPLETED_TASK_ID_RE.search(sys_hdr)
                 done_tid = m_done.group(1) if m_done else (sender if sender in pending_bg else "")
                 if done_tid and done_tid in pending_bg:
-                    launch_idx, ver_kind = pending_bg.pop(done_tid)
-                    if _is_clean_zero_result(entry, content, is_error_status):
-                        _credit_pass(launch_idx, ver_kind)
+                    launch_idx, ver_kind, syn_lang = pending_bg.pop(done_tid)
+                    if _is_clean_zero_result(entry, content, is_error_status, allow_exit_code_header=True):
+                        _credit_pass(launch_idx, ver_kind, syn_lang)
                 continue
 
             if step_type == "PLANNER_RESPONSE":
@@ -671,6 +1597,16 @@ class _StopQualityRules:
                         if pc_id and pc_id == res_call_id:
                             match_idx = pi
                             break
+                if match_idx < 0 and not tool_name and len(pending_calls) > 1:
+                    is_shell_res = _looks_like_shell_result(entry, content)
+                    head_is_shell = pending_calls[0][1] in _SHELL_EXEC_TOOL_NAMES
+                    if is_shell_res != head_is_shell:
+                        for pi, (_pc_id, pc_name, _pa, _pc) in enumerate(pending_calls):
+                            if pc_name in WRITE_TOOL_NAMES:
+                                break
+                            if (pc_name in _SHELL_EXEC_TOOL_NAMES) == is_shell_res:
+                                match_idx = pi
+                                break
                 if match_idx < 0 and (
                     not tool_name
                     or tool_name == pending_calls[0][1]
@@ -687,10 +1623,16 @@ class _StopQualityRules:
 
             if resolved_tool in WRITE_TOOL_NAMES:
                 if not is_error_status:
-                    for tgt in _extract_write_targets(entry_args):
+                    for tgt in _extract_write_targets(entry_args, unwrap_json=True):
                         is_src, is_non_py = cls.is_workspace_source_code_target(tgt, workspaces)
                         if is_src:
-                            _record_code_write(op_idx, Path(tgt.replace("\\", "/")).name, non_py=is_non_py)
+                            tgt_clean = tgt.replace("\\", "/")
+                            _record_code_write(
+                                op_idx,
+                                Path(tgt_clean).name,
+                                non_py=is_non_py,
+                                ext=Path(tgt_clean).suffix.lower(),
+                            )
                 continue
 
             if resolved_tool in _SHELL_EXEC_TOOL_NAMES or cmd_line:
@@ -700,29 +1642,49 @@ class _StopQualityRules:
                     and cmd_line
                     and cls.is_mutating_shell_command(cmd_line)
                 )
-                ver_kind = _classify_verification_command(cmd_line, strict_evidence=True) if not is_mutating_shell else ""
+                ver_kind, syn_lang = (
+                    _VerificationCmdSpecs.classify_with_lang(cmd_line, strict_evidence=True)
+                    if not is_mutating_shell
+                    else ("", "")
+                )
                 if ver_kind:
                     raw_exit = entry.get("exitCode") if entry.get("exitCode") is not None else entry.get("exit_code")
-                    m_bg = cls.TX_BG_TASK_ID_RE.search(content)
+                    m_out_bg = _VerificationCmdSpecs.CMD_OUTPUT_HEADER_RE.search(content)
+                    bg_hdr = content[: m_out_bg.start()] if m_out_bg else content
+                    m_bg = cls.TX_BG_TASK_ID_RE.search(bg_hdr)
                     if (
                         m_bg
                         and not is_error_status
                         and raw_exit is None
-                        and not _VerificationCmdSpecs.ABNORMAL_EXIT_RE.search(content)
+                        and not _VerificationCmdSpecs.CLEAN_EXIT_ZERO_RE.search(bg_hdr)
+                        and not _VerificationCmdSpecs.ABNORMAL_EXIT_RE.search(bg_hdr)
                     ):
-                        pending_bg[m_bg.group(1)] = (op_idx, ver_kind)
+                        pending_bg[m_bg.group(1)] = (op_idx, ver_kind, syn_lang)
                     elif _is_clean_zero_result(entry, content, is_error_status):
-                        _credit_pass(op_idx, ver_kind)
+                        _credit_pass(op_idx, ver_kind, syn_lang)
                 if is_mutating_shell:
-                    _record_code_write(op_idx, "(shell source edit)", non_py=any(e != ".py" for e in diff_code_exts))
+                    _record_code_write(
+                        op_idx,
+                        "(shell source edit)",
+                        non_py=any(e != ".py" for e in diff_code_exts),
+                    )
+                    written_code_exts.update(diff_code_exts)
                 continue
 
             if resolved_tool in cls.BG_COMPLETION_TOOLS:
-                m_done = cls.TX_COMPLETED_TASK_ID_RE.search(content)
-                if m_done and m_done.group(1) in pending_bg:
-                    launch_idx, ver_kind = pending_bg.pop(m_done.group(1))
-                    if _is_clean_zero_result(entry, content, is_error_status):
-                        _credit_pass(launch_idx, ver_kind)
+                m_bg_out = _VerificationCmdSpecs.BG_OUTPUT_HEADER_RE.search(content)
+                bg_comp_hdr = content[: m_bg_out.start()] if m_bg_out else content
+                m_done = cls.TX_COMPLETED_TASK_ID_RE.search(bg_comp_hdr)
+                bg_action = _extract_bg_arg_str(entry_args, ("Action", "action")).lower()
+                arg_tid = _extract_bg_arg_str(entry_args, ("TaskId", "task_id", "CommandId", "command_id"))
+                bg_tid = m_done.group(1) if m_done else arg_tid
+                if bg_tid and bg_tid in pending_bg:
+                    if bg_action == "kill" or is_error_status or _VerificationCmdSpecs.ABNORMAL_EXIT_RE.search(bg_comp_hdr):
+                        pending_bg.pop(bg_tid, None)
+                    elif m_done or _is_clean_zero_result(entry, content, is_error_status, allow_exit_code_header=True):
+                        launch_idx, ver_kind, syn_lang = pending_bg.pop(bg_tid)
+                        if _is_clean_zero_result(entry, content, is_error_status, allow_exit_code_header=True):
+                            _credit_pass(launch_idx, ver_kind, syn_lang)
 
         _flush_pending_writes()
 
@@ -735,6 +1697,31 @@ class _StopQualityRules:
                 ]
             return []
 
+        ws_with_tests = next(
+            (ws for ws in workspaces if any((ws / m).exists() for m in cls.TEST_SUITE_MARKERS)),
+            None,
+        )
+
+        def _syntax_only_suffices(syn_lang: str) -> bool:
+            if ws_with_tests is not None:
+                return False
+            if syn_lang == "js":
+                return bool(written_code_exts) and written_code_exts <= cls.JS_SYNTAX_ONLY_EXTS
+            return not written_has_non_py
+
+        if payload.get("fullyIdle") is False and pending_bg:
+            assistant_msg_tx = _extract_latest_assistant_message(payload)
+            claims_complete = ("### Delivery Block" in assistant_msg_tx) or ("[COMPLETE]" in assistant_msg_tx)
+            if not claims_complete:
+                has_sufficient_inflight_bg = any(
+                    bg_idx > last_code_write_idx and (bg_kind == "full" or _syntax_only_suffices(bg_lang))
+                    for bg_idx, bg_kind, bg_lang in pending_bg.values()
+                )
+                if has_sufficient_inflight_bg:
+                    if defer_state is not None:
+                        defer_state.append(True)
+                    return []
+
         if last_pass_launch_idx <= last_code_write_idx:
             sample = ", ".join(f"`{s}`" for s in written_code_samples) or "workspace source files"
             return [
@@ -744,18 +1731,23 @@ class _StopQualityRules:
             ]
 
         if last_full_pass_launch_idx <= last_code_write_idx:
-            ws_with_tests = next(
-                (ws for ws in workspaces if any((ws / m).exists() for m in cls.TEST_SUITE_MARKERS)),
-                None,
-            )
-            if written_has_non_py or ws_with_tests is not None:
-                ctx_msg = (
-                    f"non-Python source files were modified"
-                    if written_has_non_py
-                    else f"`{ws_with_tests.name}` contains a test suite"  # type: ignore[union-attr]
-                )
+            if not _syntax_only_suffices(last_syntax_pass_lang):
+                if last_syntax_pass_lang == "js":
+                    ctx_msg = (
+                        f"`{ws_with_tests.name}` contains a test suite"  # type: ignore[union-attr]
+                        if ws_with_tests is not None
+                        else "non-JavaScript source files were modified"
+                    )
+                    chk_lbl = "`node -c`/`--check`"
+                else:
+                    ctx_msg = (
+                        "non-Python source files were modified"
+                        if written_has_non_py
+                        else f"`{ws_with_tests.name}` contains a test suite"  # type: ignore[union-attr]
+                    )
+                    chk_lbl = "`py_compile`/`compileall`"
                 return [
-                    f"Insufficient post-edit verification evidence: only syntax-only check (`py_compile`/`compileall`) "
+                    f"Insufficient post-edit verification evidence: only syntax-only check ({chk_lbl}) "
                     f"ran after the last source-code edit, while {ctx_msg} — run the relevant tests or typechecker "
                     "before completing (skills/harness/SKILL.md §3.B)."
                 ]
@@ -2241,7 +3233,7 @@ _ACTIVE_TEST_ASSERT_RE = re.compile(
 _NEW_FILE_CAPABILITY_SKIP_RE = re.compile(
     r"^\s*@(?:unittest\.skip(?:If|Unless)|pytest\.mark\.skipif)\s*\("
     r"(?!\s*(?:True|False|1|0)\s*(?:,|\)))"
-    r"[^#\n]*(?:os\.name|sys\.platform|platform\.system|shutil\.which|os\.geteuid|IS_ROOT|IS_WINDOWS|POSIX)\b"
+    r"[^#\n]*(?:os\.name|sys\.platform|sys\.version_info|platform\.system|shutil\.which|importlib\.util\.find_spec|os\.geteuid|IS_ROOT|IS_WINDOWS|POSIX)\b"
 )
 
 _PY_TEST_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+(test_[A-Za-z0-9_]+)\s*\(")
@@ -2429,6 +3421,8 @@ def inspect_git_diff(
     pending_rename_from = ""
     pending_is_copy = False
     md_fence: Optional[Tuple[str, int]] = None
+    c_block_comment = False
+    c_ml_state: List[str] = [""]
     file_added_lines: Dict[str, List[str]] = {}
     removed_by_prod_file: Dict[str, List[str]] = {}
     removed_assertions_by_test: Dict[str, int] = {}
@@ -2512,6 +3506,8 @@ def inspect_git_diff(
             pending_is_copy = False
             current_file = ""
             md_fence = None
+            c_block_comment = False
+            c_ml_state[0] = ""
             old_ln = 0
             new_ln = 0
             old_rem = 0
@@ -2578,6 +3574,8 @@ def inspect_git_diff(
                         deleted_test_files.add(current_file)
             pending_old_file = ""
             md_fence = None
+            c_block_comment = False
+            c_ml_state[0] = ""
             old_ln = 0
             new_ln = 0
             old_rem = 0
@@ -2606,6 +3604,8 @@ def inspect_git_diff(
                 old_rem = 0
                 new_rem = 0
                 hunk_ctx = ""
+            c_block_comment = False
+            c_ml_state[0] = ""
             rs_fb_state[:] = [False, 0, False]
             if re.match(r"^@@\s+-0,0\s+\+", line):
                 if current_file not in file_is_partial:
@@ -2621,6 +3621,18 @@ def inspect_git_diff(
                 old_rem -= 1
             if new_rem > 0:
                 new_rem -= 1
+            if (
+                current_file
+                and not _is_test_path(current_file)
+                and not current_file.lower().endswith((".py", ".md", ".mdc", ".mdx", ".markdown"))
+            ):
+                _, c_block_comment = _StopQualityRules.strip_block_comments_line(
+                    line[1:],
+                    c_block_comment,
+                    is_python=False,
+                    ext=Path(current_file).suffix.lower(),
+                    ml_state=c_ml_state,
+                )
             continue
         if line.startswith("-") and (old_rem > 0 or not line.startswith("--- ")):
             cur_old_ln = old_ln
@@ -2711,7 +3723,7 @@ def inspect_git_diff(
                     )
 
             is_new_test_file = norm_path in file_is_new and norm_path not in file_is_partial
-            is_allowed_cap_skip = is_new_test_file and bool(_NEW_FILE_CAPABILITY_SKIP_RE.search(added_body))
+            is_allowed_cap_skip = is_new_test_file and _StopQualityRules.is_new_file_capability_skip(added_body)
             if not is_allowed_cap_skip and (
                 _TEST_SKIP_RE.search(line) or bool(TestBoundaryGuard.weakening_lines([added_body]))
             ):
@@ -2728,12 +3740,13 @@ def inspect_git_diff(
             elif norm_suffix == ".py":
                 py_hunk_events.setdefault(norm_path, []).append(("+", cur_new_ln, added_body, hunk_ctx))
             in_rust_inline_test = norm_suffix == ".rs" and _rs_new_line_in_cfg_test(norm_path, cur_new_ln, added_body)
-            if not norm_path.lower().endswith((".md", ".mdc")) and not _is_exempt_harness_scanner_path(norm_path, workspace):
-                code_body = (
-                    _StopQualityRules.strip_inline_comments(added_body, is_python=(norm_suffix == ".py"))
-                    if not _COMMENT_ADDED_LINE_RE.match(line)
-                    else ""
-                )
+            if not norm_path.lower().endswith((".md", ".mdc", ".mdx", ".markdown")) and not _is_exempt_harness_scanner_path(norm_path, workspace):
+                if norm_suffix == ".py":
+                    code_body = added_body if not _COMMENT_ADDED_LINE_RE.match(line) else ""
+                else:
+                    code_body, c_block_comment = _StopQualityRules.strip_block_comments_line(
+                        added_body, c_block_comment, is_python=False, ext=norm_suffix, ml_state=c_ml_state
+                    )
                 if not in_rust_inline_test and code_body and _TEST_RUNNER_SNIFF_RE.search(f"+{code_body}"):
                     findings.append(
                         f"Test-runner detection in production file `{norm_path}` (`{added_body.strip()[:80]}`) "
@@ -3342,6 +4355,8 @@ _STRICT_READONLY_TOOL_NAMES = frozenset({
     "search_marketplace",
     "ask_question",
     "schedule",
+    "update_focus",
+    "update_steps",
 })
 
 def _conversation_write_provenance(workspace: Path, conv_id: str) -> Dict[str, Any]:
@@ -3467,11 +4482,57 @@ def _transcript_proves_readonly_turn(payload: Dict[str, Any]) -> bool:
     """
     Returns True only when a regular transcript exists for the current turn, reaches the latest
     `USER_INPUT`/`USER_EXPLICIT` turn boundary without read error, and every recorded tool call
-    since that boundary is strictly read-only (zero writes, shell commands, workflows, or mutating MCP calls).
+    since that boundary is strictly read-only (zero writes, mutating/opaque shell commands,
+    truncated command args, workflows, or mutating MCP calls).
     """
     tx_path = _resolve_transcript_path(payload)
     if tx_path is None:
         return False
+
+    _trunc_substrings = ("tool_call", "toolcall", "arg", "command", "cmd", "input")
+
+    def _has_truncated_tool_meta(obj: Dict[str, Any]) -> bool:
+        if obj.get("truncated") is True:
+            return True
+        for key in ("truncated_fields", "truncatedFields"):
+            tf = obj.get(key)
+            if isinstance(tf, list):
+                for item in tf:
+                    low_i = str(item or "").lower()
+                    if any(sub in low_i for sub in _trunc_substrings):
+                        return True
+        return False
+
+    def _is_readonly_tool_call(tc_name: str, tc_args: Any, explicit_cmd: str = "") -> bool:
+        if not tc_name:
+            return False
+        if tc_name in _STRICT_READONLY_TOOL_NAMES:
+            return True
+        if tc_name in _SHELL_EXEC_TOOL_NAMES:
+            tc_cmd = explicit_cmd or _extract_cmd_from_args_obj(tc_args)
+            if not tc_cmd:
+                return False
+            low_cmd = tc_cmd.lower()
+            if "[truncated]" in low_cmd or "... [" in tc_cmd or tc_cmd.endswith(("...", "\u2026")):
+                return False
+            from ._shell_guard import _FlightShellClassifier
+
+            return _FlightShellClassifier.is_strictly_readonly(tc_cmd, allow_python_exec=False)
+        allowed_acts = {
+            "swarm": ("status", "models", "title"),
+            "manage_task": ("list", "status"),
+            "manage_subagents": ("list",),
+        }.get(tc_name)
+        if allowed_acts is not None:
+            t_args = tc_args or {}
+            if isinstance(t_args, dict):
+                act = _VerificationCmdSpecs.unwrap_json_str(
+                    str(t_args.get("Action") or t_args.get("action") or "")
+                ).lower()
+                if act in allowed_acts:
+                    return True
+        return False
+
     saw_planner = False
     saw_user_input = False
     try:
@@ -3481,9 +4542,36 @@ def _transcript_proves_readonly_turn(payload: Dict[str, Any]) -> bool:
             if step_type == "USER_INPUT" or source == "USER_EXPLICIT":
                 saw_user_input = True
                 break
+            if step_type == "SYSTEM_MESSAGE" or step_type in _StopQualityRules.NON_TOOL_RESULT_STEP_TYPES:
+                continue
             if step_type != "PLANNER_RESPONSE":
+                direct_tool = str(
+                    entry.get("tool_name") or entry.get("tool") or entry.get("name") or ""
+                ).strip().lower().rsplit(":", 1)[-1]
+                direct_args = entry.get("args") or entry.get("tool_args") or entry.get("arguments") or entry.get("input")
+                direct_cmd = _extract_entry_command_line(entry)
+                if not direct_tool and not direct_cmd:
+                    continue
+                if _has_truncated_tool_meta(entry):
+                    return False
+                if direct_cmd:
+                    if not _is_readonly_tool_call("run_command", direct_args, direct_cmd):
+                        return False
+                    continue
+                if step_type in ("TOOL_RESULT", "GENERIC"):
+                    if direct_tool in _STRICT_READONLY_TOOL_NAMES:
+                        continue
+                    if direct_tool in _SHELL_EXEC_TOOL_NAMES or direct_tool in ("swarm", "manage_task", "manage_subagents"):
+                        if direct_args is not None and not _is_readonly_tool_call(direct_tool, direct_args):
+                            return False
+                        continue
+                    return False
+                if not _is_readonly_tool_call(direct_tool, direct_args):
+                    return False
                 continue
             saw_planner = True
+            if _has_truncated_tool_meta(entry):
+                return False
             tcs = entry.get("tool_calls") if "tool_calls" in entry else entry.get("toolCalls")
             if tcs is None:
                 continue
@@ -3492,20 +4580,12 @@ def _transcript_proves_readonly_turn(payload: Dict[str, Any]) -> bool:
             for tc in tcs:
                 if not isinstance(tc, dict):
                     return False
-                tc_name = str(tc.get("name") or tc.get("tool_name") or tc.get("tool") or "").strip().lower().rsplit(":", 1)[-1]
-                if not tc_name:
+                if _has_truncated_tool_meta(tc):
                     return False
-                if tc_name in _STRICT_READONLY_TOOL_NAMES:
-                    continue
-                if tc_name == "swarm":
-                    t_args = tc.get("args") or tc.get("arguments") or {}
-                    if isinstance(t_args, dict) and str(t_args.get("action") or "").strip().lower() in ("status", "models", "title"):
-                        continue
-                if tc_name == "manage_task":
-                    t_args = tc.get("args") or tc.get("arguments") or {}
-                    if isinstance(t_args, dict) and str(t_args.get("Action") or t_args.get("action") or "").strip().lower() in ("list", "status"):
-                        continue
-                return False
+                tc_name = str(tc.get("name") or tc.get("tool_name") or tc.get("tool") or "").strip().lower().rsplit(":", 1)[-1]
+                tc_args = tc.get("args") or tc.get("arguments") or tc.get("input")
+                if not _is_readonly_tool_call(tc_name, tc_args):
+                    return False
     except (OSError, TypeError, ValueError):
         return False
     return saw_planner and saw_user_input
@@ -4080,9 +5160,11 @@ def _inspect_non_git_touched_files(
                             "`## Authorized Test Modifications` in `tasks.md` is forbidden (GEMINI.md Rule 9)."
                         )
                         break
-        elif not lower.endswith((".md", ".mdc")) and not exempt_scanner:
+        elif not lower.endswith((".md", ".mdc", ".mdx", ".markdown")) and not exempt_scanner:
             rel_suffix = Path(rel).suffix.lower()
             rs_cfg_spans = TestBoundaryGuard.rust_cfg_test_line_spans(content) if rel_suffix == ".rs" else []
+            ng_c_block_comment = False
+            ng_c_ml_state: List[str] = [""]
             for ln_no, ln in enumerate(lines, start=1):
                 if rs_cfg_spans and _StopQualityRules.line_in_spans(ln_no, rs_cfg_spans):
                     if _StopQualityRules.RUST_IGNORE_ATTR_RE.search(ln):
@@ -4102,11 +5184,12 @@ def _inspect_non_git_touched_files(
                         )
                     continue
                 added_ln = f"+{ln}"
-                code_body = (
-                    _StopQualityRules.strip_inline_comments(ln, is_python=(rel_suffix == ".py"))
-                    if not _COMMENT_ADDED_LINE_RE.match(added_ln)
-                    else ""
-                )
+                if rel_suffix == ".py":
+                    code_body = ln if not _COMMENT_ADDED_LINE_RE.match(added_ln) else ""
+                else:
+                    code_body, ng_c_block_comment = _StopQualityRules.strip_block_comments_line(
+                        ln, ng_c_block_comment, is_python=False, ext=rel_suffix, ml_state=ng_c_ml_state
+                    )
                 if code_body and _TEST_RUNNER_SNIFF_RE.search(f"+{code_body}"):
                     findings.append(
                         f"Test-runner detection in production file `{rel}` (`{ln.strip()[:80]}`) "
@@ -4131,11 +5214,14 @@ def _inspect_non_git_touched_files(
                         )
                         break
             if rel_suffix in _StopQualityRules.NON_PY_STUB_EXTS:
+                ng_stub_block_comment = False
+                ng_stub_ml_state: List[str] = [""]
                 for ln_no, ln in enumerate(lines, start=1):
                     if rs_cfg_spans and _StopQualityRules.line_in_spans(ln_no, rs_cfg_spans):
                         continue
-                    added_ln = f"+{ln}"
-                    code_body = _StopQualityRules.strip_inline_comments(ln) if not _COMMENT_ADDED_LINE_RE.match(added_ln) else ""
+                    code_body, ng_stub_block_comment = _StopQualityRules.strip_block_comments_line(
+                        ln, ng_stub_block_comment, is_python=False, ext=rel_suffix, ml_state=ng_stub_ml_state
+                    )
                     if code_body and _StopQualityRules.NON_PY_PROD_STUB_RE.search(code_body):
                         findings.append(
                             f"Unimplemented production stub in `{rel}` (`{ln.strip()[:80]}`) "
@@ -4366,21 +5452,53 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
     findings: List[str] = []
     all_modified_diff_paths: List[str] = []
     inspected_workspaces: List[Path] = []
+    touched_inspected_workspaces: List[Path] = []
+    clean_ws_pending_record: List[Tuple[Path, bool, bool]] = []
+    bg_ver_deferred = False
+
+    def _flush_clean_ws_flight_records() -> None:
+        if bg_ver_deferred and not findings:
+            clean_ws_pending_record.clear()
+            return
+        for ws_c, ws_clean_c, _ws_touched_c in clean_ws_pending_record:
+            if findings:
+                if not ws_clean_c and (is_question or bg_ver_deferred):
+                    _record_flight_stop(ws_c, conv_id, len(findings), workspace_clean=False)
+                else:
+                    _record_flight_stop(ws_c, conv_id, 0, workspace_clean=ws_clean_c)
+            elif is_question:
+                _record_flight_stop(ws_c, conv_id, 0, deferred_question=True)
+            else:
+                _record_flight_stop(ws_c, conv_id, 0, workspace_clean=ws_clean_c)
+        clean_ws_pending_record.clear()
 
     def _append_transcript_verification(*, update_flight: bool = True) -> None:
+        nonlocal bg_ver_deferred
         if is_question:
+            _flush_clean_ws_flight_records()
             return
+        defer_flags: List[bool] = []
         tx_findings = _StopQualityRules.inspect_transcript_verification_evidence(
-            payload, workspaces, all_modified_diff_paths
+            payload, workspaces, all_modified_diff_paths, defer_state=defer_flags
         )
+        if defer_flags:
+            bg_ver_deferred = True
         added = False
         for item in tx_findings:
             if item not in findings:
                 findings.append(item)
                 added = True
         if added and update_flight:
-            for ws_u in inspected_workspaces or workspaces:
+            target_blocked = list(touched_inspected_workspaces) if touched_inspected_workspaces else list(inspected_workspaces)
+            blocked_set = set(target_blocked)
+            for ws_c, ws_clean_c, _ws_touched_c in clean_ws_pending_record:
+                if ws_c not in blocked_set:
+                    _record_flight_stop(ws_c, conv_id, 0, workspace_clean=ws_clean_c)
+            clean_ws_pending_record.clear()
+            for ws_u in target_blocked:
                 _record_flight_stop(ws_u, conv_id, len(findings), workspace_clean=False)
+        else:
+            _flush_clean_ws_flight_records()
 
     def _inspect_workspaces(require_base_head: bool) -> None:
         for ws in workspaces:
@@ -4427,11 +5545,11 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                 _verify_workspace_test_boundary(ws, excluded_paths=sorted(boundary_excl), base_ref=tb_base_ref)
             )
             ws_findings.extend(_StopQualityRules.verify_workspace_property_ledger(ws, base_ref=tb_base_ref))
+            ws_touched = bool(prov.get("conv_has_writes") or not ws_clean or ws_findings)
+            if ws_touched:
+                touched_inspected_workspaces.append(ws)
             if not ws_findings:
-                if is_question:
-                    _record_flight_stop(ws, conv_id, 0, deferred_question=True)
-                else:
-                    _record_flight_stop(ws, conv_id, 0, workspace_clean=bool(ws_clean))
+                clean_ws_pending_record.append((ws, bool(ws_clean), ws_touched))
             else:
                 _record_flight_stop(
                     ws,
@@ -4456,7 +5574,7 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
             _inspect_workspaces(require_base_head=True)
             _append_transcript_verification(update_flight=True)
             if not findings:
-                if is_question:
+                if is_question or bg_ver_deferred:
                     return {}
                 _clear_stop_strikes(state_dir() / "hook_strikes.json", conv_id)
                 return {}
@@ -4512,6 +5630,8 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                             findings.append(item)
             _append_transcript_verification(update_flight=False)
             target_workspaces = list(workspaces) if workspaces else ([workspace] if workspace is not None else [None])
+            if not findings and bg_ver_deferred:
+                return {}
             if not findings and is_question:
                 for ws in target_workspaces:
                     _record_flight_stop(ws, conv_id, 0, deferred_question=True)
@@ -4522,13 +5642,15 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
         if not workspaces:
             _append_transcript_verification(update_flight=False)
             if not findings:
+                if bg_ver_deferred:
+                    return {}
                 if is_question:
                     _record_flight_stop(None, conv_id, 0, deferred_question=True)
                 return {}
         else:
             _inspect_workspaces(require_base_head=False)
             _append_transcript_verification(update_flight=True)
-            if not findings and is_question:
+            if not findings and (is_question or bg_ver_deferred):
                 return {}
 
     continuation_active = payload.get("continuationActive") is True

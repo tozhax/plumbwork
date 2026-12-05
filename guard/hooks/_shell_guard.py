@@ -572,7 +572,7 @@ def _strip_unquoted_shell_comments(cmd: str) -> str:
             out.append(ch)
             i += 1
             continue
-        if ch == "#" and (i == 0 or cmd[i - 1] in " \t\r\n;&|(`"):
+        if ch == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|(`"):
             nl = cmd.find("\n", i)
             if nl == -1:
                 break
@@ -2976,7 +2976,7 @@ class _SkillAndCredShellGuard:
                     buf.append(ch)
                     i += 1
                     continue
-                if ch == "#" and (not buf or buf[-1].isspace()):
+                if ch == "#" and (not buf or buf[-1] in " \t\n"):
                     while i < n and cmd[i] != "\n":
                         i += 1
                     continue
@@ -5727,6 +5727,29 @@ class _FlightShellClassifier:
         "LC_ALL", "LANG", "LC_CTYPE", "NO_COLOR", "CLICOLOR", "TERM",
         "GIT_OPTIONAL_LOCKS", "COLUMNS", "LINES",
     })
+    SAFE_FIND_BOOL_FLAGS = frozenset({
+        "-H", "-L", "-P", "-not", "-and", "-or", "-a", "-o", "-print", "-print0",
+        "-ls", "-prune", "-empty", "-readable", "-writable", "-executable",
+        "-xdev", "-mount", "-depth", "-d", "-daystart", "-follow", "-noleaf",
+        "-true", "-false",
+    })
+    SAFE_FIND_VAL_FLAGS = frozenset({
+        "-maxdepth", "-mindepth", "-type", "-xtype", "-name", "-iname",
+        "-path", "-ipath", "-wholename", "-iwholename", "-lname", "-ilname",
+        "-regex", "-iregex", "-regextype", "-size", "-mtime", "-mmin",
+        "-ctime", "-cmin", "-atime", "-amin", "-newer", "-anewer", "-cnewer",
+        "-perm", "-user", "-group", "-links", "-inum", "-samefile",
+    })
+    SAFE_SORT_BOOL_FLAGS = frozenset({
+        "-b", "-c", "-C", "-d", "-f", "-g", "-h", "-i", "-M", "-n", "-r", "-R",
+        "-s", "-u", "-V", "-z", "--ignore-leading-blanks", "--check",
+        "--dictionary-order", "--ignore-case", "--general-numeric-sort",
+        "--human-numeric-sort", "--ignore-nonprinting", "--month-sort",
+        "--numeric-sort", "--reverse", "--random-sort", "--stable",
+        "--unique", "--version-sort", "--zero-terminated",
+    })
+    SAFE_SORT_SHORT_CHARS = frozenset("bcCdfghiMnrRsuVz")
+    SAFE_SORT_VAL_FLAGS = frozenset({"-k", "-t", "--key", "--field-separator"})
     OUT_WS_OPAQUE_INTERP_RE = _LazyRegex(
         r"\b(?:python3?(?:\.\d+)?|py|node|nodejs|deno|bun|ruby|perl|php|lua|bash|sh|zsh|dash|ksh|eval|exec|awk|gawk|mawk|sed|gsed|xargs|make|cmd|powershell|pwsh|cscript|wscript|wsl)(?:\.exe)?\b",
         re.IGNORECASE,
@@ -6784,18 +6807,19 @@ class _FlightShellClassifier:
         return True
 
     @classmethod
-    def is_strictly_readonly(cls, cmd: str) -> bool:
+    def is_strictly_readonly(cls, cmd: str, *, allow_python_exec: bool = True) -> bool:
         """
         Returns True ONLY when every shell segment uses a proven read-only utility/subcommand with
         zero redirections, command/var expansions, subshells, unsafe env overrides, or file-writing
-        flags (`git --output`, `git grep -O`, `file -C`, `rg --pre`, `pytest`/`python -m` write flags).
+        flags (`git --output`, `git grep -O`, `file -C`, `rg --pre`, `find -delete/-exec/-fprint`,
+        `sort -o/--compress-program`, `pytest`/`python -m` write flags).
         """
         if not cmd or not cmd.strip() or "\x00" in cmd:
             return False
         raw_had_sentinel = "__RO_PY__" in cmd
         work_cmd = (
             _scrub_verified_readonly_python_invocations(cmd)[0]
-            if "python" in cmd.lower()
+            if (allow_python_exec and "python" in cmd.lower())
             else cmd
         )
         ro_scrubbed_applied = (work_cmd != cmd) and not raw_had_sentinel
@@ -6819,7 +6843,7 @@ class _FlightShellClassifier:
                     cur.append(ch)
                     i += 1
                     continue
-                if ch in ("$", "`", ">", "<", "(", ")", "{", "}", "!"):
+                if ch in ("$", "`", ">", "<", "(", ")", "{", "}", "!", "\r", "\v", "\f"):
                     return False
                 if cleaned[i : i + 2] in ("&&", "||"):
                     segments.append("".join(cur))
@@ -6891,11 +6915,61 @@ class _FlightShellClassifier:
                 verb = verb.rsplit("/", 1)[-1]
             if verb in cls.STRICT_READONLY_VERBS:
                 continue
+            if verb == "find":
+                fi = 0
+                while fi < len(rest):
+                    fa = rest[fi]
+                    if not fa.startswith("-") or fa == "-":
+                        fi += 1
+                        continue
+                    if fa in cls.SAFE_FIND_BOOL_FLAGS:
+                        fi += 1
+                        continue
+                    if fa in cls.SAFE_FIND_VAL_FLAGS:
+                        if fi + 1 >= len(rest):
+                            return False
+                        fi += 2
+                        continue
+                    return False
+                continue
+            if verb == "sort":
+                si = 0
+                after_dd = False
+                while si < len(rest):
+                    sa = rest[si]
+                    if not after_dd and sa == "--":
+                        after_dd = True
+                        si += 1
+                        continue
+                    if after_dd or not sa.startswith("-") or sa == "-":
+                        if not after_dd and os.name == "nt" and sa.startswith("/"):
+                            return False
+                        si += 1
+                        continue
+                    if sa in cls.SAFE_SORT_BOOL_FLAGS:
+                        si += 1
+                        continue
+                    if sa.startswith("-") and not sa.startswith("--") and len(sa) > 2 and set(sa[1:]) <= cls.SAFE_SORT_SHORT_CHARS:
+                        si += 1
+                        continue
+                    base_sa = sa.split("=", 1)[0]
+                    if base_sa in cls.SAFE_SORT_VAL_FLAGS:
+                        if "=" in sa:
+                            si += 1
+                            continue
+                        if si + 1 < len(rest):
+                            si += 2
+                            continue
+                        return False
+                    return False
+                continue
             if verb == "pytest":
-                if not cls._is_safe_ro_py_mod_args("pytest", rest):
+                if not allow_python_exec or not cls._is_safe_ro_py_mod_args("pytest", rest):
                     return False
                 continue
             if re.fullmatch(r"python3?(?:\.\d+)?", verb):
+                if not allow_python_exec:
+                    return False
                 pi = 0
                 while pi < len(rest) and rest[pi] in cls.RO_PY_INTERP_FLAGS:
                     pi += 1
@@ -6917,7 +6991,9 @@ class _FlightShellClassifier:
                 continue
             if verb == "file":
                 if any(
-                    a == "--compile" or (a.startswith("-") and not a.startswith("--") and "C" in a[1:])
+                    a == "--compile"
+                    or (a.startswith("--co") and "--compile".startswith(a.split("=", 1)[0]))
+                    or (a.startswith("-") and not a.startswith("--") and "C" in a[1:])
                     for a in rest
                 ):
                     return False
@@ -6946,8 +7022,10 @@ class _FlightShellClassifier:
                 sub_args = rest[gi + 1 :]
                 if any(
                     a in ("--output", "--ext-diff", "--textconv", "-o", "-O", "--open-files-in-pager")
-                    or a.startswith(("--output=", "-O", "--open-files-in-pager="))
-                    or (subcmd != "ls-files" and a.startswith("-o"))
+                    or a.startswith(("--out", "--ext-d", "--textc", "--open"))
+                    or (subcmd == "cat-file" and a.startswith("--filt"))
+                    or (a.startswith("-") and not a.startswith("--") and "O" in a[1:])
+                    or (subcmd != "ls-files" and a.startswith("-") and not a.startswith("--") and "o" in a[1:])
                     for a in sub_args
                 ):
                     return False
@@ -8927,7 +9005,9 @@ def _handle_command_pre_tool_use(
             )
         )
     else:
-        cmd = str(args.get("CommandLine") or args.get("command") or "").strip()
+        cmd = str(
+            args.get("CommandLine") or args.get("command") or args.get("cmd") or args.get("command_line") or ""
+        ).strip()
         if not cmd:
             return {"decision": "allow"}
         cmd_res = _eval_shell_command_string(cmd)

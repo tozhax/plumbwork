@@ -1890,6 +1890,9 @@ class TestBoundaryGuard:
     TEST_DIR_NAMES: Set[str] = {
         "tests", "test", "__tests__", "spec", "specs", "androidtest", "uitests",
     }
+    SPEC_ONLY_DIR_NAMES: Set[str] = {"spec", "specs"}
+    SPEC_FIXTURE_DIR_NAMES: Set[str] = {"fixtures", "fixture", "testdata", "snapshots", "__snapshots__", "golden"}
+    PROSE_DOC_EXTENSIONS: Set[str] = {".md", ".mdx", ".markdown"}
     TEST_FILE_PATTERNS = [
         re.compile(r"^test_.*\.py$", re.IGNORECASE),
         re.compile(r"^.*_test\.py$", re.IGNORECASE),
@@ -1939,7 +1942,15 @@ class TestBoundaryGuard:
         if not parts:
             return False
         name = parts[-1]
-        if any(part.lower() in cls.TEST_DIR_NAMES for part in parts[:-1]):
+        lower_dirs = {part.lower() for part in parts[:-1]}
+        matched_dirs = lower_dirs & cls.TEST_DIR_NAMES
+        if matched_dirs:
+            if (
+                matched_dirs <= cls.SPEC_ONLY_DIR_NAMES
+                and not (lower_dirs & cls.SPEC_FIXTURE_DIR_NAMES)
+                and Path(name).suffix.lower() in cls.PROSE_DOC_EXTENSIONS
+            ):
+                return False
             return True
         return any(p.match(name) for p in cls.TEST_FILE_PATTERNS)
 
@@ -3562,7 +3573,17 @@ class TestBoundaryGuard:
                     auth_scopes[norm] = AuthorizedModificationScope(path=norm)
 
         unscoped_authorized: Set[str] = {p for p, sc in auth_scopes.items() if not sc.is_scoped}
-        baseline_keys = set(baseline)
+        baseline_keys = {
+            k
+            for k in baseline
+            if k in current
+            or self._tracked(k)
+            or not (
+                Path(k).suffix.lower() in self.PROSE_DOC_EXTENSIONS
+                and any(p.lower() in self.SPEC_ONLY_DIR_NAMES for p in Path(k).parts[:-1])
+                and not self.is_test_path(k)
+            )
+        }
         current_keys = set(current)
         added = sorted(current_keys - baseline_keys)
         deleted = sorted(baseline_keys - current_keys)
