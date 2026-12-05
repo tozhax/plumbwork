@@ -7460,7 +7460,7 @@ def _shell_targets_tasks_md(sub_cmd: str) -> bool:
 
 _INTERP_SCRIPT_SEG_RE = _LazyRegex(
     rf"^\s*{_CMD_WRAPPER_PREFIX}"
-    r"(?P<interp>(?:[^\s;|&`'\"()]*/)?(?:python3?(?:\.\d+)?|py|(?:ba|z|da|k)?sh|node|nodejs|ruby|perl)|source|\.)\s+"
+    r"(?P<interp>(?:[^\s;|&`'\"()]*[/\\])?(?:pythonw?3?(?:\.\d+)?|py|(?:ba|z|da|k)?sh|node|nodejs|ruby|perl)(?:\.exe)?|source|\.)\s+"
     r"(?P<rest>.+)$",
     re.IGNORECASE,
     any_tokens=("py", "sh", "node", "ruby", "perl", "source", "."),
@@ -7620,7 +7620,9 @@ def _inspect_external_script_command(
                     continue
                 candidate_script_args.extend(cm_targets)
         else:
-            interp_base = Path(m.group("interp")).name.lower()
+            interp_base = m.group("interp").replace("\\", "/").rsplit("/", 1)[-1].lower()
+            if interp_base.endswith(".exe"):
+                interp_base = interp_base[:-4]
             is_py_interp = interp_base == "py" or interp_base.startswith("python")
             tokens = [t.strip("'\"") for t in re.findall(r"'[^']*'|\"(?:\\.|[^\"\\])*\"|\S+", m.group("rest"))]
             idx = 0
