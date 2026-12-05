@@ -1621,7 +1621,11 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
 
 def cmd_porter(args: argparse.Namespace) -> int:
     bridge = PorterBridge()
-    report = bridge.inspect_source(args.source)
+    try:
+        report = bridge.inspect_source(args.source)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        print(f"[ERROR] Could not inspect '{args.source}': {exc}", file=sys.stderr)
+        return 1
     print("=" * 64)
     print(f" Porter Pre-Flight Inspection: {report['name']} ({report['target_type']})")
     print("=" * 64)
@@ -1633,6 +1637,10 @@ def cmd_porter(args: argparse.Namespace) -> int:
         print("\nViolations:")
         for v in report["violations"]:
             print(f"  [X] {v}")
+    if report.get("warnings"):
+        print("\nWarnings:")
+        for w in report["warnings"]:
+            print(f"  [!] {w}")
     if report["recommendations"]:
         print("\nRecommendations:")
         for r in report["recommendations"]:
@@ -1640,6 +1648,17 @@ def cmd_porter(args: argparse.Namespace) -> int:
     print("=" * 64)
     if args.action == "inspect":
         return 0 if report["is_admissible"] else 1
+
+    if report.get("is_archive") or report.get("target_type") == "archive":
+        print(
+            "[REJECTED] Ingestion rejected: ZIP archives are read-only evidence and are never extracted or installed (GEMINI.md Rule 16)."
+        )
+        return 1
+    if report.get("is_directory") or report.get("target_type") == "directory":
+        print(
+            "[REJECTED] Ingestion rejected: Skill directories are read-only evidence and cannot be auto-staged into rules/ (GEMINI.md Rule 16)."
+        )
+        return 1
 
     expected = getattr(args, "expect_sha256", None) or report["content_sha256"]
     summary = f"Write '{report['name']}' ({report['target_type']}) into the protected governance tree?"
@@ -2557,7 +2576,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = subparsers.add_parser("porter", help="Porter inspection and staging gate")
     p.add_argument("action", choices=["inspect", "stage"], help="Porter action")
-    p.add_argument("source", help="Path to rule file or HTTP(S) URL")
+    p.add_argument("source", help="Path to rule file, skill directory, ZIP archive, or HTTP(S) URL")
     p.add_argument("--name", "-n", help="Override destination target name")
     p.add_argument("--force", "-f", action="store_true", help="Ingest despite constitutional violations (confirmation required)")
     p.add_argument("--expect-sha256", help="Only ingest if the source still has this content hash (from 'inspect')")

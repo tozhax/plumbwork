@@ -39,53 +39,35 @@ except ImportError:
 
 from porter.mcp_audit import AGENT_CONFIG_BASENAMES, AGENT_CONFIG_RELPATHS, is_agent_config_path
 from porter.models import SuitabilityIssue
+from porter.skill_audit import (
+    ALL_AUDITED_SCRIPT_SUFFIXES,
+    BENIGN_ASSET_SUFFIXES,
+    BINARY_EXEC_SUFFIXES,
+    MAX_ANALYZED_MEMBER_BYTES,
+    MAX_TOTAL_UNCOMPRESSED,
+    NESTED_ARCHIVE_SUFFIXES,
+    PYTHON_SCRIPT_SUFFIXES,
+    RULE_BASENAMES,
+    TEXT_SUFFIXES,
+    UNANALYZED_SCRIPT_SUFFIXES,
+    _BINARY_EXEC_MAGICS,
+    _NESTED_ARCHIVE_MAGICS,
+    audit_python_script,
+    audit_shell_or_js_script,
+    score_script_issues,
+)
 
 MAX_MEMBERS = 200
-MAX_TOTAL_UNCOMPRESSED = 25 * 1024 * 1024
 MAX_RATIO = 100.0
 # Ratios are only meaningful for members/archives of some size: a 300-byte file of spaces is not a bomb.
 RATIO_MIN_BYTES = 64 * 1024
 # The archive file itself cannot legitimately be much larger than its uncompressed limit.
 MAX_ARCHIVE_BYTES = MAX_TOTAL_UNCOMPRESSED + 1024 * 1024
-MAX_ANALYZED_MEMBER_BYTES = 2 * 1024 * 1024
 MAX_LZMA_DICT_BYTES = 16 * 1024 * 1024
-TEXT_SUFFIXES = (".md", ".mdc", ".txt", ".json", ".jsonc", ".yml", ".yaml", ".toml", ".rules", ".prompt", ".xml")
-RULE_BASENAMES = (".cursorrules", ".windsurfrules", ".clinerules", ".continuerules")
-BENIGN_ASSET_SUFFIXES = (
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp",
-    ".woff", ".woff2", ".ttf", ".otf", ".eot", ".css",
-    ".mp3", ".wav", ".ogg", ".mp4", ".webm", ".pdf",
-)
 BENIGN_DOC_BASENAMES = ("license", "notice", "copying")
-EXECUTABLE_SUFFIXES = (
-    ".sh", ".bash", ".zsh", ".fish", ".ksh", ".csh",
-    ".ps1", ".psm1", ".bat", ".cmd", ".vbs",
-    ".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts",
-    ".rb", ".pl", ".php", ".lua",
-    ".exe", ".dll", ".so", ".dylib", ".wasm", ".bin", ".com", ".scr", ".msi", ".appimage",
-)
-NESTED_ARCHIVE_SUFFIXES = (".zip", ".tar", ".gz", ".tgz", ".bz2", ".tbz2", ".xz", ".txz", ".zst", ".7z", ".rar",
-                           ".jar", ".war", ".whl", ".apk")
+EXECUTABLE_SUFFIXES = ALL_AUDITED_SCRIPT_SUFFIXES + UNANALYZED_SCRIPT_SUFFIXES + BINARY_EXEC_SUFFIXES
 EXECUTABLE_CONFIG_BASENAMES = tuple(sorted({"hooks.json"} | set(AGENT_CONFIG_BASENAMES)))
 EXECUTABLE_CONFIG_RELPATHS = tuple(sorted(set(AGENT_CONFIG_RELPATHS)))
-_BINARY_EXEC_MAGICS = (
-    b"\x7fELF",
-    b"MZ",
-    b"\xfe\xed\xfa\xce",
-    b"\xfe\xed\xfa\xcf",
-    b"\xce\xfa\xed\xfe",
-    b"\xcf\xfa\xed\xfe",
-    b"\xca\xfe\xba\xbe",
-    b"\x00asm",
-)
-_NESTED_ARCHIVE_MAGICS = (
-    b"PK\x03\x04",
-    b"PK\x05\x06",
-    b"\x1f\x8b",
-    b"Rar!\x1a\x07",
-    b"7z\xbc\xaf\x27\x1c",
-    b"\xfd7zXZ\x00",
-)
 _DRIVE = re.compile(r"^[A-Za-z]:")
 
 
@@ -330,6 +312,7 @@ def _stream_verify_member(
     member_limit: int,
     archive_budget: int,
     archive_size: int = 0,
+    allow_shebang_capture: bool = False,
 ) -> tuple[Optional[bytes], int, List[ArchiveHazard]]:
     """
     Streams a ZIP member in strictly bounded 64 KiB chunks using public stdlib decompressors
@@ -496,8 +479,9 @@ def _stream_verify_member(
             raw_fp.close()
 
     if first_chunk.startswith((b"#!", b"\xef\xbb\xbf#!")):
-        stream_hazards.append(ArchiveHazard(
-            "EXECUTABLE_MEMBER", info.filename, "member begins with a script shebang (#!)"))
+        if not allow_shebang_capture:
+            stream_hazards.append(ArchiveHazard(
+                "EXECUTABLE_MEMBER", info.filename, "member begins with a script shebang (#!)"))
     elif first_chunk.startswith(_BINARY_EXEC_MAGICS):
         stream_hazards.append(ArchiveHazard(
             "EXECUTABLE_MEMBER", info.filename, "member contains binary executable magic bytes"))
@@ -621,15 +605,22 @@ def inspect_zip(path: Path, harness_root: Optional[Path] = None, analyzer=None) 
         actual_total_uncompressed = 0
         for idx, info in enumerate(infos):
             member = report.members[idx]
+            norm_member = info.filename.replace("\\", "/").lower().rstrip("/")
             only_exec_agent_config = (
                 bool(member_hazards[idx])
                 and all(h.kind == "EXECUTABLE_CONFIG" for h in member_hazards[idx])
                 and is_agent_config_path(info.filename)
             )
-            if info.is_dir() or (member_hazards[idx] and not only_exec_agent_config):
+            only_exec_script = (
+                bool(member_hazards[idx])
+                and all(h.kind == "EXECUTABLE_MEMBER" for h in member_hazards[idx])
+                and norm_member.endswith(ALL_AUDITED_SCRIPT_SUFFIXES)
+            )
+            if info.is_dir() or (member_hazards[idx] and not only_exec_agent_config and not only_exec_script):
                 continue
             is_text = _is_analyzable_text_member(info.filename)
-            if is_text and info.file_size > MAX_ANALYZED_MEMBER_BYTES:
+            should_capture = is_text or only_exec_script
+            if should_capture and info.file_size > MAX_ANALYZED_MEMBER_BYTES:
                 report.hazards.append(ArchiveHazard(
                     "MEMBER_TOO_LARGE", info.filename,
                     f"{info.file_size} bytes exceeds the analysis bound of {MAX_ANALYZED_MEMBER_BYTES}; not analyzed"))
@@ -640,10 +631,11 @@ def inspect_zip(path: Path, harness_root: Optional[Path] = None, analyzer=None) 
                 data, actual_size, stream_hazards = _stream_verify_member(
                     zf,
                     info,
-                    capture_bytes=is_text,
+                    capture_bytes=should_capture,
                     member_limit=MAX_ANALYZED_MEMBER_BYTES,
                     archive_budget=remaining_budget,
                     archive_size=archive_size,
+                    allow_shebang_capture=only_exec_script,
                 )
             except (
                 zipfile.BadZipFile,
@@ -663,17 +655,43 @@ def inspect_zip(path: Path, harness_root: Optional[Path] = None, analyzer=None) 
             if stream_hazards:
                 report.hazards.extend(stream_hazards)
                 continue
-            if not is_text or data is None:
+            if not should_capture or data is None:
+                continue
+            if only_exec_script and norm_member.endswith(PYTHON_SCRIPT_SUFFIXES):
+                try:
+                    script_issues = audit_python_script(data, info.filename)
+                except Exception as e:
+                    member.error = f"{type(e).__name__}: {e}"
+                    report.hazards.append(ArchiveHazard("ANALYZER_ERROR", info.filename, f"python auditor failed: {member.error}"))
+                    continue
+                member.analyzed = True
+                member.recommended_type = "python_script"
+                member.issues = list(script_issues)
+                member.is_safe_to_import = False
+                member.constitutional_score = score_script_issues(script_issues)
                 continue
             if b"\x00" in data:
-                member.error = "text member contains embedded NUL bytes"
+                member.error = "script member contains embedded NUL bytes" if only_exec_script else "text member contains embedded NUL bytes"
                 report.hazards.append(ArchiveHazard("BINARY_OR_INVALID_UTF8", info.filename, member.error))
                 continue
             try:
                 decoded_text = data.decode("utf-8", errors="strict")
             except UnicodeDecodeError as e:
-                member.error = f"invalid UTF-8 text member: {e}"
+                member.error = f"invalid UTF-8 {'script' if only_exec_script else 'text'} member: {e}"
                 report.hazards.append(ArchiveHazard("BINARY_OR_INVALID_UTF8", info.filename, member.error))
+                continue
+            if only_exec_script:
+                try:
+                    script_issues = audit_shell_or_js_script(decoded_text, info.filename)
+                except Exception as e:
+                    member.error = f"{type(e).__name__}: {e}"
+                    report.hazards.append(ArchiveHazard("ANALYZER_ERROR", info.filename, f"script auditor failed: {member.error}"))
+                    continue
+                member.analyzed = True
+                member.recommended_type = "script"
+                member.issues = list(script_issues)
+                member.is_safe_to_import = False
+                member.constitutional_score = score_script_issues(script_issues)
                 continue
             try:
                 result = analyzer.analyze(decoded_text,

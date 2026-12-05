@@ -518,20 +518,18 @@ class TestV325UpstreamLedgerHonestSync(unittest.TestCase):
             guard_upstream.DEFAULT_BUILTIN_BUNDLE_CHECKSUM,
         )
         tracked = seed["tracked_repositories"]
-        self.assertEqual(len(tracked), 9)
+        self.assertEqual(len(tracked), 5)
         expected_commits = {
-            "anti-slop": "6437589",
-            "everything-claude-code": "4adeee6",
-            "mattpocock-skills": "e4d08bb",
             "rea": "rea-agents-6.10.1",
             "rust-anything": "v5.1.1",
-            "100x-engineer-skill": "v0.1.5",
             "safe-anything": "v1.2.1",
             "unslop-anything": "v3.4.1",
             "rea-games": "v1.2.1",
         }
         for key, expected_ref in expected_commits.items():
             self.assertEqual(tracked[key]["last_synced_commit"], expected_ref, msg=f"Mismatch for {key}")
+        for retired in ("anti-slop", "everything-claude-code", "mattpocock-skills", "100x-engineer-skill"):
+            self.assertNotIn(retired, tracked)
 
         with tempfile.TemporaryDirectory(prefix="plumbwork_v325_up_") as td:
             empty_cfg = Path(td) / "cfg"

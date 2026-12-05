@@ -2097,8 +2097,20 @@ def handle_pre_tool_use(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "decision": "deny",
                 "reason": "[Harness PreToolUse Gate] Malformed non-dict `toolCall` envelope (failing closed).",
             }
+        tc_args = raw_tc.get("args")
+        for alt_key in ("tool_input", "toolInput"):
+            if alt_key in payload and payload.get(alt_key) != tc_args:
+                return {
+                    "decision": "deny",
+                    "reason": f"[Harness PreToolUse Gate] Conflicting `toolCall` and `{alt_key}` envelopes (failing closed).",
+                }
         tool_call = raw_tc
     else:
+        if "tool_input" in payload and "toolInput" in payload and payload.get("tool_input") != payload.get("toolInput"):
+            return {
+                "decision": "deny",
+                "reason": "[Harness PreToolUse Gate] Conflicting `tool_input` and `toolInput` keys (failing closed).",
+            }
         raw_input_obj = payload.get("tool_input") if "tool_input" in payload else payload.get("toolInput")
         if raw_input_obj is not None and not isinstance(raw_input_obj, dict):
             return {

@@ -1,3 +1,56 @@
+---
+name: "Plumbwork Baseline Design Contract"
+description: "Default high-contrast engineering design contract for projects without a local DESIGN.md"
+colors:
+  light-canvas: "#FFFFFF"
+  light-card: "#F8FAFC"
+  light-surface-secondary: "#F1F5F9"
+  light-border: "#E2E8F0"
+  light-input-border: "#64748B"
+  light-text-primary: "#0F172A"
+  light-text-secondary: "#475569"
+  light-accent-text: "#1D4ED8"
+  light-accent: "#2563EB"
+  dark-canvas: "#09090B"
+  dark-card: "#18181B"
+  dark-surface-secondary: "#27272A"
+  dark-border: "#27272A"
+  dark-input-border: "#71717A"
+  dark-text-primary: "#F4F4F5"
+  dark-text-secondary: "#A1A1AA"
+  dark-accent-text: "#60A5FA"
+  dark-accent-alt: "#3B82F6"
+  success-light: "#15803D"
+  success-light-indicator: "#16A34A"
+  success-dark: "#22C55E"
+  error-light: "#DC2626"
+  error-light-surface: "#B91C1C"
+  error-dark: "#EF4444"
+  error-dark-surface: "#F87171"
+  warning-light: "#B45309"
+  warning-light-indicator: "#D97706"
+  warning-dark: "#F59E0B"
+fonts:
+  sans: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
+  mono: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+font-sizes:
+  caption: "12px"
+  body-sm: "14px"
+  body: "16px"
+  display: "56px"
+rounded:
+  sm: "4px"
+  md: "8px"
+  lg: "12px"
+spacing:
+  xs: "4px"
+  sm: "8px"
+  md: "16px"
+  lg: "24px"
+  xl: "32px"
+  2xl: "48px"
+---
+
 # Global Baseline Design Contract
 
 This document serves as the default visual and interaction design contract for all projects that do not declare a local `DESIGN.md`.
@@ -167,6 +220,13 @@ All interactive controls must implement explicit states:
    - **Prohibition:** Disabled controls must NEVER retain saturated or bright accent backgrounds (e.g. `#3B82F6` or `#2563EB`). Maintaining an active accent background with dimmed text is strictly classified as unreadable UI slop (contrast failure).
    - Controls must drop back to neutral surface tones (`#27272A` dark / `#E2E8F0` light) with muted text (`#A1A1AA` dark, `5.81:1` on `#27272A` / `#64748B` light, `3.86:1` on `#E2E8F0`).
    - Text within disabled controls must maintain readable contrast (at least 3:1 for disabled states, 4.5:1 preferred) against the neutral disabled surface without blending into unreadable mud.
+
+### 6.3 Browser Surfaces
+Treat browser-controlled surfaces as part of the theme contract rather than leaving unstyled OS defaults that clash with dark surfaces or break contrast:
+- **Selection (`::selection`):** Declare explicit selection foreground and background pairs meeting at least **4.5:1** contrast (`#FFFFFF` on `#2563EB` in light mode, `5.17:1`; `#09090B` on `#3B82F6` in dark mode, `5.41:1`).
+- **Text Caret (`caret-color`):** Set `caret-color` to the active theme accent (`#2563EB` light / `#60A5FA` dark) on inputs and textareas so the insertion cursor remains clearly legible (`>= 3:1`) against input surfaces.
+- **Scrollbars (`scrollbar-color` / `scrollbar-width`):** Keep native scrollbars accessible on primary scrolling regions (never hide them via `scrollbar-width: none` without a visible scroll affordance) and align thumb/track tokens with the active theme (`scrollbar-color: #64748B #F8FAFC` light / `#71717A #18181B` dark).
+- **Link Underlines (`text-underline-offset`):** Set `text-underline-offset: 0.18em` and `text-decoration-thickness: 1px` (`2px` on `:hover` / `:focus-visible`) so underlines clear glyph descenders cleanly without colliding with text baselines.
 
 ---
 

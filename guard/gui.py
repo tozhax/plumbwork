@@ -958,6 +958,8 @@ class PlumbGuardApp:
             details = []
             if report["violations"]:
                 details.append(f"Violations: {'; '.join(report['violations'])}")
+            if report.get("warnings"):
+                details.append(f"Warnings: {'; '.join(report['warnings'])}")
             if report["recommendations"]:
                 details.append(f"Notes: {'; '.join(report['recommendations'])}")
             self.lbl_porter_details.config(text=" | ".join(details) or "All constitutional gates passed cleanly.")
@@ -968,7 +970,12 @@ class PlumbGuardApp:
             self.txt_sanitized.delete("1.0", "end")
             self.txt_sanitized.insert("1.0", report["sanitized_content"])
 
-            if report["is_admissible"] and not report.get("is_archive"):
+            if (
+                report["is_admissible"]
+                and not report.get("is_archive")
+                and not report.get("is_directory")
+                and report.get("target_type") not in ("archive", "directory")
+            ):
                 self.btn_ingest.state(["!disabled"])
             else:
                 self.btn_ingest.state(["disabled"])
@@ -980,10 +987,22 @@ class PlumbGuardApp:
         if not src:
             return
         report = self.current_porter_report or {}
-        if report.get("is_archive") or src.lower().endswith(".zip"):
+        if report.get("is_archive") or report.get("target_type") == "archive" or src.lower().endswith(".zip"):
             messagebox.showerror(
                 "Ingestion Refused",
                 "ZIP archives are read-only evidence and are never extracted or installed (GEMINI.md Rule 16).",
+            )
+            return
+        is_local_dir = False
+        if not src.startswith(("http://", "https://")):
+            try:
+                is_local_dir = Path(src).is_dir()
+            except OSError:
+                is_local_dir = False
+        if report.get("is_directory") or report.get("target_type") == "directory" or is_local_dir:
+            messagebox.showerror(
+                "Ingestion Refused",
+                "Skill directories are read-only evidence and cannot be auto-staged into rules/ (GEMINI.md Rule 16).",
             )
             return
         name = report.get("name", Path(src).stem or "incoming_rule")

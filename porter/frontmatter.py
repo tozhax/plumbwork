@@ -26,22 +26,28 @@ class FrontmatterError(ValueError):
     """Raised when frontmatter is missing or is not valid YAML (for the supported subset)."""
 
 
+_LINE_SEP_RE = re.compile(r"\r\n|\r|\x85|\u2028|\u2029")
+
+
 def split_frontmatter(text: str) -> Tuple[Optional[str], str]:
     """Returns (frontmatter_text or None, body)."""
-    if text.startswith("﻿"):
+    if text.startswith("\ufeff"):
         text = text[1:]
-    normalized = text.replace("\r\n", "\n")
-    if not normalized.startswith("---\n"):
+    normalized = _LINE_SEP_RE.sub("\n", text)
+    m_open = re.match(r"^---[ \t]*(?:\n|\Z)", normalized)
+    if not m_open:
         return None, text
-    end = normalized.find("\n---", 3)
-    while end != -1:
-        tail = normalized[end + 4:end + 5]
-        if tail in ("", "\n"):
-            fm = normalized[4:end]
-            body = normalized[end + 4:]
-            return fm, body[1:] if body.startswith("\n") else body
-        end = normalized.find("\n---", end + 4)
-    raise FrontmatterError("frontmatter opening '---' has no closing '---' line")
+    start = m_open.end()
+    if start >= len(normalized):
+        raise FrontmatterError("frontmatter opening '---' has no closing '---' line")
+    m_close = re.search(r"(?:^|\n)---[ \t]*(?=\n|\Z)", normalized[start:])
+    if not m_close:
+        raise FrontmatterError("frontmatter opening '---' has no closing '---' line")
+    end_fm = start + m_close.start()
+    after_close = start + m_close.end()
+    fm = normalized[start:end_fm]
+    body = normalized[after_close:]
+    return fm, body[1:] if body.startswith("\n") else body
 
 
 def _strip_comment(value: str) -> str:
@@ -87,7 +93,7 @@ def _check_rest(rest: str, line_no: int) -> None:
 
 def _parse_plain(s: str, line_no: int) -> Any:
     value = _strip_comment(s).strip()
-    if not value:
+    if not value or value.startswith("#"):
         return None
     if value[0] in "&*!%@`|>":
         raise FrontmatterError(f"line {line_no}: plain scalar cannot start with {value[0]!r}; quote the value")
@@ -214,7 +220,7 @@ def parse_frontmatter_block(fm: str) -> Dict[str, Any]:
             i = j
             continue
         if not stripped:
-            entries = [l for l in block if l.strip()]
+            entries = [l for l in block if l.strip() and not l.lstrip().startswith("#")]
             if entries and all(e.strip().startswith("- ") or e.strip() == "-" for e in entries):
                 result[key] = [_parse_scalar(e.strip()[1:].strip(), line_no) if e.strip() != "-" else None for e in entries]
             elif entries:
@@ -226,7 +232,10 @@ def parse_frontmatter_block(fm: str) -> Dict[str, Any]:
                     nm = _KEY_RE.match(e.strip())
                     if not nm or not (nm.group(2) or "").strip():
                         raise FrontmatterError(f"line {line_no + offset + 1}: expected 'key: value' inside {key!r}")
-                    nested[nm.group(1)] = _parse_scalar(nm.group(2), line_no + offset + 1)
+                    nk = nm.group(1)
+                    if nk in nested:
+                        raise FrontmatterError(f"line {line_no + offset + 1}: duplicate key {nk!r} inside {key!r}")
+                    nested[nk] = _parse_scalar(nm.group(2), line_no + offset + 1)
                 result[key] = nested
             else:
                 result[key] = None

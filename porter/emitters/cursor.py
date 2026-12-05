@@ -12,15 +12,18 @@ from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
 
 from porter.emitters.common import (
+    DEGRADED_AGENTS_SUBDIR,
     Plan,
     commit,
     index_section,
     inject_standalone_agent_baseline,
+    plan_degraded_agents,
     plan_support_tree,
     plan_templates,
     sanitized_body,
     skill_body,
     support_executables,
+    validate_export_slug,
 )
 from porter.frontmatter import dump_frontmatter
 from porter.models import UniversalManifest
@@ -121,6 +124,7 @@ class CursorEmitter:
     TARGET = "cursor"
     SKILLS_DIR = ".cursor/skills"
     AGENTS_DIR = ".cursor/agents"
+    DEGRADED_AGENTS_DIR = f"{AGENTS_DIR}/{DEGRADED_AGENTS_SUBDIR}"
     RULES_DIR = ".cursor/rules"
 
     @staticmethod
@@ -137,7 +141,7 @@ class CursorEmitter:
             {"description": "Universal Behavioral & Engineering Constitution", "globs": "", "alwaysApply": True},
             "Global Engineering Constitution", const,
         )
-        design = ConstitutionalSanitizer.sanitize_for_export(manifest.design_contract.get("raw", ""), target=cls.TARGET)
+        design = sanitized_body(manifest.design_contract.get("raw", ""), cls.TARGET)
         plan[rules / "10-design-ui-refinery.mdc"] = cls._mdc(
             {"description": "Baseline Design Contract & UI Refinery Filter", "globs": UI_GLOBS, "alwaysApply": False},
             "UI Design Contract & UI Refinery Filter", design,
@@ -145,34 +149,54 @@ class CursorEmitter:
         all_skill_paths = {
             str(s["name"]): _skill_owned_paths(s) for s in manifest.skills if s.get("name")
         }
+        degraded_plan = plan_degraded_agents(manifest, output_dir / cls.AGENTS_DIR, target=cls.TARGET)
+        for deg_path, deg_content in degraded_plan.items():
+            plan[deg_path] = _rewrite_cursor_skill_paths(
+                str(deg_content), "", set(), all_skill_paths, cls.SKILLS_DIR
+            )
         for skill in manifest.skills:
-            name = skill.get("name")
-            if not name:
+            raw_name = skill.get("name")
+            if raw_name is None or raw_name == "":
                 continue
+            name = validate_export_slug(raw_name, kind="skill")
             owned = all_skill_paths.get(name, set())
             body = sanitized_body(skill.get("raw", ""), cls.TARGET)
             body = _rewrite_cursor_skill_paths(body, name, owned, all_skill_paths, cls.SKILLS_DIR)
             support = f"\n\n> Support files for this skill: `{cls.SKILLS_DIR}/{name}/`" if owned else ""
+            skill_desc = " ".join(
+                ConstitutionalSanitizer.sanitize_for_export(str(skill.get("description", "")), target=cls.TARGET).split()
+            )
             plan[rules / f"skill-{name}.mdc"] = cls._mdc(
-                {"description": " ".join(str(skill.get("description", "")).split()), "globs": _globs_for(name), "alwaysApply": False},
+                {"description": skill_desc, "globs": _globs_for(name), "alwaysApply": False},
                 f"Skill: {name}", body + support,
             )
         for agent in manifest.agents:
-            name = agent.get("name")
-            if not name:
+            raw_name = agent.get("name")
+            if raw_name is None or raw_name == "":
                 continue
+            name = validate_export_slug(raw_name, kind="agent")
             body = inject_standalone_agent_baseline(
                 ConstitutionalSanitizer.sanitize_for_export(skill_body(agent.get("raw", "")), target=cls.TARGET)
             )
             body = _rewrite_cursor_skill_paths(body, "", set(), all_skill_paths, cls.SKILLS_DIR)
+            agent_desc = " ".join(
+                ConstitutionalSanitizer.sanitize_for_export(str(agent.get("description", "")), target=cls.TARGET).split()
+            )
             plan[rules / f"agent-{name}.mdc"] = cls._mdc(
-                {"description": " ".join(str(agent.get("description", "")).split()), "globs": "", "alwaysApply": False},
+                {"description": agent_desc, "globs": "", "alwaysApply": False},
                 f"Auditor Role: {name}", body,
             )
         plan[rules / "99-harness-index.mdc"] = cls._mdc(
             {"description": "Index of the exported harness skills, auditor roles, templates and non-portable files",
              "globs": "", "alwaysApply": False},
-            "Harness Export Index", index_section(manifest, cls.SKILLS_DIR, cls.AGENTS_DIR),
+            "Harness Export Index",
+            index_section(
+                manifest,
+                cls.SKILLS_DIR,
+                cls.AGENTS_DIR,
+                degraded_agents_rel=cls.DEGRADED_AGENTS_DIR,
+                target=cls.TARGET,
+            ),
         )
         return plan, links
 
@@ -186,4 +210,5 @@ class CursorEmitter:
             force=force,
             executables=support_executables(manifest, output_dir / cls.SKILLS_DIR),
             output_dir=output_dir,
+            target_name=cls.TARGET,
         )

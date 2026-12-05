@@ -10,7 +10,9 @@ import ast
 import functools
 import os
 import re
+import shlex
 import stat
+import tempfile
 import textwrap
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -1242,6 +1244,8 @@ _SIMPLE_VAR_ASSIGN_RE = _LazyRegex(
 
 def _expand_simple_shell_vars(cmd: str) -> str:
     """Expands simple shell variable assignments (`D=...; ... "$D/..."`) within a command string."""
+    if "$" not in cmd or "=" not in cmd:
+        return cmd
     var_map: Dict[str, str] = {}
     for m in _SIMPLE_VAR_ASSIGN_RE.finditer(cmd):
         name = m.group(1)
@@ -1252,14 +1256,7 @@ def _expand_simple_shell_vars(cmd: str) -> str:
             var_map[name] = val
     if not var_map:
         return cmd
-    expanded = cmd
-    for _ in range(4):
-        prev = expanded
-        for name, val in var_map.items():
-            expanded = re.sub(rf"\$\{{{re.escape(name)}\}}|\${re.escape(name)}(?![A-Za-z0-9_])", lambda _m, v=val: v, expanded)
-        if expanded == prev:
-            break
-    return expanded
+    return _SkillAndCredShellGuard._expand_var_map(cmd, var_map)
 
 def _normalize_governance_globs(
     cmd: str,
@@ -2439,26 +2436,65 @@ _HEREDOC_PY_HEADER_RE = _LazyRegex(
 )
 
 
-def _scrub_verified_readonly_python_invocations(cmd: str) -> Tuple[str, bool, List[str]]:
+class _SkillAndCredShellGuard:
     """
-    Replaces standalone top-level verified pure read-only `python3 -c` and `python3 <<EOF` spans
-    with `__RO_PY__`. Never scrubs inside `$(...)`, `<(...)`, `>(...)`, or backticks.
-    Returns `(scrubbed_cmd, has_unverified_interpreter, mutating_python_sources)`.
+    Encapsulates ADR-0023 shell-guard helpers (narrow trusted skill-script quoted-heredoc
+    exemption, command-position `git rm -f` / workspace `xargs rm/sh` guards, and 2-tier
+    runtime credential/`.env` shield) under a single facade-exported namespace.
     """
-    has_unverified = bool(_NON_PYTHON_INTERP_RE.search(cmd)) or _JsEvalInspector.has_node_bun_eval_or_preload_flag(cmd)
-    mutating_sources: List[str] = []
-    if not _ANY_PYTHON_INLINE_OR_HEREDOC_RE.search(cmd):
-        return cmd, has_unverified, mutating_sources
 
-    lines = cmd.splitlines(keepends=True)
-    processed_lines: List[str] = []
-    line_idx = 0
-    subst_stack: List[str] = []
-    subst_qmode = ""
-    in_backtick_subst = False
+    _TRUSTED_SKILL_HEREDOC_LINE_RE = _LazyRegex(
+        r"^(?P<head>[^\n]*?)\s+<<(?P<dash>-?)\s*(?P<q>['\"])(?P<delim>[A-Za-z0-9_.-]+)(?P=q)(?P<trail>\s*(?:#.*)?)?$"
+    )
+    _STANDALONE_SIMPLE_ASSIGN_RE = _LazyRegex(
+        r"^\s*(?:export\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)=(?:'(?P<sq>[^']*)'|\"(?P<dq>(?:[^\"\\\n]|\\.)*)\"|(?P<bare>[^\s;|&'\"()<>`#]*))\s*(?:#.*)?$"
+    )
+    _UNSET_VAR_RE = _LazyRegex(r"^\s*unset\s+(?:-v\s+)?(?P<names>[A-Za-z_][A-Za-z0-9_\s]*)\s*(?:#.*)?$")
+    _VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])")
+    _TRUSTED_PY_BIN_NAME_RE = _LazyRegex(r"^python(?:3(?:\.\d+)?)?(?:\.exe)?$", re.IGNORECASE)
+    _TRUSTED_SYSTEM_BIN_PREFIXES = (
+        "/usr/bin/",
+        "/usr/local/bin/",
+        "/bin/",
+        "/opt/homebrew/",
+        "/nix/store/",
+        "/library/frameworks/python.framework/",
+    )
+    _SHELL_CONTROL_PREFIXES = frozenset({"if", "elif", "then", "else", "do", "!"})
+    _CRED_FAST_TOKENS = (".ssh", ".aws", ".gnupg", ".kube", ".docker", ".netrc", ".npmrc", ".pypirc", "/etc/shadow", ".env")
+    _SAFE_DOTENV_NAMES = frozenset({
+        ".env.example", ".env.sample", ".env.template", ".env.dist", ".env.defaults", ".env.schema", ".env.types",
+    })
+    _NET_EXFIL_BINS = frozenset({"curl", "wget", "nc", "ncat", "netcat", "socat", "scp", "sftp", "ftp", "tftp", "ssh"})
+    _SSH_AUTH_BINS = frozenset({"ssh", "scp", "sftp", "rsync"})
+    _NON_PRINTING_CRED_BINS = frozenset({"test", "[", "[[", "stat", "ls", "dir", "wc", "dirname", "basename", "realpath", "readlink", "file"})
+    _GIT_BENIGN_CRED_SUBCMDS = frozenset({"status", "check-ignore", "ls-files", "add", "rev-parse"})
+    _GREP_VAL_FLAGS = frozenset({
+        "-e", "-f", "-m", "-A", "-B", "-C", "-g", "-t", "-T", "-d", "-D",
+        "--regexp", "--file", "--max-count", "--after-context", "--before-context",
+        "--context", "--glob", "--type", "--type-not", "--label",
+    })
+    _GREP_SHORT_VAL_CHARS = frozenset({"e", "f", "m", "A", "B", "C", "g", "t", "T"})
 
-    def _advance_subst_state(line_str: str) -> None:
-        nonlocal subst_qmode, in_backtick_subst
+    @classmethod
+    def _expand_var_map(cls, text: str, mapping: Dict[str, str]) -> str:
+        if not mapping or "$" not in text:
+            return text
+        res = text
+        for _ in range(4):
+            nxt = cls._VAR_REF_RE.sub(lambda m: mapping.get(m.group(1) or m.group(2) or "", m.group(0)), res)
+            if nxt == res:
+                break
+            res = nxt
+        return res
+
+    @staticmethod
+    def _advance_subst_state(
+        line_str: str,
+        subst_stack: List[str],
+        subst_qmode: str,
+        in_backtick_subst: bool,
+    ) -> Tuple[str, bool]:
         k = 0
         ln = len(line_str)
         while k < ln:
@@ -2515,6 +2551,1048 @@ def _scrub_verified_readonly_python_invocations(cmd: str) -> Tuple[str, bool, Li
                 if ch == '"':
                     subst_qmode = ""
                 k += 1
+        return subst_qmode, in_backtick_subst
+
+    @staticmethod
+    def _extract_unquoted_heredocs(line_str: str, init_qmode: str = "") -> List[Tuple[str, str]]:
+        """Extracts `(dash, delimiter)` pairs for unquoted `<<`/`<<-` heredocs (ignoring `<<<`) on one shell line."""
+        out: List[Tuple[str, str]] = []
+        qmode = init_qmode
+        k = 0
+        ln = len(line_str)
+        while k < ln:
+            ch = line_str[k]
+            if not qmode:
+                if ch == "\\" and k + 1 < ln:
+                    k += 2
+                    continue
+                if ch == "#" and (k == 0 or line_str[k - 1].isspace()):
+                    break
+                if ch in ("'", '"'):
+                    qmode = ch
+                    k += 1
+                    continue
+                if ch == "<" and k + 1 < ln and line_str[k + 1] == "<":
+                    if k + 2 < ln and line_str[k + 2] == "<":
+                        k += 3
+                        continue
+                    k += 2
+                    dash = ""
+                    if k < ln and line_str[k] == "-":
+                        dash = "-"
+                        k += 1
+                    while k < ln and line_str[k] in (" ", "\t"):
+                        k += 1
+                    if k < ln:
+                        delim_buf: List[str] = []
+                        if line_str[k] in ("'", '"'):
+                            dq = line_str[k]
+                            k += 1
+                            while k < ln and line_str[k] != dq:
+                                if dq == '"' and line_str[k] == "\\" and k + 1 < ln:
+                                    delim_buf.append(line_str[k + 1])
+                                    k += 2
+                                else:
+                                    delim_buf.append(line_str[k])
+                                    k += 1
+                            if k < ln and line_str[k] == dq:
+                                k += 1
+                        else:
+                            while k < ln and line_str[k] not in (" ", "\t", ";", "|", "&", ")", "(", "<", ">", "#"):
+                                if line_str[k] == "\\" and k + 1 < ln:
+                                    delim_buf.append(line_str[k + 1])
+                                    k += 2
+                                elif line_str[k] in ("'", '"'):
+                                    iq = line_str[k]
+                                    k += 1
+                                    while k < ln and line_str[k] != iq:
+                                        delim_buf.append(line_str[k])
+                                        k += 1
+                                    if k < ln and line_str[k] == iq:
+                                        k += 1
+                                else:
+                                    delim_buf.append(line_str[k])
+                                    k += 1
+                        delim_s = "".join(delim_buf)
+                        if delim_s:
+                            out.append((dash, delim_s))
+                    continue
+                k += 1
+            elif qmode == "'":
+                if ch == "'":
+                    qmode = ""
+                k += 1
+            else:
+                if ch == "\\" and k + 1 < ln:
+                    k += 2
+                    continue
+                if ch == '"':
+                    qmode = ""
+                k += 1
+        return out
+
+    @staticmethod
+    def _has_unquoted_shell_control_or_redir(text: str) -> bool:
+        qmode = ""
+        i = 0
+        n = len(text)
+        while i < n:
+            ch = text[i]
+            if not qmode:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch in ("'", '"'):
+                    qmode = ch
+                    i += 1
+                    continue
+                if ch in (";", "|", "&", ">", "<", "`", "(", ")"):
+                    return True
+                if ch == "$" and i + 1 < n and text[i + 1] == "(":
+                    return True
+                i += 1
+            elif qmode == "'":
+                if ch == "'":
+                    qmode = ""
+                i += 1
+            else:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == "`":
+                    return True
+                if ch == "$" and i + 1 < n and text[i + 1] == "(":
+                    return True
+                if ch == '"':
+                    qmode = ""
+                i += 1
+        return bool(qmode)
+
+    @staticmethod
+    def _trusted_skill_script_roots() -> List[Path]:
+        roots: List[Path] = []
+        for cfg_base in (_ptu.config_dir(), _ptu.configured_config_dir()):
+            if cfg_base is None:
+                continue
+            roots.append(cfg_base / "skills")
+            for pack in sorted(_HARNESS_PLUGIN_NAMES):
+                roots.append(cfg_base / "plugins" / pack / "skills")
+        roots.append(data_dir() / "runtime" / "skills")
+        dedup: List[Path] = []
+        for r in roots:
+            if r not in dedup:
+                dedup.append(r)
+        return dedup
+
+    @classmethod
+    def _resolve_trusted_skill_script_path(cls, raw_script: str) -> Optional[Tuple[Path, Path]]:
+        if not raw_script or raw_script in ("-", "/dev/stdin", "/dev/null"):
+            return None
+        norm_raw = raw_script.replace("\\", "/")
+        if not norm_raw.lower().endswith(".py"):
+            return None
+        raw_parts = [p for p in norm_raw.split("/") if p]
+        if ".." in raw_parts:
+            return None
+        home_str = str(Path.home())
+        exp_str = raw_script
+        if exp_str.startswith("~"):
+            exp_str = os.path.expanduser(exp_str)
+        exp_str = exp_str.replace("${HOME}", home_str).replace("$HOME", home_str)
+        script_path = Path(exp_str)
+        if not script_path.is_absolute():
+            return None
+        for root in cls._trusted_skill_script_roots():
+            if not is_within(script_path, root):
+                continue
+            try:
+                rel_parts = script_path.relative_to(root).parts
+            except ValueError:
+                continue
+            if len(rel_parts) < 3 or rel_parts[1].lower() != "scripts":
+                continue
+            cur = root
+            symlink_hit = False
+            try:
+                if stat.S_ISLNK(os.lstat(cur).st_mode):
+                    continue
+                for part in rel_parts:
+                    cur = cur / part
+                    if stat.S_ISLNK(os.lstat(cur).st_mode):
+                        symlink_hit = True
+                        break
+            except OSError:
+                continue
+            if symlink_hit:
+                continue
+            try:
+                st = os.lstat(script_path)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                resolved_script = script_path.resolve()
+                resolved_root = root.resolve()
+            except (OSError, RuntimeError):
+                continue
+            if not is_within(resolved_script, resolved_root):
+                continue
+            skill_root = root / rel_parts[0]
+            return script_path, skill_root
+        return None
+
+    @classmethod
+    def _is_trusted_python_executable(cls, py_bin: str, workspaces: Sequence[Path] = ()) -> bool:
+        if not py_bin:
+            return False
+        norm_bin = py_bin.replace("\\", "/")
+        raw_parts = [p for p in norm_bin.split("/") if p]
+        if ".." in raw_parts:
+            return False
+        base = Path(norm_bin).name
+        if not cls._TRUSTED_PY_BIN_NAME_RE.fullmatch(base):
+            return False
+        if "/" not in py_bin and "\\" not in py_bin:
+            return True
+        exp = Path(os.path.expanduser(py_bin))
+        if not exp.is_absolute():
+            return False
+        try:
+            resolved = exp.resolve(strict=True)
+            st_res = os.stat(resolved)
+            if not stat.S_ISREG(st_res.st_mode):
+                return False
+        except (OSError, RuntimeError):
+            return False
+        if not cls._TRUSTED_PY_BIN_NAME_RE.fullmatch(resolved.name):
+            return False
+        if _ptu._targets_governance_dir(str(exp)) or _ptu._targets_governance_dir(str(resolved)):
+            return False
+        blocked_roots: List[Path] = [Path("/tmp"), Path("/var/tmp"), Path("/dev/shm"), Path(tempfile.gettempdir())]
+        for ws in workspaces:
+            if ws is not None:
+                blocked_roots.append(Path(ws))
+        for br in blocked_roots:
+            try:
+                br_res = br.resolve()
+                if is_within(exp, br) or is_within(resolved, br) or is_within(exp, br_res) or is_within(resolved, br_res):
+                    return False
+            except (OSError, RuntimeError):
+                continue
+        res_posix_l = resolved.as_posix().lower()
+        if res_posix_l.startswith(cls._TRUSTED_SYSTEM_BIN_PREFIXES):
+            return True
+        if re.match(r"^[a-z]:/(?:python\d*|program files(?:\s*\(x86\))?/python\d*)/", res_posix_l):
+            return True
+        try:
+            host_py = Path(sys.executable).resolve()
+            if resolved == host_py:
+                return True
+            base_pref = Path(sys.base_prefix).resolve()
+            if is_within(resolved, base_pref):
+                return True
+        except (OSError, RuntimeError):
+            pass
+        return False
+
+    @classmethod
+    def scrub_trusted_skill_script_heredoc_invocations(cls, cmd: str, workspaces: Sequence[Path] = ()) -> str:
+        """
+        Strips ONLY the verified POSIX-quoted stdin-data heredoc (`<<'DELIM'` or `<<"DELIM"`,
+        including `<<-`) from standalone top-level invocations of an installed trusted skill's
+        `.py` script, preserving the full command header intact so all downstream shields still
+        inspect every argument and working-directory constraint. Never scrubs inside active outer
+        heredocs, subshells, quotes, or using same-line inline `VAR=val` prefixes.
+        """
+        if "<<" not in cmd or "python" not in cmd.lower():
+            return cmd
+        if not any(cls._TRUSTED_SKILL_HEREDOC_LINE_RE.match(ln.rstrip("\r\n")) for ln in cmd.splitlines() if "<<" in ln):
+            return cmd
+
+        lines = cmd.splitlines(keepends=True)
+        var_map: Dict[str, str] = {}
+        out_lines: List[str] = []
+        line_idx = 0
+        subst_stack: List[str] = []
+        in_bt = False
+        qmode = ""
+        pending_outer_heredocs: List[Tuple[str, str]] = []
+
+        while line_idx < len(lines):
+            raw_line = lines[line_idx]
+            stripped_nl = raw_line.rstrip("\r\n")
+            nl_suffix = raw_line[len(stripped_nl) :]
+
+            if pending_outer_heredocs:
+                out_lines.append(raw_line)
+                odash, odelim = pending_outer_heredocs[0]
+                cmp_outer = stripped_nl.lstrip("\t") if odash == "-" else stripped_nl
+                if cmp_outer == odelim:
+                    pending_outer_heredocs.pop(0)
+                line_idx += 1
+                continue
+
+            if not subst_stack and not in_bt and not qmode:
+                if _DANGEROUS_PY_ENV_RE.search(stripped_nl):
+                    return cmd
+                m_unset = cls._UNSET_VAR_RE.match(stripped_nl)
+                if m_unset:
+                    for uname in m_unset.group("names").split():
+                        var_map.pop(uname, None)
+                    out_lines.append(raw_line)
+                    line_idx += 1
+                    continue
+                m_assign = cls._STANDALONE_SIMPLE_ASSIGN_RE.match(stripped_nl)
+                if m_assign:
+                    aname = m_assign.group("name")
+                    if aname not in ("HOME", "PATH", "PWD", "OLDPWD", "IFS"):
+                        aval = (
+                            m_assign.group("sq")
+                            if m_assign.group("sq") is not None
+                            else (m_assign.group("dq") if m_assign.group("dq") is not None else (m_assign.group("bare") or ""))
+                        )
+                        if aval and "$(" not in aval and "`" not in aval:
+                            var_map[aname] = cls._expand_var_map(aval, var_map)
+                        else:
+                            var_map.pop(aname, None)
+                    out_lines.append(raw_line)
+                    line_idx += 1
+                    continue
+
+                if "<<" in stripped_nl:
+                    m_hd = cls._TRUSTED_SKILL_HEREDOC_LINE_RE.match(stripped_nl)
+                    if m_hd:
+                        head = m_hd.group("head") or ""
+                        dash = m_hd.group("dash") or ""
+                        delim = m_hd.group("delim") or ""
+                        trail = m_hd.group("trail") or ""
+                        if (
+                            "<<" not in head
+                            and not _DANGEROUS_PY_ENV_RE.search(head)
+                            and not cls._has_unquoted_shell_control_or_redir(head)
+                        ):
+                            # POSIX 2.9.1: expand strictly from prior standalone assignments, never inline prefixes.
+                            expanded_head = cls._expand_var_map(head, var_map)
+                            if (
+                                not _DANGEROUS_PY_ENV_RE.search(expanded_head)
+                                and not cls._has_unquoted_shell_control_or_redir(expanded_head)
+                            ):
+                                try:
+                                    toks = shlex.split(expanded_head, posix=True)
+                                except ValueError:
+                                    toks = []
+                                idx = 0
+                                inline_env_vals: List[Tuple[str, str]] = []
+                                while idx < len(toks):
+                                    m_ev = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", toks[idx])
+                                    if m_ev:
+                                        inline_env_vals.append((m_ev.group(1), m_ev.group(2)))
+                                        idx += 1
+                                        continue
+                                    if toks[idx] in ("env", "command", "nice", "nohup", "time"):
+                                        idx += 1
+                                        continue
+                                    break
+                                valid_call = False
+                                if idx < len(toks) and cls._is_trusted_python_executable(toks[idx], workspaces=workspaces):
+                                    idx += 1
+                                    flags_ok = True
+                                    while idx < len(toks) and toks[idx].startswith("-"):
+                                        opt = toks[idx]
+                                        if opt in ("-W", "-X") and idx + 1 < len(toks):
+                                            idx += 2
+                                            continue
+                                        if _SAFE_PY_CLI_OPT_RE.match(opt):
+                                            idx += 1
+                                            continue
+                                        flags_ok = False
+                                        break
+                                    if flags_ok and idx < len(toks) and "$" not in toks[idx]:
+                                        resolved_pair = cls._resolve_trusted_skill_script_path(toks[idx])
+                                        if resolved_pair is not None:
+                                            _script_p, skill_root = resolved_pair
+                                            skill_root_norm = os.path.abspath(skill_root)
+                                            args_clean = True
+                                            for _ek, ev in inline_env_vals:
+                                                if _ptu._targets_governance_dir(ev):
+                                                    try:
+                                                        ev_abs = os.path.abspath(os.path.expanduser(ev))
+                                                    except OSError:
+                                                        ev_abs = ""
+                                                    if ev_abs != skill_root_norm:
+                                                        args_clean = False
+                                                        break
+                                            if args_clean:
+                                                for arg_tok in toks[idx + 1 :]:
+                                                    check_parts = [arg_tok]
+                                                    if "=" in arg_tok:
+                                                        check_parts.append(arg_tok.split("=", 1)[1])
+                                                    if any(_ptu._targets_governance_dir(cp) for cp in check_parts if cp):
+                                                        args_clean = False
+                                                        break
+                                            if args_clean:
+                                                valid_call = True
+                                if valid_call:
+                                    end_idx = line_idx + 1
+                                    found_end = False
+                                    while end_idx < len(lines):
+                                        cand_ln = lines[end_idx].rstrip("\r\n")
+                                        cmp_ln = cand_ln.lstrip("\t") if dash == "-" else cand_ln
+                                        if cmp_ln == delim:
+                                            found_end = True
+                                            break
+                                        end_idx += 1
+                                    if found_end:
+                                        extra_tail = f" {shlex.join(toks[idx + 1 :])}" if idx + 1 < len(toks) else ""
+                                        out_lines.append(f"__TRUSTED_SKILL_PY__{extra_tail}{nl_suffix}")
+                                        line_idx = end_idx + 1
+                                        continue
+
+            line_heredocs = cls._extract_unquoted_heredocs(stripped_nl, init_qmode=qmode)
+            if line_heredocs:
+                pending_outer_heredocs.extend(line_heredocs)
+            qmode, in_bt = cls._advance_subst_state(stripped_nl, subst_stack, qmode, in_bt)
+            out_lines.append(raw_line)
+            line_idx += 1
+
+        return "".join(out_lines)
+
+    @staticmethod
+    def _split_shell_pipelines(cmd: str) -> List[List[str]]:
+        pipelines: List[List[str]] = []
+        cur_pipe: List[str] = []
+        buf: List[str] = []
+        qmode = ""
+        i = 0
+        n = len(cmd)
+        while i < n:
+            ch = cmd[i]
+            if not qmode:
+                if ch == "\\" and i + 1 < n:
+                    buf.append(cmd[i : i + 2])
+                    i += 2
+                    continue
+                if ch in ("'", '"'):
+                    qmode = ch
+                    buf.append(ch)
+                    i += 1
+                    continue
+                if ch == "#" and (not buf or buf[-1].isspace()):
+                    while i < n and cmd[i] != "\n":
+                        i += 1
+                    continue
+                if cmd[i : i + 2] in ("&&", "||"):
+                    stage = "".join(buf).strip()
+                    if stage:
+                        cur_pipe.append(stage)
+                    if cur_pipe:
+                        pipelines.append(cur_pipe)
+                    cur_pipe = []
+                    buf = []
+                    i += 2
+                    continue
+                if ch in (";", "\n"):
+                    stage = "".join(buf).strip()
+                    if stage:
+                        cur_pipe.append(stage)
+                    if cur_pipe:
+                        pipelines.append(cur_pipe)
+                    cur_pipe = []
+                    buf = []
+                    i += 1
+                    continue
+                if ch == "|":
+                    stage = "".join(buf).strip()
+                    if stage:
+                        cur_pipe.append(stage)
+                    buf = []
+                    i += 1
+                    continue
+                buf.append(ch)
+                i += 1
+            elif qmode == "'":
+                buf.append(ch)
+                if ch == "'":
+                    qmode = ""
+                i += 1
+            else:
+                if ch == "\\" and i + 1 < n:
+                    buf.append(cmd[i : i + 2])
+                    i += 2
+                    continue
+                buf.append(ch)
+                if ch == '"':
+                    qmode = ""
+                i += 1
+        stage = "".join(buf).strip()
+        if stage:
+            cur_pipe.append(stage)
+        if cur_pipe:
+            pipelines.append(cur_pipe)
+        return pipelines
+
+    @classmethod
+    def _tokenize_shell_stage(cls, stage: str) -> Tuple[List[str], List[str]]:
+        cleaned = re.sub(r"(?:^|\s)\d*>&\d+(?=\s|$)", " ", stage)
+        try:
+            raw_toks = shlex.split(cleaned, posix=True)
+        except ValueError:
+            raw_toks = [t.strip("'\"") for t in re.findall(r"'[^']*'|\"(?:\\.|[^\"\\])*\"|\S+", cleaned)]
+        argv: List[str] = []
+        in_redirs: List[str] = []
+        i = 0
+        while i < len(raw_toks):
+            tok = raw_toks[i]
+            if not argv and tok in cls._SHELL_CONTROL_PREFIXES:
+                i += 1
+                continue
+            if tok in ("<", "0<") and i + 1 < len(raw_toks):
+                in_redirs.append(raw_toks[i + 1])
+                i += 2
+                continue
+            if tok.startswith("<") and not tok.startswith("<<") and not tok.startswith("<(") and len(tok) > 1:
+                in_redirs.append(tok[1:])
+                i += 1
+                continue
+            if tok in (">", ">>", "2>", "1>", "&>", ">|") and i + 1 < len(raw_toks):
+                i += 2
+                continue
+            if re.match(r"^(?:\d*>>?|\&>)\S+$", tok):
+                i += 1
+                continue
+            argv.append(tok)
+            i += 1
+        return argv, in_redirs
+
+    @staticmethod
+    def _cmd_basename(tok: str) -> str:
+        base = tok.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        return base[:-4] if base.endswith(".exe") else base
+
+    @staticmethod
+    def _fast_unquoted_lower(cmd: str) -> str:
+        return re.sub(r"\\(.)", r"\1", _unquote_single_tokens(cmd)).lower()
+
+    @classmethod
+    def detect_destructive_git_rm_or_xargs(cls, cmd: str) -> Optional[str]:
+        low = cls._fast_unquoted_lower(cmd)
+        if "rm" not in low and "xargs" not in low:
+            return None
+        for pipeline in cls._split_shell_pipelines(cmd):
+            for stage in pipeline:
+                argv, _ = cls._tokenize_shell_stage(stage)
+                cmd_idx, via_xargs, exp_toks = _unwrap_shell_command_tokens(argv)
+                if cmd_idx is None or cmd_idx >= len(exp_toks):
+                    continue
+                rem = exp_toks[cmd_idx:]
+                base = cls._cmd_basename(rem[0])
+
+                if base == "git":
+                    gi = 1
+                    while gi < len(rem) and rem[gi].startswith("-"):
+                        gopt = rem[gi]
+                        if gopt in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix") and gi + 1 < len(rem):
+                            gi += 2
+                        else:
+                            gi += 1
+                    if gi < len(rem) and rem[gi] == "rm":
+                        has_force = False
+                        has_safe = False
+                        for tok in rem[gi + 1 :]:
+                            if tok == "--":
+                                break
+                            if not tok.startswith("-") or tok == "-":
+                                continue
+                            if tok == "--force":
+                                has_force = True
+                            elif tok in ("--cached", "--dry-run"):
+                                has_safe = True
+                            elif not tok.startswith("--"):
+                                short_chars = tok[1:]
+                                if "f" in short_chars:
+                                    has_force = True
+                                if "n" in short_chars:
+                                    has_safe = True
+                        if has_force and not has_safe:
+                            return (
+                                "Forced git removal (`git rm -f` / `--force` without `--cached` or `--dry-run`) "
+                                "permanently deletes tracked files (GEMINI.md Rule 12)."
+                            )
+
+                if via_xargs:
+                    if base in ("unlink", "shred"):
+                        return (
+                            f"Dynamic bulk deletion via `xargs {base}` can delete arbitrary piped paths "
+                            "and requires explicit human confirmation (GEMINI.md Rule 12)."
+                        )
+                    if base == "rm":
+                        for rtok in rem[1:]:
+                            if rtok == "--":
+                                break
+                            if rtok in ("--recursive", "--force") or (
+                                rtok.startswith("-") and not rtok.startswith("--") and any(c in rtok[1:] for c in ("r", "R", "f"))
+                            ):
+                                return (
+                                    "Dynamic bulk deletion via `xargs rm` (`-r`/`-f`) can delete arbitrary piped paths "
+                                    "and requires explicit human confirmation (GEMINI.md Rule 12)."
+                                )
+                    if base in ("sh", "bash", "zsh", "dash", "ksh", "ash", "fish"):
+                        return (
+                            f"Dynamic shell execution via `xargs {base}` runs arbitrary piped arguments "
+                            "and requires explicit human confirmation (GEMINI.md Rule 12)."
+                        )
+        return None
+
+    @staticmethod
+    def _normalize_cred_token(tok: str) -> str:
+        s = tok.strip().strip("'\"")
+        if not s:
+            return ""
+        # Strip attached curl short upload/form/config flags (`-d@.env`, `-T.env`, `-Ff=<.env`, `-K.env`)
+        m_cf = re.match(r"^-[a-zA-Z]*F[^=\s]+=[@<](.+)$", s)
+        if m_cf:
+            s = m_cf.group(1)
+        else:
+            m_cd = re.match(r"^-[a-zA-Z]*d@(.+)$", s)
+            if m_cd:
+                s = m_cd.group(1)
+            else:
+                m_ct = re.match(r"^-[TK](.+)$", s)
+                if m_ct:
+                    s = m_ct.group(1)
+                elif "=" in s and not s.startswith(("/", "~", ".")):
+                    left, right = s.split("=", 1)
+                    if right.startswith(("@", "<")):
+                        s = right[1:]
+                    elif left.startswith("--") and right:
+                        m_inner_f = re.match(r"^[^=\s]+=[@<](.+)$", right)
+                        s = m_inner_f.group(1) if m_inner_f else right
+                elif s.startswith(("@", "<")):
+                    s = s[1:]
+        s = s.strip().strip("'\"")
+        home_posix = Path.home().as_posix().rstrip("/")
+        s = s.replace("\\", "/")
+        s = s.replace("${HOME}", "~").replace("$HOME", "~")
+        if home_posix and (s == home_posix or s.startswith(home_posix + "/")):
+            s = "~" + s[len(home_posix) :]
+        return s
+
+    @classmethod
+    def _classify_sensitive_cred_token(cls, tok: str) -> Optional[str]:
+        norm = cls._normalize_cred_token(tok)
+        if not norm:
+            return None
+        low = norm.lower().rstrip("/")
+        base = low.rsplit("/", 1)[-1]
+        if low.endswith(".pub"):
+            return None
+        if low == "/etc/shadow":
+            return "host_cred"
+        if "/.ssh/" in low or low.startswith("~/.ssh/") or low == "~/.ssh" or low.endswith("/.ssh"):
+            if base in ("known_hosts", "known_hosts.old", "config", "authorized_keys"):
+                return None
+            if low in ("~/.ssh",) or low.endswith("/.ssh"):
+                return "host_cred_dir"
+            if (
+                base.startswith("id_")
+                or base.endswith(("_rsa", "_ed25519", "_ecdsa", "_dsa", ".pem", ".key"))
+                or "private" in base
+            ):
+                return "host_cred"
+            return None
+        if low in ("~/.aws/credentials", "~/.aws") or low.endswith(("/.aws/credentials", "/.aws")):
+            return "host_cred_dir" if low.endswith("/.aws") else "host_cred"
+        if "/.gnupg/" in low or low.startswith("~/.gnupg/") or low == "~/.gnupg" or low.endswith("/.gnupg"):
+            if low.endswith("/.gnupg"):
+                return "host_cred_dir"
+            if "private-keys" in low or "secring" in base or base.endswith((".gpg", ".asc", ".key")):
+                return "host_cred"
+            return None
+        if low.endswith(("/.kube/config", "/.docker/config.json", "/.netrc", "/.npmrc", "/.pypirc")):
+            return "host_cred"
+        if base in (".netrc", ".npmrc", ".pypirc"):
+            return "host_cred"
+        if base == ".env" or base.startswith(".env."):
+            if base in cls._SAFE_DOTENV_NAMES:
+                return None
+            return "dotenv"
+        return None
+
+    @staticmethod
+    def _extract_subst_subcommands(tok: str) -> List[str]:
+        """Extracts inner command text from `$(...)`, `<(...)`, and backtick substitutions inside a token."""
+        subs: List[str] = []
+        i = 0
+        n = len(tok)
+        while i < n:
+            if tok[i : i + 2] in ("$(", "<(", ">("):
+                start = i + 2
+                depth = 1
+                j = start
+                q = ""
+                while j < n and depth > 0:
+                    c = tok[j]
+                    if not q:
+                        if c == "\\" and j + 1 < n:
+                            j += 2
+                            continue
+                        if c in ("'", '"'):
+                            q = c
+                        elif c == "(":
+                            depth += 1
+                        elif c == ")":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                    elif q == "'":
+                        if c == "'":
+                            q = ""
+                    else:
+                        if c == "\\" and j + 1 < n:
+                            j += 2
+                            continue
+                        if c == '"':
+                            q = ""
+                    j += 1
+                inner = tok[start:j].strip()
+                if inner:
+                    subs.append(inner)
+                i = j + 1
+                continue
+            if tok[i] == "`":
+                j = i + 1
+                while j < n and tok[j] != "`":
+                    if tok[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    j += 1
+                inner = tok[i + 1 : j].strip()
+                if inner:
+                    subs.append(inner)
+                i = j + 1
+                continue
+            i += 1
+        return subs
+
+    @classmethod
+    def _extract_stage_cred_hits(
+        cls,
+        raw_argv: List[str],
+        in_redirs: List[str],
+        *,
+        _depth: int = 0,
+    ) -> Tuple[str, List[str], List[Tuple[str, str]], bool]:
+        """Returns `(base, unwrapped_argv, cred_hits, nested_net_sink)` for one pipeline stage."""
+        cmd_idx, _via_xargs, exp_toks = _unwrap_shell_command_tokens(raw_argv)
+        pre_toks = exp_toks[:cmd_idx] if cmd_idx is not None else exp_toks
+        argv = exp_toks[cmd_idx:] if (cmd_idx is not None and cmd_idx < len(exp_toks)) else []
+        hits: List[Tuple[str, str]] = []
+        nested_net = False
+
+        for pt in pre_toks:
+            kp = cls._classify_sensitive_cred_token(pt)
+            if kp is not None:
+                hits.append((pt, kp))
+        for r in in_redirs:
+            kr = cls._classify_sensitive_cred_token(r)
+            if kr is not None:
+                hits.append((r, kr))
+
+        if not argv:
+            return "", [], hits, nested_net
+
+        base = cls._cmd_basename(argv[0])
+        i = 1
+        while i < len(argv):
+            tok = argv[i]
+            if base in cls._SSH_AUTH_BINS:
+                if tok == "-i" and i + 1 < len(argv):
+                    i += 2
+                    continue
+                if tok.startswith("-i") and len(tok) > 2:
+                    i += 1
+                    continue
+                if tok == "-o" and i + 1 < len(argv) and argv[i + 1].lower().startswith("identityfile="):
+                    i += 2
+                    continue
+                if tok.lower().startswith("-oidentityfile="):
+                    i += 1
+                    continue
+                if base == "rsync" and (tok in ("-e", "--rsh") or tok.startswith("--rsh=")):
+                    rsh_val = tok.split("=", 1)[1] if tok.startswith("--rsh=") else (argv[i + 1] if i + 1 < len(argv) else "")
+                    step = 1 if tok.startswith("--rsh=") else 2
+                    if rsh_val and _depth < 3:
+                        for sub_pipe in cls._split_shell_pipelines(rsh_val):
+                            for sub_st in sub_pipe:
+                                s_argv, s_in = cls._tokenize_shell_stage(sub_st)
+                                sb, s_unw, s_hits, s_net = cls._extract_stage_cred_hits(s_argv, s_in, _depth=_depth + 1)
+                                hits.extend(s_hits)
+                                if s_net or (sb and sb != "ssh" and cls._stage_is_network_exfil_sink(sb, s_unw)):
+                                    nested_net = True
+                    i += step
+                    continue
+            if base == "git" and len(argv) > 1 and argv[1] == "commit" and tok in ("-m", "--message") and i + 1 < len(argv):
+                i += 2
+                continue
+            k = cls._classify_sensitive_cred_token(tok)
+            if k is not None:
+                hits.append((tok, k))
+            else:
+                if _depth < 3 and any(m in tok for m in ("$(", "`", "<(", ">(")):
+                    for sub_cmd in cls._extract_subst_subcommands(tok):
+                        for sub_pipe in cls._split_shell_pipelines(sub_cmd):
+                            for sub_st in sub_pipe:
+                                s_argv, s_in = cls._tokenize_shell_stage(sub_st)
+                                sb, s_unw, s_hits, s_net = cls._extract_stage_cred_hits(s_argv, s_in, _depth=_depth + 1)
+                                hits.extend(s_hits)
+                                if s_net or cls._stage_is_network_exfil_sink(sb, s_unw):
+                                    nested_net = True
+                if base.startswith("python") or base in ("py", "node", "nodejs", "bun", "deno", "ruby", "perl", "php"):
+                    for m_lit in re.finditer(r"'([^'\n]{1,256})'|\"([^\"\n]{1,256})\"", tok):
+                        lit_s = m_lit.group(1) if m_lit.group(1) is not None else (m_lit.group(2) or "")
+                        kl = cls._classify_sensitive_cred_token(lit_s)
+                        if kl is not None:
+                            hits.append((lit_s, kl))
+            i += 1
+        return base, argv, hits, nested_net
+
+    @classmethod
+    def _stage_is_network_exfil_sink(cls, base: str, argv: List[str]) -> bool:
+        if base in cls._NET_EXFIL_BINS:
+            return True
+        if base == "rsync":
+            return any((":" in t and not t.startswith("-") and not re.match(r"^[A-Za-z]:[/\\]", t)) or t.startswith("rsync://") for t in argv[1:])
+        if base.startswith("python") or base in ("py", "node", "nodejs", "bun", "deno", "ruby", "perl", "php"):
+            joined = " ".join(argv[1:]).lower()
+            if any(tok in joined for tok in ("urllib", "http.client", "requests.", "httpx", "socket.", "fetch(", "net/http", "lwp::", "curl_init")):
+                return True
+        return False
+
+    @classmethod
+    def _cut_safe_delim_fields(cls, cut_argv: List[str], expected_delim: str) -> Optional[str]:
+        """Returns `'1'` or `'1,2'` if `cut` uses `expected_delim`, no `--complement`, and only safe fields."""
+        if not cut_argv or cls._cmd_basename(cut_argv[0]) != "cut":
+            return None
+        has_delim = False
+        fields_spec: Optional[str] = None
+        j = 1
+        while j < len(cut_argv):
+            a = cut_argv[j]
+            if a == "--":
+                break
+            if a == "--complement":
+                return None
+            if a == f"-d{expected_delim}" or a == f"--delimiter={expected_delim}":
+                has_delim = True
+            elif a in ("-d", "--delimiter") and j + 1 < len(cut_argv):
+                if cut_argv[j + 1] == expected_delim:
+                    has_delim = True
+                j += 2
+                continue
+            elif a.startswith("-f") and len(a) > 2:
+                fields_spec = a[2:]
+            elif a.startswith("--fields="):
+                fields_spec = a.split("=", 1)[1]
+            elif a in ("-f", "--fields") and j + 1 < len(cut_argv):
+                fields_spec = cut_argv[j + 1]
+                j += 2
+                continue
+            j += 1
+        if not has_delim or fields_spec not in ("1", "1,2"):
+            return None
+        return fields_spec
+
+    @classmethod
+    def _stage_matches_non_printing_cred_allowlist(
+        cls,
+        base: str,
+        argv: List[str],
+        next_stage_argv: Optional[List[str]],
+        hits: List[Tuple[str, str]],
+    ) -> bool:
+        if base in cls._NON_PRINTING_CRED_BINS:
+            return True
+        if base in ("grep", "egrep", "fgrep", "rg"):
+            has_with_filename = False
+            has_line_num = False
+            gi = 1
+            while gi < len(argv):
+                tok = argv[gi]
+                if tok == "--":
+                    break
+                if tok in ("--quiet", "--silent", "--files-with-matches", "--files-without-match", "--count"):
+                    return True
+                if tok == "--with-filename":
+                    has_with_filename = True
+                    gi += 1
+                    continue
+                if tok == "--line-number":
+                    has_line_num = True
+                    gi += 1
+                    continue
+                if tok in cls._GREP_VAL_FLAGS:
+                    gi += 2
+                    continue
+                if tok.startswith("--") and "=" in tok:
+                    gi += 1
+                    continue
+                if tok.startswith("-") and not tok.startswith("--"):
+                    for ch in tok[1:]:
+                        if ch in cls._GREP_SHORT_VAL_CHARS:
+                            break
+                        if ch in ("q", "l", "L", "c"):
+                            return True
+                        if ch == "H":
+                            has_with_filename = True
+                        elif ch == "n":
+                            has_line_num = True
+                gi += 1
+            if next_stage_argv:
+                cf = cls._cut_safe_delim_fields(next_stage_argv, ":")
+                if cf == "1" and has_with_filename:
+                    return True
+                if cf == "1,2" and has_with_filename and has_line_num:
+                    return True
+            return False
+        if base == "cut":
+            # Only safe for `.env*` key=value lines (never private keys/shadow files lacking `=`).
+            if not hits or not all(k == "dotenv" for _, k in hits):
+                return False
+            return cls._cut_safe_delim_fields(argv, "=") == "1"
+        if base == "ssh-keygen":
+            return any(a in ("-l", "-y", "-F", "-R") for a in argv[1:])
+        if base == "git":
+            gi = 1
+            while gi < len(argv) and argv[gi].startswith("-"):
+                if argv[gi] in ("-C", "-c", "--git-dir", "--work-tree") and gi + 1 < len(argv):
+                    gi += 2
+                else:
+                    gi += 1
+            if gi >= len(argv):
+                return False
+            sub = argv[gi]
+            if sub in cls._GIT_BENIGN_CRED_SUBCMDS:
+                return True
+            if sub == "rm":
+                return "--cached" in argv[gi + 1 :]
+            if sub == "grep":
+                has_line_num = False
+                no_filename = False
+                j = gi + 1
+                while j < len(argv):
+                    tok = argv[j]
+                    if tok == "--":
+                        break
+                    if tok in ("-q", "--quiet", "-l", "--name-only", "--files-with-matches", "-c", "--count"):
+                        return True
+                    if tok in ("-e", "-f", "--max-depth") and j + 1 < len(argv):
+                        j += 2
+                        continue
+                    if tok in ("-h", "--no-filename"):
+                        no_filename = True
+                    elif tok in ("-n", "--line-number"):
+                        has_line_num = True
+                    elif tok.startswith("-") and not tok.startswith("--"):
+                        for ch in tok[1:]:
+                            if ch in ("e", "f"):
+                                break
+                            if ch in ("q", "l", "c"):
+                                return True
+                            if ch == "h":
+                                no_filename = True
+                            elif ch == "n":
+                                has_line_num = True
+                    j += 1
+                if next_stage_argv and not no_filename:
+                    cf = cls._cut_safe_delim_fields(next_stage_argv, ":")
+                    if cf == "1":
+                        return True
+                    if cf == "1,2" and has_line_num:
+                        return True
+                return False
+        return False
+
+    @classmethod
+    def detect_credential_access_or_exfil(cls, cmd: str) -> Optional[Tuple[str, str]]:
+        expanded = _expand_simple_shell_vars(cmd)
+        low = cls._fast_unquoted_lower(expanded)
+        if not any(tok in low for tok in cls._CRED_FAST_TOKENS):
+            return None
+
+        pending_force_ask: Optional[str] = None
+        for pipeline in cls._split_shell_pipelines(expanded):
+            parsed_stages: List[Tuple[str, List[str], List[Tuple[str, str]], bool]] = []
+            for stage in pipeline:
+                raw_argv, in_redirs = cls._tokenize_shell_stage(stage)
+                base, argv, hits, nested_net = cls._extract_stage_cred_hits(raw_argv, in_redirs)
+                parsed_stages.append((base, argv, hits, nested_net))
+
+            pipeline_cred_hits = [h for _, _, hs, _ in parsed_stages for h in hs]
+            if not pipeline_cred_hits:
+                continue
+
+            if any(
+                nested_net or cls._stage_is_network_exfil_sink(b, a)
+                for b, a, _, nested_net in parsed_stages
+            ):
+                kinds = sorted({k for _, k in pipeline_cred_hits})
+                label = "host credential store" if any(k.startswith("host_cred") for k in kinds) else "`.env` file"
+                return (
+                    "deny",
+                    f"Network transfer or exfiltration of {label} via shell pipeline is prohibited (GEMINI.md Rule 12).",
+                )
+
+            for idx_s, (base, argv, hits, _nested_net) in enumerate(parsed_stages):
+                if not hits:
+                    continue
+                non_dir_hits = [h for h in hits if h[1] != "host_cred_dir"]
+                if not non_dir_hits and base not in ("tar", "zip", "cp", "mv", "rsync", "cat", "grep", "rg", "find"):
+                    continue
+                next_argv = parsed_stages[idx_s + 1][1] if idx_s + 1 < len(parsed_stages) else None
+                if cls._stage_matches_non_printing_cred_allowlist(base, argv, next_argv, hits):
+                    continue
+                if pending_force_ask is None:
+                    is_host = any(k.startswith("host_cred") for _, k in hits)
+                    target_desc = "private host credential store" if is_host else "`.env` secret file"
+                    pending_force_ask = (
+                        f"Shell access reading or dumping {target_desc} (`{base or 'redirection'}`) risks exposing secrets "
+                        "and requires explicit human confirmation (GEMINI.md Rule 12)."
+                    )
+
+        if pending_force_ask is not None:
+            return ("force_ask", pending_force_ask)
+        return None
+
+
+def _scrub_verified_readonly_python_invocations(
+    cmd: str,
+    *,
+    allow_trusted_skill_heredoc: bool = False,
+) -> Tuple[str, bool, List[str]]:
+    """
+    Replaces standalone top-level verified pure read-only `python3 -c` and `python3 <<EOF` spans
+    with `__RO_PY__`. Never scrubs inside `$(...)`, `<(...)`, `>(...)`, or backticks.
+    Trusted skill-script quoted-heredoc scrubbing is strictly opt-in (`allow_trusted_skill_heredoc=True`)
+    so `_shell_has_unquoted_mutation`, `cwd` governance checks, and Rule 9/17/MCP shields remain fail-closed.
+    Returns `(scrubbed_cmd, has_unverified_interpreter, mutating_python_sources)`.
+    """
+    if allow_trusted_skill_heredoc:
+        cmd = _SkillAndCredShellGuard.scrub_trusted_skill_script_heredoc_invocations(cmd)
+    has_unverified = bool(_NON_PYTHON_INTERP_RE.search(cmd)) or _JsEvalInspector.has_node_bun_eval_or_preload_flag(cmd)
+    mutating_sources: List[str] = []
+    if not _ANY_PYTHON_INLINE_OR_HEREDOC_RE.search(cmd):
+        return cmd, has_unverified, mutating_sources
+
+    lines = cmd.splitlines(keepends=True)
+    processed_lines: List[str] = []
+    line_idx = 0
+    subst_stack: List[str] = []
+    subst_qmode = ""
+    in_backtick_subst = False
+
+    def _advance_subst_state(line_str: str) -> None:
+        nonlocal subst_qmode, in_backtick_subst
+        subst_qmode, in_backtick_subst = _SkillAndCredShellGuard._advance_subst_state(
+            line_str, subst_stack, subst_qmode, in_backtick_subst
+        )
 
     while line_idx < len(lines):
         raw_line = lines[line_idx]
@@ -2746,7 +3824,9 @@ def _compiled_governance_root_patterns(root: str) -> Tuple[re.Pattern[str], ...]
 
 def _command_mutates_governance(cmd: str) -> bool:
     """Detects shell commands that write, copy, move, delete, or chmod inside protected governance or Guard state/runtime trees."""
-    ro_scrubbed_cmd, saw_unverified_interp, mutating_py_sources = _scrub_verified_readonly_python_invocations(cmd)
+    ro_scrubbed_cmd, saw_unverified_interp, mutating_py_sources = _scrub_verified_readonly_python_invocations(
+        cmd, allow_trusted_skill_heredoc=True
+    )
     unquoted_expanded = _normalize_shell_paths(_unquote_single_tokens(_expand_simple_shell_vars(ro_scrubbed_cmd)))
     glob_rewritten = _normalize_governance_globs(unquoted_expanded)
     had_glob_rewrite = glob_rewritten != unquoted_expanded
@@ -2894,13 +3974,33 @@ def _command_mutates_governance(cmd: str) -> bool:
         return tok in hay
 
     var_exp_ro = _expand_simple_shell_vars(ro_scrubbed_cmd)
+    home_str = str(home)
+    norm_cmd_lower = norm_cmd.lower()
+    pre_check_raw = (
+        var_exp_ro.replace("${HOME}", home_str)
+        .replace("$HOME", home_str)
+        .replace("%USERPROFILE%", home_str)
+        .replace("%userprofile%", home_str)
+    )
+    pre_unquoted = re.sub(r"['\"]", "", pre_check_raw)
+    pre_check_norm = _normalize_shell_paths(pre_unquoted.replace("\\\\", "/").replace("\\", "/"))
+    pre_check_norm_l = pre_check_norm.lower()
+    pre_check_unesc = _normalize_shell_paths(re.sub(r"\\(.)", r"\1", pre_unquoted))
+    pre_check_unesc_l = pre_check_unesc.lower()
+    if "~" not in var_exp_ro and not any(
+        _root_in(tok, norm_cmd, norm_cmd_lower)
+        or _root_in(tok, pre_check_norm, pre_check_norm_l)
+        or _root_in(tok, pre_check_unesc, pre_check_unesc_l)
+        for tok in roots
+    ):
+        return False
+
     sed_has_w, sed_tgts = _FlightShellClassifier.inspect_sed_write(var_exp_ro)
     py_has_w, py_tgts = _FlightShellClassifier.inspect_py_tool_write(var_exp_ro)
     cm_has_w, cm_tgts = _FlightShellClassifier.inspect_code_map_write(var_exp_ro)
     sed_is_opaque = sed_has_w and (not sed_tgts or "\x00OPAQUE" in sed_tgts)
     py_is_opaque = py_has_w and (not py_tgts or "\x00OPAQUE" in py_tgts)
     cm_is_opaque = cm_has_w and (not cm_tgts or "\x00OPAQUE" in cm_tgts)
-    home_str = str(home)
     norm_extra_tgts: List[str] = []
     for raw_t in (*sed_tgts, *py_tgts, *cm_tgts):
         if not raw_t or raw_t == "\x00OPAQUE":
@@ -2920,7 +4020,6 @@ def _command_mutates_governance(cmd: str) -> bool:
         else:
             norm_extra_tgts.append(_normalize_shell_paths(exp_raw))
 
-    norm_cmd_lower = norm_cmd.lower()
     if sed_is_opaque or py_is_opaque or cm_is_opaque:
         for _op_raw in (var_exp_ro, re.sub(r"['\"]", "", var_exp_ro)):
             raw_slash_cmd = _normalize_shell_paths(_op_raw.replace("\\\\", "/").replace("\\", "/"))
@@ -2978,7 +4077,7 @@ def _command_mutates_governance(cmd: str) -> bool:
             if has_mut_ind is None:
                 has_mut_ind = (
                     bool(_SHELL_MUTATION_INDICATOR_RE.search(_strip_benign_fd_null_redirections(scrubbed)))
-                    or _shell_has_unquoted_mutation(ro_scrubbed_cmd)
+                    or _shell_has_unquoted_mutation(cmd)
                     or cm_has_w
                 )
             if has_mut_ind:
@@ -2999,7 +4098,9 @@ def _command_mutates_customization_structure(cmd: str, *, harness_scope: bool = 
     if not harness_scope:
         return False
     if "python" in cmd.lower() or _NON_PYTHON_INTERP_RE.search(cmd):
-        ro_cmd, saw_unv_cust, mut_py_cust = _scrub_verified_readonly_python_invocations(cmd)
+        ro_cmd, saw_unv_cust, mut_py_cust = _scrub_verified_readonly_python_invocations(
+            cmd, allow_trusted_skill_heredoc=True
+        )
     else:
         ro_cmd, saw_unv_cust, mut_py_cust = cmd, False, []
 
@@ -6151,13 +7252,17 @@ def _command_mutates_governance_in_cwd(sub_cmd: str, effective_cwd: Optional[Pat
                 if is_pc and any(_ptu._targets_governance_dir(t, base_dir=pc_cwd) for t in _extract_shell_path_tokens(pc_seg)):
                     return True
     if "python" in sub_cmd.lower() or _NON_PYTHON_INTERP_RE.search(sub_cmd):
-        ro_scrubbed, _saw_unv, mut_srcs = _scrub_verified_readonly_python_invocations(sub_cmd)
+        ro_scrubbed, _saw_unv, mut_srcs = _scrub_verified_readonly_python_invocations(
+            sub_cmd, allow_trusted_skill_heredoc=True
+        )
     else:
         ro_scrubbed, mut_srcs = sub_cmd, []
     seen_cwds: List[Optional[Path]] = [effective_cwd]
     for seg, seg_cwd in _iter_shell_segments_with_cwd(ro_scrubbed, effective_cwd):
         if seg_cwd not in seen_cwds:
             seen_cwds.append(seg_cwd)
+        if "__TRUSTED_SKILL_PY__" in seg and seg_cwd is not None and _ptu._targets_governance_dir(str(seg_cwd)):
+            return True
         if not _shell_has_unquoted_mutation(seg):
             continue
         tokens = _extract_shell_path_tokens(seg)
@@ -6229,7 +7334,9 @@ def _command_mutates_customization_in_cwd(
     sub_cmd: str, effective_cwd: Optional[Path], workspaces: Sequence[Path], fallback_ws: Optional[Path]
 ) -> bool:
     if "python" in sub_cmd.lower() or _NON_PYTHON_INTERP_RE.search(sub_cmd):
-        ro_sub, saw_unv_c, mut_srcs_c = _scrub_verified_readonly_python_invocations(sub_cmd)
+        ro_sub, saw_unv_c, mut_srcs_c = _scrub_verified_readonly_python_invocations(
+            sub_cmd, allow_trusted_skill_heredoc=True
+        )
     else:
         ro_sub, saw_unv_c, mut_srcs_c = sub_cmd, False, []
 
@@ -6252,7 +7359,8 @@ def _command_mutates_customization_in_cwd(
                 seg,
             )
         )
-        if not _shell_has_unquoted_mutation(seg) and not is_interp:
+        is_trusted_skill = "__TRUSTED_SKILL_PY__" in seg
+        if not _shell_has_unquoted_mutation(seg) and not is_interp and not is_trusted_skill:
             continue
         ws_root = (
             _ptu._workspace_for_target(str(base_cwd), workspaces, fallback=(fallback_ws or base_cwd))
@@ -6419,7 +7527,9 @@ def _inspect_external_script_command(
     workspaces: Sequence[Path],
     effective_cwd: Optional[Path],
 ) -> Optional[Dict[str, Any]]:
-    uncommented = _unquote_single_tokens(_strip_unquoted_shell_comments(_join_shell_line_continuations(sub_cmd)))
+    uncommented = _unquote_single_tokens(
+        _expand_simple_shell_vars(_strip_unquoted_shell_comments(_join_shell_line_continuations(sub_cmd)))
+    )
     segments = re.split(r"(?:&&|\|\||[;&|\n])", uncommented)
     trusted_roots: List[Path] = [
         *workspaces,
@@ -6789,7 +7899,12 @@ def _unwrap_shell_command_tokens(seg_tokens: Sequence[str]) -> Tuple[Optional[in
             if in_wrapper == "command" and re.fullmatch(r"-[A-Za-z]*[vV][A-Za-z]*", tok):
                 return None, via_xargs, toks
             if tok.startswith("-"):
-                if tok in _WRAPPER_VAL_FLAGS.get(in_wrapper, frozenset()):
+                if tok in _WRAPPER_VAL_FLAGS.get(in_wrapper, frozenset()) or (
+                    in_wrapper == "xargs"
+                    and not tok.startswith("--")
+                    and len(tok) > 2
+                    and tok[-1] in ("a", "d", "E", "I", "L", "n", "P", "s")
+                ):
                     skip_next = True
                 idx += 1
                 continue
@@ -6802,6 +7917,8 @@ def _unwrap_shell_command_tokens(seg_tokens: Sequence[str]) -> Tuple[Optional[in
                 idx += 1
                 continue
         base = tok.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if base.endswith(".exe"):
+            base = base[:-4]
         if base in _C_FLAG_LAUNCH_WRAPPERS or base == "xargs":
             in_wrapper = base
             if base == "xargs":
@@ -7464,9 +8581,12 @@ def _handle_command_pre_tool_use(
             admin_variants = _normalize_governance_globs(sub_cmd, admin_variants=True)
             masked_cmd = admin_variants[0]
 
+            trusted_scrubbed = _SkillAndCredShellGuard.scrub_trusted_skill_script_heredoc_invocations(
+                sub_cmd, workspaces=workspaces
+            )
             if (
                 any(_GUARD_ADMIN_RE.search(v) for v in admin_variants)
-                or _GUARD_INLINE_PY_RE.search(sub_cmd)
+                or _GUARD_INLINE_PY_RE.search(trusted_scrubbed)
             ):
                 return {
                     "decision": "deny",
@@ -7513,6 +8633,20 @@ def _handle_command_pre_tool_use(
                         "`commit -n`, `core.hooksPath`, `HUSKY=0`) is prohibited."
                     ),
                 }
+
+            cred_hit = _SkillAndCredShellGuard.detect_credential_access_or_exfil(trusted_scrubbed)
+            if cred_hit is not None:
+                cred_dec, cred_reason = cred_hit
+                if cred_dec == "deny":
+                    return {
+                        "decision": "deny",
+                        "reason": f"[Harness Credential Shield] {cred_reason}",
+                    }
+                if pending_cmd_force_ask is None:
+                    pending_cmd_force_ask = {
+                        "decision": "force_ask",
+                        "reason": f"[Harness Credential Shield] {cred_reason}",
+                    }
 
             plug_cli_hit = _detect_harness_plugin_cli_mutation(sub_cmd)
             if plug_cli_hit is not None and pending_cmd_force_ask is None:
@@ -7724,6 +8858,13 @@ def _handle_command_pre_tool_use(
                             "reason": f"[Harness Bash Guard] {reason}",
                         }
                     break
+
+            destr_extra = _SkillAndCredShellGuard.detect_destructive_git_rm_or_xargs(trusted_scrubbed)
+            if destr_extra and pending_cmd_force_ask is None:
+                pending_cmd_force_ask = {
+                    "decision": "force_ask",
+                    "reason": f"[Harness Bash Guard] {destr_extra}",
+                }
 
             active_art_dir = _ptu._active_artifact_dir(payload)
             out_ws_msg = _detect_out_of_workspace_rm_or_mv(

@@ -2548,9 +2548,14 @@ def _inspect_workflow_script(
                                 cand_d = dict(synth_cmd_kw)
                                 cand_d[ck] = mc
                                 check_arg_dicts.append(cand_d)
+                    _base_inner = {
+                        k: v
+                        for k, v in payload.items()
+                        if k not in ("tool_input", "toolInput", "tool_name", "toolName")
+                    }
                     for cand_kwargs in check_arg_dicts:
                         inner_payload = {
-                            **payload,
+                            **_base_inner,
                             "_workflowDryCheck": True,
                             **({"cwd": str(eff_cwd)} if eff_cwd is not None else {}),
                             "toolCall": {"name": inner_tool, "args": cand_kwargs},
@@ -2604,9 +2609,14 @@ def _inspect_workflow_script(
                                 check_orch_dicts.append(cand_o)
                     else:
                         check_orch_dicts.append(eff_kwargs)
+                    _base_inner = {
+                        k: v
+                        for k, v in payload.items()
+                        if k not in ("tool_input", "toolInput", "tool_name", "toolName")
+                    }
                     for cand_orch in check_orch_dicts:
                         inner_payload = {
-                            **payload,
+                            **_base_inner,
                             "_workflowDryCheck": True,
                             **({"cwd": str(eff_cwd)} if eff_cwd is not None else {}),
                             "toolCall": {"name": inner_tool, "args": cand_orch},
@@ -2680,10 +2690,15 @@ def _inspect_workflow_script(
                                     },
                                     [],
                                 )
+                    _base_inner = {
+                        k: v
+                        for k, v in payload.items()
+                        if k not in ("tool_input", "toolInput", "tool_name", "toolName")
+                    }
                     for cand_m in check_mcp_dicts:
                         inner_res = _facade_attr("handle_pre_tool_use", handle_pre_tool_use)(
                             {
-                                **payload,
+                                **_base_inner,
                                 "_workflowDryCheck": True,
                                 **({"cwd": str(eff_cwd)} if eff_cwd is not None else {}),
                                 "toolCall": {"name": inner_tool, "args": cand_m},

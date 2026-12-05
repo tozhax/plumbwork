@@ -16,8 +16,10 @@ Passes:
      harness passes its own constitutional sanitizer
   5  CLI & documentation sync: README commands exist, README examples parse, numeric
      claims (subcommands, tests, skills, subagents) and policy names match the code
-  6  Design contract: DESIGN.md "Measured Contrast Pairs" are recomputed (WCAG 2.x)
+  6  Design contract: DESIGN.md optional YAML frontmatter/hex tokens and "Measured Contrast Pairs" (WCAG 2.x)
   7  Trigger specificity: every skill frontmatter description declares an explicit negative boundary
+  8  Token & context budgets: .harness/token_budget.json caps every skill/agent Markdown file,
+     pre-edit workflow bundle, and Stop-gate UI feedback bound
 
 Usage:
   python3 scripts/meta_audit.py [--all] [--pass N ...] [--strict] [--json]
@@ -28,12 +30,16 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import json
+import math
 import os
 import re
 import shlex
+import stat
 import sys
 import tempfile
+import tokenize
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -123,11 +129,28 @@ class AuditFinding:
         return asdict(self)
 
 
+def _frontmatter_values_match(parsed: object, yaml_val: object) -> bool:
+    """Checks strict structural/type parity between porter.frontmatter and PyYAML."""
+    if type(parsed) is not type(yaml_val):
+        return False
+    if isinstance(parsed, dict):
+        if set(parsed.keys()) != set(yaml_val.keys()):
+            return False
+        return all(_frontmatter_values_match(parsed[k], yaml_val[k]) for k in parsed)
+    if isinstance(parsed, list):
+        if len(parsed) != len(yaml_val):
+            return False
+        return all(_frontmatter_values_match(a, b) for a, b in zip(parsed, yaml_val))
+    if isinstance(parsed, str):
+        return parsed.strip() == yaml_val.strip()
+    return parsed == yaml_val
+
+
 def _load_yaml_frontmatter(text: str):
     """Returns (dict, error). Validates with both porter.frontmatter and PyYAML (when installed)."""
-    if text.startswith("﻿"):
+    if text.startswith("\ufeff"):
         text = text[1:]
-    m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n", text, re.DOTALL)
+    m = re.match(r"^---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", text, re.DOTALL)
     if not m:
         return None, "missing YAML frontmatter markers (---)"
     block = m.group(1)
@@ -146,6 +169,8 @@ def _load_yaml_frontmatter(text: str):
             return None, f"invalid YAML frontmatter: {str(e).splitlines()[0]}"
         if not isinstance(yaml_data, dict):
             return None, "frontmatter is not a mapping"
+        if not _frontmatter_values_match(data, yaml_data):
+            return None, "frontmatter diverges between porter.frontmatter and PyYAML (quote ambiguous scalars such as yes/no, floats, or #values)"
     except ImportError:
         pass
     if not isinstance(data, dict):
@@ -365,12 +390,13 @@ class MetaAuditEngine:
             5: self.pass5_cli_doc_sync,
             6: self.pass6_design_contract,
             7: self.pass7_trigger_specificity,
+            8: self.pass8_token_budgets,
         }[number]()
         return self.findings
 
     def run_all_passes(self) -> List[AuditFinding]:
         self.findings = []
-        for n in range(1, 8):
+        for n in range(1, 9):
             self.run_pass(n)
         return self.findings
 
@@ -2261,28 +2287,205 @@ class MetaAuditEngine:
     # ------------------------------------------------------------------
     # Pass 6
     # ------------------------------------------------------------------
+    _DESIGN_UNQUOTED_HASH_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*:\s*(#[^\r\n]*)")
+    _DESIGN_HEX_TOKEN_RE = re.compile(r"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
+    _DESIGN_HEX6_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+    _DESIGN_MAX_BYTES = 256 * 1024
+
     def pass6_design_contract(self) -> None:
         name = "Pass 6 (Design Contract Measurements)"
         design = self.repo_root / "DESIGN.md"
-        if not design.is_file():
+        if not os.path.lexists(design):
             return
-        text = design.read_text(encoding="utf-8", errors="ignore")
-        section = re.search(r"(?is)#+\s*measured contrast pairs\s*\n(.*?)(?=\n#+\s|\Z)", text)
+        if os.path.islink(design):
+            self._add(
+                "CRITICAL",
+                name,
+                "DESIGN.md",
+                "DESIGN.md is a symlink; refusing symlinked design contract.",
+                "Replace symlinked DESIGN.md with a regular UTF-8 file.",
+            )
+            return
+        raw_bytes, read_err = self._read_regular_bytes_nofollow(design, max_bytes=self._DESIGN_MAX_BYTES)
+        if read_err is not None or raw_bytes is None:
+            self._add(
+                "CRITICAL",
+                name,
+                "DESIGN.md",
+                read_err or "Cannot read DESIGN.md.",
+                "Ensure DESIGN.md is a readable regular UTF-8 file (<= 256 KiB).",
+            )
+            return
+
+        try:
+            text = raw_bytes.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            self._add("CRITICAL", name, "DESIGN.md", f"DESIGN.md is not valid UTF-8: {exc}", "Save DESIGN.md as valid UTF-8.")
+            return
+
+        src = text[1:] if text.startswith("\ufeff") else text
+        body_text = src
+        fm_colors_hex: Set[str] = set()
+
+        # Optional YAML frontmatter validation (frontmatter-less DESIGN.md stays backward compatible)
+        if re.match(r"^---[ \t]*(?:\r?\n|\Z)", src):
+            m_fm = re.match(r"^---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", src, re.DOTALL)
+            if not m_fm:
+                self._add(
+                    "CRITICAL",
+                    name,
+                    "DESIGN.md",
+                    "Malformed DESIGN.md YAML frontmatter: opening '---' has no closing '---'.",
+                    "Close the YAML frontmatter block with a terminating '---' line.",
+                )
+            else:
+                fm_block = m_fm.group(1)
+                body_text = src[m_fm.end():]
+                for offset, raw_line in enumerate(fm_block.splitlines(), start=2):
+                    m_unq = self._DESIGN_UNQUOTED_HASH_LINE_RE.match(raw_line)
+                    if m_unq:
+                        tok = m_unq.group(2).strip()
+                        self._add(
+                            "CRITICAL",
+                            name,
+                            f"DESIGN.md:{offset}",
+                            f"Unquoted `#`-prefixed value `{tok}` for frontmatter key `{m_unq.group(1)}` "
+                            "(YAML treats unquoted `#` as a comment; quote hex strings as \"#RRGGBB\").",
+                            f'Double-quote the value (e.g. `{m_unq.group(1)}: "{tok}"`).',
+                        )
+                fm_data, fm_err = _load_yaml_frontmatter(src)
+                if fm_err or not isinstance(fm_data, dict):
+                    self._add(
+                        "CRITICAL",
+                        name,
+                        "DESIGN.md",
+                        f"Invalid DESIGN.md YAML frontmatter: {fm_err or 'frontmatter is not a mapping'}",
+                        "Use canonical 1-level YAML mappings with double-quoted hex strings in DESIGN.md frontmatter.",
+                    )
+                else:
+                    for meta_key in ("name", "description"):
+                        if meta_key in fm_data:
+                            val = fm_data[meta_key]
+                            if not isinstance(val, str) or not val.strip():
+                                self._add(
+                                    "CRITICAL",
+                                    name,
+                                    "DESIGN.md",
+                                    f"DESIGN.md frontmatter `{meta_key}` must be a non-empty string.",
+                                    f"Set `{meta_key}` to a non-empty quoted string.",
+                                )
+                    if "colors" in fm_data:
+                        colors_val = fm_data["colors"]
+                        if not isinstance(colors_val, dict) or not colors_val:
+                            self._add(
+                                "CRITICAL",
+                                name,
+                                "DESIGN.md",
+                                "DESIGN.md frontmatter `colors` must be a non-empty mapping of token -> quoted hex string.",
+                                'Declare 1-level quoted hex colors under `colors:` (e.g. `light-canvas: "#FFFFFF"`).',
+                            )
+                        else:
+                            for ck, cv in sorted(colors_val.items()):
+                                if not isinstance(cv, str) or not self._DESIGN_HEX_TOKEN_RE.fullmatch(cv.strip()):
+                                    self._add(
+                                        "CRITICAL",
+                                        name,
+                                        "DESIGN.md",
+                                        f"DESIGN.md frontmatter `colors.{ck}` has invalid hex color value {cv!r}.",
+                                        f'Quote a valid #RGB/#RRGGBB/#RRGGBBAA hex string for `colors.{ck}`.',
+                                    )
+                                else:
+                                    hx = cv.strip().lstrip("#").upper()
+                                    if len(hx) == 3:
+                                        hx = "".join(c * 2 for c in hx)
+                                    if len(hx) == 6 or (len(hx) == 8 and hx[6:8] == "FF"):
+                                        fm_colors_hex.add(f"#{hx[:6]}")
+                    for map_key in ("fonts", "font-sizes", "rounded", "spacing"):
+                        if map_key in fm_data:
+                            sec_val = fm_data[map_key]
+                            if not isinstance(sec_val, dict) or not sec_val:
+                                self._add(
+                                    "CRITICAL",
+                                    name,
+                                    "DESIGN.md",
+                                    f"DESIGN.md frontmatter `{map_key}` must be a non-empty 1-level mapping.",
+                                    f"Declare 1-level string entries under `{map_key}:`.",
+                                )
+                            else:
+                                for tk, tv in sorted(sec_val.items()):
+                                    if not isinstance(tv, str) or not tv.strip():
+                                        self._add(
+                                            "CRITICAL",
+                                            name,
+                                            "DESIGN.md",
+                                            f"DESIGN.md frontmatter `{map_key}.{tk}` must be a non-empty string (got {tv!r}).",
+                                            f"Quote a non-empty string value for `{map_key}.{tk}`.",
+                                        )
+
+        section = re.search(
+            r"(?im)^#{1,6}[ \t]+measured contrast pairs[ \t]*\r?\n(.*?)(?=\r?\n#{1,6}[ \t]|\Z)",
+            body_text,
+            re.DOTALL,
+        )
         if not section:
-            if re.search(r"\d+\.\d+:1", text):
+            if re.search(r"\b\d{1,3}\.\d{1,2}:1\b", body_text):
                 self._add("WARNING", name, "DESIGN.md", "Contrast ratios are stated without a machine-checkable 'Measured Contrast Pairs' table.",
                           "Add the table (Pair | Foreground | Background | Ratio | Minimum).")
             return
+        valid_rows = 0
         for row in section.group(1).splitlines():
-            cells = [c.strip().strip("`") for c in row.strip().strip("|").split("|")]
-            if len(cells) < 5 or not re.fullmatch(r"#[0-9A-Fa-f]{6}", cells[1] or ""):
+            s_row = row.strip()
+            if not s_row.startswith("|"):
+                continue
+            cells = [c.strip().strip("`") for c in s_row.strip("|").split("|")]
+            if not cells:
+                continue
+            # Skip table header and Markdown separator rows only
+            if cells[0].lower() == "pair" and len(cells) >= 3 and cells[1].lower() == "foreground":
+                continue
+            if all(re.fullmatch(r":?-{2,}:?", c.replace(" ", "")) for c in cells if c):
+                continue
+            if len(cells) < 5:
+                self._add(
+                    "CRITICAL",
+                    name,
+                    "DESIGN.md",
+                    f"Malformed 'Measured Contrast Pairs' row (expected 5 columns, got {len(cells)}): {s_row[:80]}",
+                    "Use 5 columns: | Pair | Foreground | Background | Ratio | Minimum |.",
+                )
                 continue
             pair, fg, bg, stated, minimum = cells[:5]
-            try:
-                stated_v = float(stated.split(":")[0])
-                minimum_v = float(minimum.split(":")[0])
-            except ValueError:
+            if not self._DESIGN_HEX6_RE.fullmatch(fg) or not self._DESIGN_HEX6_RE.fullmatch(bg):
+                self._add(
+                    "CRITICAL",
+                    name,
+                    "DESIGN.md",
+                    f"{pair}: invalid 6-digit hex color in Measured Contrast Pairs (fg={fg!r}, bg={bg!r}).",
+                    "Use exact #RRGGBB hex codes for Foreground and Background.",
+                )
                 continue
+            try:
+                stated_v = float(stated.split(":", 1)[0])
+                minimum_v = float(minimum.split(":", 1)[0])
+            except ValueError:
+                self._add(
+                    "CRITICAL",
+                    name,
+                    "DESIGN.md",
+                    f"{pair}: unparseable contrast ratio or minimum (stated={stated!r}, minimum={minimum!r}).",
+                    "Format Ratio and Minimum as numeric `<val>:1` (e.g. `4.58:1`).",
+                )
+                continue
+            if not (math.isfinite(stated_v) and math.isfinite(minimum_v)):
+                self._add(
+                    "CRITICAL",
+                    name,
+                    "DESIGN.md",
+                    f"{pair}: non-finite contrast ratio or minimum (stated={stated!r}, minimum={minimum!r}).",
+                    "Use finite numeric contrast values.",
+                )
+                continue
+            valid_rows += 1
             actual = contrast_ratio(fg, bg)
             if abs(actual - stated_v) > 0.05:
                 self._add("CRITICAL", name, "DESIGN.md", f"{pair}: stated {stated_v:.2f}:1 but {fg}/{bg} measures {actual:.2f}:1",
@@ -2290,6 +2493,24 @@ class MetaAuditEngine:
             if actual + 1e-9 < minimum_v:
                 self._add("CRITICAL", name, "DESIGN.md", f"{pair}: {actual:.2f}:1 is below the required {minimum_v:.1f}:1",
                           "Choose a color pair that meets the minimum.")
+            if fm_colors_hex:
+                for role_lbl, col in (("foreground", fg.upper()), ("background", bg.upper())):
+                    if col not in fm_colors_hex:
+                        self._add(
+                            "WARNING",
+                            name,
+                            "DESIGN.md",
+                            f"{pair}: Measured Contrast Pairs {role_lbl} `{col}` is missing from DESIGN.md frontmatter `colors`.",
+                            f'Add `{col}` to DESIGN.md YAML frontmatter `colors:` so machine-readable tokens stay synchronized.',
+                        )
+        if valid_rows == 0:
+            self._add(
+                "CRITICAL",
+                name,
+                "DESIGN.md",
+                "'Measured Contrast Pairs' section contains zero valid contrast measurement rows.",
+                "Add machine-checkable rows (Pair | Foreground | Background | Ratio | Minimum).",
+            )
 
     def _split_layout_managed_sets(
         self, committed_manifest: Optional[Path] = None
@@ -2691,11 +2912,433 @@ class MetaAuditEngine:
                                 "Guard slash commands in SKILL_HINTS with `(?:^|(?<=[\\s(\\[\\\"'«“]))` and right-side delimiter boundaries.",
                             )
 
+    # ------------------------------------------------------------------
+    # Pass 8
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _is_positive_int(value: object) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+    @staticmethod
+    def _has_symlink_segment(root: Path, rel_parts: Tuple[str, ...]) -> Optional[str]:
+        """Checks every intermediate and leaf segment under root via os.lstat (no symlink traversal)."""
+        cur = root
+        for idx, part in enumerate(rel_parts):
+            cur = cur / part
+            try:
+                st = os.lstat(cur)
+            except OSError:
+                return None
+            if stat.S_ISLNK(st.st_mode):
+                return "/".join(rel_parts[: idx + 1])
+        return None
+
+    @staticmethod
+    def _read_regular_bytes_nofollow(
+        path: Path, *, max_bytes: Optional[int] = None
+    ) -> Tuple[Optional[bytes], Optional[str]]:
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        try:
+            fd = os.open(os.fspath(path), flags)
+        except OSError as exc:
+            return None, f"cannot open {path.name}: {exc}"
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return None, f"{path.name} is not a regular file"
+            if max_bytes is not None and st.st_size > max_bytes:
+                return None, f"{path.name} exceeds {max_bytes}-byte audit limit ({st.st_size} bytes)"
+            chunks: List[bytes] = []
+            total = 0
+            while True:
+                buf = os.read(fd, 65536)
+                if not buf:
+                    break
+                total += len(buf)
+                if max_bytes is not None and total > max_bytes:
+                    return None, f"{path.name} exceeded {max_bytes}-byte audit limit while reading"
+                chunks.append(buf)
+            return b"".join(chunks), None
+        except OSError as exc:
+            return None, f"cannot read {path.name}: {exc}"
+        finally:
+            os.close(fd)
+
+    @classmethod
+    def _extract_top_level_int_constants(
+        cls, py_path: Path, names: Set[str]
+    ) -> Tuple[Optional[Dict[str, int]], Optional[str]]:
+        """
+        Single-read PEP 263 + AST extractor requiring each name in `names` to have
+        exact binding/mutation count == 1 across the entire module and that single binding
+        to be a top-level positive non-bool `ast.Constant(int)`.
+        """
+        raw, read_err = cls._read_regular_bytes_nofollow(py_path)
+        if read_err is not None or raw is None:
+            return None, read_err or f"cannot read {py_path.name}"
+        try:
+            enc, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
+            source = raw.decode(enc)
+            tree = ast.parse(source, filename=str(py_path))
+        except (OSError, LookupError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError) as exc:
+            return None, f"cannot parse {py_path.name}: {exc}"
+
+        top_nodes = {id(n) for n in tree.body}
+        bind_counts: Dict[str, int] = {nm: 0 for nm in names}
+        top_values: Dict[str, int] = {}
+
+        def _collect_target_names(node: ast.AST) -> List[str]:
+            if isinstance(node, ast.Name):
+                return [node.id]
+            if isinstance(node, (ast.Tuple, ast.List)):
+                out: List[str] = []
+                for elt in node.elts:
+                    out.extend(_collect_target_names(elt))
+                return out
+            if isinstance(node, ast.Starred):
+                return _collect_target_names(node.value)
+            return []
+
+        for node in ast.walk(tree):
+            is_top = id(node) in top_nodes
+            if isinstance(node, ast.Assign):
+                all_targets: List[str] = []
+                for tgt in node.targets:
+                    all_targets.extend(_collect_target_names(tgt))
+                for nm in all_targets:
+                    if nm in names:
+                        bind_counts[nm] += 1
+                        if (
+                            is_top
+                            and len(node.targets) == 1
+                            and isinstance(node.targets[0], ast.Name)
+                            and isinstance(node.value, ast.Constant)
+                            and cls._is_positive_int(node.value.value)
+                        ):
+                            top_values[nm] = node.value.value
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                nm = node.target.id
+                if nm in names and node.value is not None:
+                    bind_counts[nm] += 1
+                    if is_top and isinstance(node.value, ast.Constant) and cls._is_positive_int(node.value.value):
+                        top_values[nm] = node.value.value
+            elif isinstance(node, ast.AugAssign):
+                for nm in _collect_target_names(node.target):
+                    if nm in names:
+                        bind_counts[nm] += 1
+            elif isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+                if node.target.id in names:
+                    bind_counts[node.target.id] += 1
+            elif isinstance(node, ast.Delete):
+                for tgt in node.targets:
+                    for nm in _collect_target_names(tgt):
+                        if nm in names:
+                            bind_counts[nm] += 1
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                for nm in _collect_target_names(node.target):
+                    if nm in names:
+                        bind_counts[nm] += 1
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                for item in node.items:
+                    if item.optional_vars is not None:
+                        for nm in _collect_target_names(item.optional_vars):
+                            if nm in names:
+                                bind_counts[nm] += 1
+            elif isinstance(node, ast.ExceptHandler) and node.name in names:
+                bind_counts[node.name] += 1
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in names:
+                bind_counts[node.name] += 1
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    bound = alias.asname or alias.name.split(".", 1)[0]
+                    if bound in names:
+                        bind_counts[bound] += 1
+
+        verified: Dict[str, int] = {}
+        for nm in names:
+            if bind_counts[nm] == 1 and nm in top_values:
+                verified[nm] = top_values[nm]
+            elif bind_counts[nm] > 1:
+                return None, f"constant `{nm}` is rebound/mutated {bind_counts[nm]} times in {py_path.name} (must be a single top-level literal)"
+        return verified, None
+
+    def pass8_token_budgets(self) -> None:
+        name = "Pass 8 (Token & Context Budgets)"
+        # Only enforce repo-level token budgets inside a Plumbwork source checkout
+        # (synthetic mini-repos and split installed roots without scripts/meta_audit.py skip cleanly).
+        if not (self.repo_root / "scripts" / "meta_audit.py").is_file():
+            return
+
+        budget_rel = ".harness/token_budget.json"
+        sym_seg = self._has_symlink_segment(self.repo_root, (".harness", "token_budget.json"))
+        if sym_seg is not None:
+            self._add(
+                "CRITICAL",
+                name,
+                sym_seg,
+                f"Symlinked segment `{sym_seg}` along `{budget_rel}` path inside source checkout.",
+                "Replace symlinked `.harness` or `.harness/token_budget.json` with a regular directory/file.",
+            )
+            return
+
+        budget_path = self.repo_root / ".harness" / "token_budget.json"
+        if not budget_path.is_file():
+            self._add(
+                "CRITICAL",
+                name,
+                budget_rel,
+                f"Missing token budget contract `{budget_rel}` inside source checkout.",
+                "Create a regular `.harness/token_budget.json` capping all skills/ and agents/ Markdown files, workflows, and runtime_caps.",
+            )
+            return
+
+        raw_budget, read_err = self._read_regular_bytes_nofollow(budget_path)
+        if read_err is not None or raw_budget is None:
+            self._add("CRITICAL", name, budget_rel, f"Failed to read `{budget_rel}`: {read_err}", "Ensure `.harness/token_budget.json` is a readable regular file.")
+            return
+        try:
+            budget = json.loads(raw_budget.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+            self._add(
+                "CRITICAL",
+                name,
+                budget_rel,
+                f"Failed to parse `{budget_rel}`: {exc}",
+                "Fix the JSON syntax in `.harness/token_budget.json`.",
+            )
+            return
+
+        if not isinstance(budget, dict):
+            self._add("CRITICAL", name, budget_rel, "Root of `.harness/token_budget.json` must be a JSON object.", "Rewrite as a JSON object.")
+            return
+
+        schema_ver = budget.get("schema_version")
+        if type(schema_ver) is not int or schema_ver != 1:
+            self._add(
+                "CRITICAL",
+                name,
+                budget_rel,
+                f"Unsupported or missing `schema_version` in `{budget_rel}`: {schema_ver!r} (expected integer 1).",
+                "Set `\"schema_version\": 1` in `.harness/token_budget.json`.",
+            )
+            if schema_ver is not None:
+                return
+
+        files_cfg = budget.get("files")
+        workflows_cfg = budget.get("workflows")
+        runtime_cfg = budget.get("runtime_caps")
+        if not isinstance(files_cfg, dict):
+            self._add("CRITICAL", name, budget_rel, "Missing or invalid `files` mapping in `.harness/token_budget.json`.", "Provide a `files` dict of rel_path -> positive int byte cap.")
+            return
+        if not isinstance(workflows_cfg, dict):
+            self._add("CRITICAL", name, budget_rel, "Missing or invalid `workflows` mapping in `.harness/token_budget.json`.", "Provide a `workflows` dict of workflow -> {loads, max_bytes}.")
+            return
+        if not isinstance(runtime_cfg, dict):
+            self._add("CRITICAL", name, budget_rel, "Missing or invalid `runtime_caps` mapping in `.harness/token_budget.json`.", "Provide a `runtime_caps` dict for Stop-gate UI feedback caps.")
+            return
+
+        # 1. Discover all regular .md files under skills/ and agents/ (fail CRITICAL on symlinks or walk errors)
+        discovered: Dict[str, int] = {}
+        walk_errors: List[str] = []
+
+        def _on_walk_error(exc: OSError) -> None:
+            walk_errors.append(str(exc))
+
+        for top in ("skills", "agents"):
+            top_dir = self.repo_root / top
+            if top_dir.is_symlink():
+                self._add("CRITICAL", name, top, f"Top-level directory `{top}/` is a symlink inside source checkout.", f"Replace symlink `{top}/` with a real directory.")
+                continue
+            if not top_dir.is_dir():
+                self._add("CRITICAL", name, top, f"Required directory `{top}/` is missing inside source checkout.", f"Restore `{top}/`.")
+                continue
+            for dirpath, dirnames, filenames in os.walk(top_dir, followlinks=False, onerror=_on_walk_error):
+                cur = Path(dirpath)
+                kept_dirs: List[str] = []
+                for d in sorted(dirnames):
+                    if d in SKIP_DIRS:
+                        continue
+                    sub = cur / d
+                    if sub.is_symlink():
+                        rel_sub = sub.relative_to(self.repo_root).as_posix()
+                        self._add("CRITICAL", name, rel_sub, f"Symlinked directory `{rel_sub}` under `{top}/` bypasses token-budget scanning.", f"Remove symlink `{rel_sub}`.")
+                        continue
+                    kept_dirs.append(d)
+                dirnames[:] = kept_dirs
+                for fname in sorted(filenames):
+                    if not fname.endswith(".md"):
+                        continue
+                    fp = cur / fname
+                    rel = fp.relative_to(self.repo_root).as_posix()
+                    if fp.is_symlink():
+                        self._add("CRITICAL", name, rel, f"Symlinked Markdown file `{rel}` under `{top}/` is prohibited.", f"Replace symlink `{rel}` with a regular file.")
+                        continue
+                    try:
+                        st = os.lstat(fp)
+                    except OSError as exc:
+                        self._add("CRITICAL", name, rel, f"Could not stat `{rel}`: {exc}", "Verify file permissions.")
+                        continue
+                    if not stat.S_ISREG(st.st_mode):
+                        self._add("CRITICAL", name, rel, f"Non-regular Markdown entry `{rel}` under `{top}/` is prohibited.", f"Replace `{rel}` with a regular file.")
+                        continue
+                    discovered[rel] = st.st_size
+
+        for werr in walk_errors:
+            self._add("CRITICAL", name, budget_rel, f"Directory walk error while scanning skills/ and agents/: {werr}", "Fix directory permissions under skills/ and agents/.")
+
+        # Validate per-file caps
+        for rel, cap in sorted(files_cfg.items()):
+            if not isinstance(rel, str) or not self._is_positive_int(cap):
+                self._add(
+                    "CRITICAL",
+                    name,
+                    budget_rel,
+                    f"Invalid per-file byte cap for `{rel}`: {cap!r} (must be a positive non-bool integer).",
+                    "Set a positive integer UTF-8 byte cap in `.harness/token_budget.json`.",
+                )
+                continue
+            if rel not in discovered:
+                self._add(
+                    "WARNING",
+                    name,
+                    budget_rel,
+                    f"Stale token budget entry `{rel}` does not match any Markdown file under skills/ or agents/.",
+                    f"Remove stale `{rel}` from `.harness/token_budget.json` or restore the file.",
+                )
+
+        for rel, size in sorted(discovered.items()):
+            if rel not in files_cfg:
+                self._add(
+                    "CRITICAL",
+                    name,
+                    rel,
+                    f"`{rel}` ({size} bytes) has no cap in `{budget_rel}`.",
+                    f"Add an intentional byte cap for `{rel}` in `.harness/token_budget.json`.",
+                )
+                continue
+            cap = files_cfg[rel]
+            if self._is_positive_int(cap) and size > cap:
+                self._add(
+                    "CRITICAL",
+                    name,
+                    rel,
+                    f"`{rel}` is {size} UTF-8 bytes, exceeding its {cap}-byte budget cap (+{size - cap} bytes).",
+                    f"Trim `{rel}` or deliberately raise its cap in `.harness/token_budget.json` with rationale.",
+                )
+
+        # 2. Validate pre-edit workflow combination caps
+        for wname, wcfg in sorted(workflows_cfg.items()):
+            if not isinstance(wcfg, dict):
+                self._add("CRITICAL", name, budget_rel, f"Workflow `{wname}` must be an object with `loads` and `max_bytes`.", "Fix workflow entry schema.")
+                continue
+            loads = wcfg.get("loads")
+            max_bytes = wcfg.get("max_bytes")
+            if not isinstance(loads, list) or not loads or not all(isinstance(x, str) and x for x in loads):
+                self._add("CRITICAL", name, budget_rel, f"Workflow `{wname}` has invalid `loads` list.", "Provide a non-empty list of repo-relative Markdown paths.")
+                continue
+            if not self._is_positive_int(max_bytes):
+                self._add("CRITICAL", name, budget_rel, f"Workflow `{wname}` has invalid `max_bytes`: {max_bytes!r}.", "Set a positive integer `max_bytes`.")
+                continue
+            missing = [p for p in loads if p not in discovered]
+            if missing:
+                self._add(
+                    "CRITICAL",
+                    name,
+                    budget_rel,
+                    f"Workflow `{wname}` references missing/uncapped file(s): {', '.join(missing)}.",
+                    "Update `loads` in `.harness/token_budget.json` to reference valid skills/ or agents/ Markdown files.",
+                )
+                continue
+            total = sum(discovered[p] for p in loads)
+            if total > max_bytes:
+                self._add(
+                    "CRITICAL",
+                    name,
+                    budget_rel,
+                    f"Workflow `{wname}` loads {total} UTF-8 bytes ({' + '.join(loads)}), exceeding its {max_bytes}-byte cap.",
+                    f"Slim one of the files in workflow `{wname}` or deliberately raise `max_bytes` in `.harness/token_budget.json`.",
+                )
+
+        # 3. Validate runtime Stop-gate UI feedback caps against guard/hooks/stop_gate.py
+        req_caps = {
+            "stop_gate_ui_max_findings_per_file": "_STOP_GATE_UI_MAX_FINDINGS_PER_FILE",
+            "stop_gate_ui_finding_max_bytes": "_STOP_GATE_UI_FINDING_MAX_BYTES",
+        }
+        valid_caps = True
+        for key in req_caps:
+            if not self._is_positive_int(runtime_cfg.get(key)):
+                self._add(
+                    "CRITICAL",
+                    name,
+                    budget_rel,
+                    f"`runtime_caps.{key}` must be a positive non-bool integer (got {runtime_cfg.get(key)!r}).",
+                    f"Set `runtime_caps.{key}` in `.harness/token_budget.json`.",
+                )
+                valid_caps = False
+        if not valid_caps:
+            return
+
+        sg_sym = self._has_symlink_segment(self.repo_root, ("guard", "hooks", "stop_gate.py"))
+        if sg_sym is not None:
+            self._add(
+                "CRITICAL",
+                name,
+                sg_sym,
+                f"Symlinked segment `{sg_sym}` along `guard/hooks/stop_gate.py` path.",
+                "Replace symlinked segment with a real directory/file.",
+            )
+            return
+
+        stop_gate_path = self.repo_root / "guard" / "hooks" / "stop_gate.py"
+        if not stop_gate_path.is_file():
+            self._add(
+                "CRITICAL",
+                name,
+                "guard/hooks/stop_gate.py",
+                "Cannot verify Stop-gate UI feedback runtime_caps: `guard/hooks/stop_gate.py` is missing.",
+                "Restore `guard/hooks/stop_gate.py`.",
+            )
+            return
+        consts, parse_err = self._extract_top_level_int_constants(stop_gate_path, set(req_caps.values()))
+        if parse_err is not None or consts is None:
+            self._add(
+                "CRITICAL",
+                name,
+                "guard/hooks/stop_gate.py",
+                f"Failed to verify `guard/hooks/stop_gate.py` runtime_caps: {parse_err}",
+                "Fix syntax errors or constant rebindings in `guard/hooks/stop_gate.py`.",
+            )
+            return
+        for key, const_name in req_caps.items():
+            cap_val = runtime_cfg[key]
+            actual_val = consts.get(const_name)
+            if actual_val is None or actual_val <= 0:
+                self._add(
+                    "CRITICAL",
+                    name,
+                    "guard/hooks/stop_gate.py",
+                    f"Missing or non-literal constant `{const_name}` in `guard/hooks/stop_gate.py` (required by `runtime_caps.{key}`).",
+                    f"Define a single top-level `{const_name} = {cap_val}` in `guard/hooks/stop_gate.py`.",
+                )
+            elif actual_val > cap_val:
+                self._add(
+                    "CRITICAL",
+                    name,
+                    "guard/hooks/stop_gate.py",
+                    f"`{const_name}` is {actual_val}, exceeding `.harness/token_budget.json` `runtime_caps.{key}` ({cap_val}).",
+                    f"Reduce `{const_name}` to <= {cap_val} or update `.harness/token_budget.json` intentionally.",
+                )
+
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="meta_audit", description="Meta-Consistency & Self-Audit Engine for Plumbwork")
     parser.add_argument("--all", action="store_true", help="Run all passes (default)")
-    parser.add_argument("--pass", dest="passes", type=int, action="append", choices=range(1, 8), help="Run only pass N (repeatable)")
+    parser.add_argument("--pass", dest="passes", type=int, action="append", choices=range(1, 9), help="Run only pass N (repeatable)")
     parser.add_argument("--strict", action="store_true", help="Fail on WARNING findings too")
     parser.add_argument("--json", action="store_true", help="Output findings as structured JSON")
     parser.add_argument("--root", help="Harness root to audit (default: this repository)")

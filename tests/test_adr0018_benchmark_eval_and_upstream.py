@@ -405,12 +405,12 @@ class TestAdr0018UpstreamTrackingAndNotices(unittest.TestCase):
         seed_path = REPO_ROOT / "skills" / "upstream-auditor" / "upstream_state.seed.json"
         seed = json.loads(seed_path.read_text(encoding="utf-8"))
         tracked = seed.get("tracked_repositories", {})
-        self.assertEqual(len(tracked), 9)
-        entry = tracked.get("100x-engineer-skill")
-        self.assertIsInstance(entry, dict)
-        self.assertEqual(entry["repo"], "DeadInternetStudios/100x-engineer-skill")
-        self.assertEqual(entry["track"], "release")
-        self.assertEqual(entry["last_synced_commit"], "v0.1.5")
+        self.assertEqual(len(tracked), 5)
+        self.assertNotIn("100x-engineer-skill", tracked)
+        self.assertIn(
+            ("100x-engineer-skill", "DeadInternetStudios/100x-engineer-skill"),
+            guard_upstream.RETIRED_TRACKED_REPOSITORIES,
+        )
 
         # Fallback dictionary in guard/upstream.py must mirror seed identically
         with tempfile.TemporaryDirectory(prefix="plumbwork_adr0018_up_") as td:

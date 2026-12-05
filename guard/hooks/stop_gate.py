@@ -9,12 +9,14 @@ from __future__ import annotations
 import ast
 import hashlib
 import importlib.util
+import inspect
 import os
 import re
 import stat
 import sys
 import urllib.parse
 import xml.etree.ElementTree as ET
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -1045,12 +1047,14 @@ class _StopQualityRules:
                 if not tbg.verify(mode="tdd", authorized_scopes=auth_scopes).is_intact:
                     return set(), ""
 
-            verified_by_bh: Dict[str, bool] = {}
+            verified_by_bh: Dict[Tuple[str, str], bool] = {}
             resolved: set[str] = set()
             for cid, rec in candidates:
                 prev_bh = str(rec.get("base_head") or "").strip()
                 if not _HEX_OID_RE.match(prev_bh):
                     continue
+                raw_stash = str(rec.get("pre_edit_stash") or "").strip()
+                prev_stash = raw_stash if _HEX_OID_RE.match(raw_stash) else ""
                 # Reject if any previously touched non-ledger file still sits ignored on disk
                 touched_non_ledger = [
                     cls.normalize_rel_path(str(x).strip())
@@ -1073,7 +1077,8 @@ class _StopQualityRules:
                     )
                     if ign_proc.returncode != 0 or ign_proc.stdout.strip() != "":
                         continue
-                if prev_bh not in verified_by_bh:
+                bh_key = (prev_bh, prev_stash)
+                if bh_key not in verified_by_bh:
                     ok_bh = False
                     if prev_bh == cur_head:
                         ok_bh = not cls.verify_workspace_property_ledger(diff_ws)
@@ -1099,7 +1104,12 @@ class _StopQualityRules:
                             if diff_proc.returncode == 0:
                                 diff_clean = (
                                     not diff_proc.stdout.strip()
-                                    or not inspect_git_diff(diff_proc.stdout, workspace=diff_ws, base_ref=prev_bh)
+                                    or not inspect_git_diff(
+                                        diff_proc.stdout,
+                                        workspace=diff_ws,
+                                        base_ref=prev_bh,
+                                        pre_edit_stash=prev_stash,
+                                    )
                                 )
                                 if (
                                     diff_clean
@@ -1107,8 +1117,8 @@ class _StopQualityRules:
                                     and not cls.verify_workspace_property_ledger(diff_ws, base_ref=prev_bh)
                                 ):
                                     ok_bh = True
-                    verified_by_bh[prev_bh] = ok_bh
-                if verified_by_bh[prev_bh]:
+                    verified_by_bh[bh_key] = ok_bh
+                if verified_by_bh[bh_key]:
                     resolved.add(cid)
             return resolved, cur_head
         except Exception as exc:
@@ -1899,10 +1909,103 @@ def _load_ui_slop_scanner() -> Any:
         setattr(_load_ui_slop_scanner, "_last_error", failed_reasons[0])
     return None
 
-def validate_ui_slop_content(norm_path: str, content: str) -> List[str]:
+_STOP_GATE_UI_MAX_FINDINGS_PER_FILE = 3
+_STOP_GATE_UI_FINDING_MAX_BYTES = 320
+
+
+def _format_ui_slop_finding(
+    rule_id: str,
+    norm_path: str,
+    line_number: int,
+    matched_span: str,
+    fix_hint: str,
+) -> str:
+    def _trunc(text: str, limit: int) -> str:
+        raw = text.encode("utf-8")
+        if len(raw) <= limit:
+            return text
+        if limit <= 3:
+            return raw[: max(0, limit)].decode("utf-8", errors="ignore")
+        return raw[: limit - 3].decode("utf-8", errors="ignore") + "..."
+
+    safe_span = " ".join((matched_span or "").replace("`", "'").split())
+    safe_hint = " ".join((fix_hint or "").split())
+    suffix = " (skills/harness/SKILL.md §3B Step 4b)."
+
+    def _assemble(path_s: str, span_s: str, hint_s: str) -> str:
+        prefix = f"UI slop violation [{rule_id}] in `{path_s}` "
+        loc = f"(`L{line_number}: {span_s}`)"
+        mid = f" — {hint_s}" if hint_s else ""
+        return f"{prefix}{loc}{mid}{suffix}"
+
+    msg = _assemble(norm_path, safe_span, safe_hint)
+    if len(msg.encode("utf-8")) <= _STOP_GATE_UI_FINDING_MAX_BYTES:
+        return msg
+
+    # Trim fix_hint first, preserving balanced (`L<n>: <span>`) and trailing suffix for _finding_structural_key
+    base_no_hint = _assemble(norm_path, safe_span, "")
+    avail_hint = _STOP_GATE_UI_FINDING_MAX_BYTES - len(base_no_hint.encode("utf-8")) - len(" — ".encode("utf-8"))
+    if avail_hint >= 16:
+        return _assemble(norm_path, safe_span, _trunc(safe_hint, avail_hint))
+
+    # Bound norm_path (tail-preserving) if path alone leaves <8 bytes for matched_span
+    display_path = norm_path
+    empty_span_len = len(_assemble(display_path, "", "").encode("utf-8"))
+    if empty_span_len + 8 > _STOP_GATE_UI_FINDING_MAX_BYTES:
+        overflow = (empty_span_len + 8) - _STOP_GATE_UI_FINDING_MAX_BYTES
+        p_raw = display_path.encode("utf-8")
+        keep = max(8, len(p_raw) - overflow - 3)
+        display_path = "..." + p_raw[-keep:].decode("utf-8", errors="ignore")
+        empty_span_len = len(_assemble(display_path, "", "").encode("utf-8"))
+
+    avail_span = max(0, _STOP_GATE_UI_FINDING_MAX_BYTES - empty_span_len)
+    return _assemble(display_path, _trunc(safe_span, avail_span), "")
+
+
+def _scan_ui_slop_blocking_findings(mod: Any, norm_path: str, content: str) -> List[Any]:
+    """Invokes check_ui_slop.scan_text with ignores & design-system disabled and returns blocking findings only."""
+    kwargs: Dict[str, Any] = {"path": norm_path, "mode": "auto"}
+    try:
+        params = inspect.signature(mod.scan_text).parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if has_var_kw or "use_ignores" in params:
+            kwargs["use_ignores"] = False
+        if has_var_kw or "load_design_system" in params:
+            kwargs["load_design_system"] = False
+    except (TypeError, ValueError):
+        kwargs["use_ignores"] = False
+        kwargs["load_design_system"] = False
+    report = mod.scan_text(content, **kwargs)
+    rules_map = getattr(mod, "RULES", None)
+    blocking: List[Any] = []
+    for f in getattr(report, "findings", []) or []:
+        rid = getattr(f, "rule_id", "")
+        if isinstance(rules_map, dict) and rid in rules_map:
+            if not getattr(rules_map[rid], "blocking", True):
+                continue
+        elif str(getattr(f, "severity", "")).lower() == "advisory":
+            continue
+        blocking.append(f)
+    return blocking
+
+
+def _ui_slop_finding_identity(finding: Any) -> str:
+    rid = str(getattr(finding, "rule_id", ""))
+    span = " ".join(str(getattr(finding, "matched_span", "")).split())
+    return hashlib.sha256(f"{rid}\0{span}".encode("utf-8")).hexdigest()
+
+
+def validate_ui_slop_content(
+    norm_path: str,
+    content: str,
+    *,
+    baseline_content: Optional[str] = None,
+) -> List[str]:
     """
-    Runs check_ui_slop.py (`UI-1`–`UI-10`, mode='auto' detecting game/editorial/utility)
-    on modified non-test UI/HTML/game prototype files.
+    Runs check_ui_slop.py (`UI-1`–`UI-14` blocking rules, `use_ignores=False`, `load_design_system=False`,
+    `mode='auto'`) on modified non-test UI/HTML/game prototype files. When `baseline_content` is supplied,
+    subtracts pre-existing blocking findings via line-number-independent SHA-256 multiset counts so only
+    newly introduced blocking violations fire.
     """
     if not norm_path.lower().endswith(_UI_SLOP_EXTENSIONS) or norm_path.startswith(
         ("skills/ui-refinery/references/motion-physics/assets/", "skills/motion-physics/assets/")
@@ -1918,17 +2021,33 @@ def validate_ui_slop_content(norm_path: str, content: str) -> List[str]:
             ]
         return []
     try:
-        report = mod.scan_text(content, path=norm_path, mode="auto")
+        current_blocking = _scan_ui_slop_blocking_findings(mod, norm_path, content)
+        if baseline_content is not None and current_blocking:
+            base_blocking = _scan_ui_slop_blocking_findings(mod, norm_path, baseline_content)
+            base_counts = Counter(_ui_slop_finding_identity(f) for f in base_blocking)
+            new_findings: List[Any] = []
+            for f in current_blocking:
+                ident = _ui_slop_finding_identity(f)
+                if base_counts[ident] > 0:
+                    base_counts[ident] -= 1
+                    continue
+                new_findings.append(f)
+            current_blocking = new_findings
     except Exception as exc:
         return [
             f"UI slop scanner failed on `{norm_path}` ({type(exc).__name__}: {exc}) "
             "— verify `skills/ui-refinery/scripts/check_ui_slop.py` health."
         ]
     out: List[str] = []
-    for f in getattr(report, "findings", [])[:3]:
+    for f in current_blocking[:_STOP_GATE_UI_MAX_FINDINGS_PER_FILE]:
         out.append(
-            f"UI slop violation [{f.rule_id}] in `{norm_path}` (`L{f.line_number}: {f.matched_span}`) "
-            f"— {f.fix_hint} (skills/harness/SKILL.md §3B Step 4b)."
+            _format_ui_slop_finding(
+                str(getattr(f, "rule_id", "")),
+                norm_path,
+                int(getattr(f, "line_number", 1)),
+                str(getattr(f, "matched_span", "")),
+                str(getattr(f, "fix_hint", "")),
+            )
         )
     return out
 
@@ -2292,6 +2411,7 @@ def inspect_git_diff(
     workspace: Optional[Path] = None,
     *,
     base_ref: str = "",
+    pre_edit_stash: str = "",
     trust_workspace_tasks: bool = True,
 ) -> List[str]:
     """
@@ -2306,6 +2426,8 @@ def inspect_git_diff(
     findings: List[str] = []
     current_file = ""
     pending_old_file = ""
+    pending_rename_from = ""
+    pending_is_copy = False
     md_fence: Optional[Tuple[str, int]] = None
     file_added_lines: Dict[str, List[str]] = {}
     removed_by_prod_file: Dict[str, List[str]] = {}
@@ -2322,7 +2444,19 @@ def inspect_git_diff(
     deleted_all_files: set[str] = set()
     file_is_new: set[str] = set()
     file_is_partial: set[str] = set()
+    copy_targets: set[str] = set()
+    rename_sources: Dict[str, str] = {}
     md_doc_cache: Dict[str, Optional[Tuple[str, str]]] = {}
+
+    def _is_gated_ui_path(rel_p: str) -> bool:
+        return (
+            bool(rel_p)
+            and (not _is_test_path(rel_p))
+            and rel_p.lower().endswith(_UI_SLOP_EXTENSIONS)
+            and not rel_p.startswith(
+                ("skills/ui-refinery/references/motion-physics/assets/", "skills/motion-physics/assets/")
+            )
+        )
     if workspace is not None:
         if trust_workspace_tasks or not base_ref:
             auth_scopes = TestBoundaryGuard.load_authorized_scopes_from_tasks_md(workspace)
@@ -2374,6 +2508,8 @@ def inspect_git_diff(
     for line in _StopQualityRules.split_lf_lines(diff_text):
         if line.startswith("diff --git "):
             pending_old_file = ""
+            pending_rename_from = ""
+            pending_is_copy = False
             current_file = ""
             md_fence = None
             old_ln = 0
@@ -2383,6 +2519,32 @@ def inspect_git_diff(
             hunk_ctx = ""
             rs_fb_state[:] = [False, 0, False]
             continue
+        if not current_file and not pending_old_file and old_rem == 0 and new_rem == 0:
+            if line.startswith("copy from "):
+                pending_is_copy = True
+                pending_rename_from = ""
+                continue
+            if line.startswith("copy to "):
+                copied_to = _unquote_git_diff_path("   " + line[len("copy to "):], prefix="")
+                if copied_to:
+                    copy_targets.add(copied_to)
+                    file_is_new.add(copied_to)
+                    rename_sources.pop(copied_to, None)
+                    if _is_gated_ui_path(copied_to):
+                        file_added_lines.setdefault(copied_to, [])
+                pending_is_copy = True
+                continue
+            if line.startswith("rename from "):
+                pending_rename_from = _unquote_git_diff_path("   " + line[len("rename from "):], prefix="")
+                continue
+            if line.startswith("rename to "):
+                ren_to = _unquote_git_diff_path("   " + line[len("rename to "):], prefix="")
+                if pending_rename_from and ren_to and pending_rename_from != ren_to and not pending_is_copy:
+                    rename_sources[ren_to] = pending_rename_from
+                    # 100%-similarity rename from non-UI/test/exempt source into gated UI target must be scanned fresh
+                    if _is_gated_ui_path(ren_to) and not _is_gated_ui_path(pending_rename_from):
+                        file_added_lines.setdefault(ren_to, [])
+                continue
         if old_rem == 0 and line.startswith("--- "):
             raw_old = line[3:].strip()
             if raw_old == "/dev/null" or raw_old.startswith("/dev/null\t"):
@@ -2394,11 +2556,20 @@ def inspect_git_diff(
             new_file = _unquote_git_diff_path(line, prefix="b/")
             if new_file:
                 current_file = new_file
-                if pending_old_file == "__DEV_NULL__":
+                if pending_is_copy or current_file in copy_targets:
+                    copy_targets.add(current_file)
                     file_is_new.add(current_file)
+                    rename_sources.pop(current_file, None)
+                elif pending_old_file == "__DEV_NULL__":
+                    file_is_new.add(current_file)
+                    rename_sources.pop(current_file, None)
                 elif pending_old_file:
                     file_is_partial.add(current_file)
                     file_is_new.discard(current_file)
+                    if pending_old_file != current_file:
+                        rename_sources[current_file] = pending_old_file
+                    else:
+                        rename_sources.pop(current_file, None)
             else:
                 current_file = pending_old_file if pending_old_file and pending_old_file != "__DEV_NULL__" else ""
                 if current_file:
@@ -2488,10 +2659,22 @@ def inspect_git_diff(
         norm_path = current_file
         added_body = line[1:]
         if added_body.startswith("# __AGY_UNINSPECTED_UNTRACKED__:"):
-            findings.append(
-                f"Uninspected untracked file in `{norm_path}` exceeds Stop-gate scan cap (`1 MiB` / `200` files) "
-                "— split or stage/inspect manually before completion (GEMINI.md Rule 8)."
-            )
+            uninsp_reason = added_body.split(":", 1)[1].strip()
+            if uninsp_reason == "symlink":
+                findings.append(
+                    f"Uninspected untracked symlink in `{norm_path}` cannot be verified safely by Stop-gate "
+                    "— replace with a regular file or inspect manually before completion (GEMINI.md Rule 8)."
+                )
+            elif uninsp_reason == "read_error":
+                findings.append(
+                    f"Uninspected untracked file in `{norm_path}` could not be read (`OSError`) during Stop-gate "
+                    "— verify permissions or inspect manually before completion (GEMINI.md Rule 8)."
+                )
+            else:
+                findings.append(
+                    f"Uninspected untracked file in `{norm_path}` exceeds Stop-gate scan cap (`1 MiB` / `200` files) "
+                    "— split or stage/inspect manually before completion (GEMINI.md Rule 8)."
+                )
             continue
 
         file_added_lines.setdefault(norm_path, []).append(added_body)
@@ -2660,6 +2843,7 @@ def inspect_git_diff(
     checked_py = 0
     py_cap_overflow = 0
     struct_cap_overflow = 0
+    ui_cap_overflow = 0
     for norm_path, added_lines in file_added_lines.items():
         if norm_path in deleted_all_files:
             continue
@@ -2723,11 +2907,14 @@ def inspect_git_diff(
         if checked_structured >= 20:
             if is_struct:
                 struct_cap_overflow += 1
+            if is_ui:
+                ui_cap_overflow += 1
             continue
         checked_structured += 1
-        if is_struct and (disk_status in ("oversized", "symlink") or disk_status.startswith("error:")):
+        if (is_struct or is_ui) and (disk_status in ("oversized", "symlink") or disk_status.startswith("error:")):
+            kind_lbl = "structured" if is_struct else "UI"
             findings.append(
-                f"Modified structured file `{norm_path}` could not be validated ({disk_status}) "
+                f"Modified {kind_lbl} file `{norm_path}` could not be validated ({disk_status}) "
                 "— failing closed (GEMINI.md Rule 8)."
             )
             continue
@@ -2756,7 +2943,32 @@ def inspect_git_diff(
             if is_struct:
                 findings.extend(validate_structured_content(norm_path, content_to_check))
             if is_ui:
-                findings.extend(validate_ui_slop_content(norm_path, content_to_check))
+                ui_baseline: Optional[str] = None
+                if (
+                    workspace is not None
+                    and norm_path not in file_is_new
+                    and norm_path not in copy_targets
+                    and _is_git_repo_workspace(workspace)
+                ):
+                    baseline_rel = rename_sources.get(norm_path, norm_path)
+                    rename_still_exists = (
+                        baseline_rel != norm_path and os.path.lexists(workspace / baseline_rel)
+                    )
+                    if _is_gated_ui_path(baseline_rel) and not rename_still_exists:
+                        ui_base_ref = pre_edit_stash if _HEX_OID_RE.match(pre_edit_stash) else (base_ref or "HEAD")
+                        old_ui_src, old_ui_status = _StopQualityRules.read_git_blob_text_ex(
+                            workspace, ui_base_ref, baseline_rel
+                        )
+                        if old_ui_status == "ok" and old_ui_src is not None:
+                            ui_baseline = old_ui_src
+                        elif old_ui_status in ("error", "oversized"):
+                            sys.stderr.write(
+                                f"[Harness Stop Gate] UI baseline unavailable for `{norm_path}` "
+                                f"(ref={ui_base_ref[:12]}, src={baseline_rel}, status={old_ui_status}) — scanning full file.\n"
+                            )
+                findings.extend(
+                    validate_ui_slop_content(norm_path, content_to_check, baseline_content=ui_baseline)
+                )
 
     if py_cap_overflow > 0:
         findings.append(
@@ -2767,6 +2979,11 @@ def inspect_git_diff(
         findings.append(
             f"Stop-gate structured syntax scan cap (`20` files) exceeded by `{struct_cap_overflow}` modified file(s) "
             "— validate remaining `.json`/`.toml`/`.svg` files explicitly (GEMINI.md Rule 8)."
+        )
+    if ui_cap_overflow > 0:
+        findings.append(
+            f"Stop-gate UI slop scan cap (`20` files) exceeded by `{ui_cap_overflow}` modified UI file(s) "
+            "— run `plumb-guard ui-slop` explicitly over remaining UI files (GEMINI.md Rule 8)."
         )
 
     # Check added test blocks per test function for calendar time-bombs & tests for stale negative assertions
@@ -2950,6 +3167,8 @@ def _collect_workspace_diff_status_ex(workspace: Path, conv_id: str = "") -> Tup
         "diff.noprefix=false",
         "-c",
         "diff.mnemonicPrefix=false",
+        "-c",
+        "diff.renames=true",
         "-C",
         str(workspace),
     ]
@@ -3046,7 +3265,13 @@ def _collect_workspace_diff_status_ex(workspace: Path, conv_id: str = "") -> Tup
                         continue
                     fpath = workspace / rel
                     try:
-                        if fpath.is_symlink() or not fpath.is_file():
+                        if fpath.is_symlink():
+                            if (not _is_test_path(norm_rel)) and norm_rel.lower().endswith(_UI_SLOP_EXTENSIONS):
+                                chunks.append(
+                                    f"--- /dev/null\n+++ b/{norm_rel}\n@@ -0,0 +1,1 @@\n+# __AGY_UNINSPECTED_UNTRACKED__:symlink\n"
+                                )
+                            continue
+                        if not fpath.is_file():
                             continue
                         st_size = fpath.stat().st_size
                         if st_size > _UNTRACKED_MAX_BYTES:
@@ -3062,7 +3287,14 @@ def _collect_workspace_diff_status_ex(workspace: Path, conv_id: str = "") -> Tup
                             if not is_inscope:
                                 continue
                             content = raw_bytes.decode("utf-8", errors="replace")
-                    except OSError:
+                    except OSError as exc:
+                        sys.stderr.write(
+                            f"[Harness Stop Gate] Could not read untracked file `{norm_rel}` ({type(exc).__name__}): {exc}\n"
+                        )
+                        if is_inscope:
+                            chunks.append(
+                                f"--- /dev/null\n+++ b/{norm_rel}\n@@ -0,0 +1,1 @@\n+# __AGY_UNINSPECTED_UNTRACKED__:read_error\n"
+                            )
                         continue
                     line_list = _StopQualityRules.split_lf_lines(content)
                     if line_list:
@@ -3642,13 +3874,28 @@ def _inspect_non_git_touched_files(
         walk_count = 0
         try:
             for dirpath, dirnames, filenames in os.walk(workspace, followlinks=False):
-                dirnames[:] = sorted(d for d in dirnames if d not in _NON_GIT_WALK_SKIP_DIRS and not d.startswith("."))
-                for fname in sorted(filenames):
-                    fp = Path(dirpath) / fname
-                    if fp.is_symlink():
+                cur_d = Path(dirpath)
+                kept_dn: List[str] = []
+                for d in sorted(dirnames):
+                    if d in _NON_GIT_WALK_SKIP_DIRS or d.startswith("."):
                         continue
+                    sub_d = cur_d / d
+                    if sub_d.is_symlink():
+                        rel_d = sub_d.relative_to(workspace).as_posix()
+                        findings.append(
+                            f"Symlinked directory `{rel_d}` in non-git workspace `{workspace.name}` "
+                            "— touched files inside could not be verified (failing closed; GEMINI.md Rule 8)."
+                        )
+                        continue
+                    kept_dn.append(d)
+                dirnames[:] = kept_dn
+                for fname in sorted(filenames):
+                    fp = cur_d / fname
                     rel_w = fp.relative_to(workspace).as_posix()
                     low_w = rel_w.lower()
+                    is_ui_w = (not _is_test_path(rel_w)) and low_w.endswith(_UI_SLOP_EXTENSIONS)
+                    if fp.is_symlink() and not is_ui_w:
+                        continue
                     if _is_test_path(rel_w) or Path(low_w).suffix in _NON_GIT_SCAN_EXTS:
                         if fname.lower() in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES and not _is_test_path(rel_w):
                             try:
@@ -3728,38 +3975,65 @@ def _inspect_non_git_touched_files(
         if not rel or rel.startswith("<"):
             continue
         disk_path = workspace / rel
-        try:
-            if disk_path.is_symlink() or not disk_path.is_file():
+        lower = rel.lower()
+        is_test = _is_test_path(rel)
+        is_ui_rel = (not is_test) and lower.endswith(_UI_SLOP_EXTENSIONS)
+        if is_ui_rel:
+            ui_bytes, ui_status = _StopQualityRules.read_workspace_bytes_safe(
+                workspace, rel, max_bytes=_NON_GIT_MAX_FILE_BYTES
+            )
+            if ui_status == "missing":
                 continue
-            resolved = disk_path.resolve()
-            if not is_within(resolved, ws_resolved):
+            if ui_status == "symlink":
+                findings.append(
+                    f"Touched UI file `{rel}` in non-git workspace `{workspace.name}` uses a symbolic link (`symlink`) "
+                    "— UI slop gate could not be verified (failing closed; GEMINI.md Rule 8)."
+                )
                 continue
-            if resolved.stat().st_size > _NON_GIT_MAX_FILE_BYTES:
-                resolved_rel = resolved.relative_to(ws_resolved).as_posix()
-                if (
-                    rel.replace("\\", "/").rsplit("/", 1)[-1].lower() in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES
-                    and resolved.name.lower() in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES
-                    and not _is_test_path(rel)
-                    and not _is_test_path(resolved_rel)
-                ):
-                    continue
+            if ui_status == "oversized":
                 findings.append(
                     f"Touched file `{rel}` in non-git workspace `{workspace.name}` exceeds Stop-gate size cap "
                     f"(`{_NON_GIT_MAX_FILE_BYTES}` bytes) — inspect manually or split file (GEMINI.md Rule 8 & Rule 9)."
                 )
                 continue
-            raw_bytes = resolved.read_bytes()
+            if ui_status != "ok" or ui_bytes is None:
+                findings.append(
+                    f"Could not read touched UI file `{rel}` in non-git workspace `{workspace.name}` ({ui_status}) "
+                    "— failing closed (GEMINI.md Rule 8)."
+                )
+                continue
+            raw_bytes = ui_bytes
             content = raw_bytes.decode("utf-8", errors="replace")
-        except (OSError, RuntimeError, ValueError) as exc:
-            sys.stderr.write(f"[Harness Stop Gate] Non-git read failed for `{rel}` ({type(exc).__name__}): {exc}\n")
-            findings.append(
-                f"Could not read touched file `{rel}` in non-git workspace `{workspace.name}` ({type(exc).__name__}) "
-                "— failing closed (GEMINI.md Rule 8 & Rule 9)."
-            )
-            continue
-
-        lower = rel.lower()
-        is_test = _is_test_path(rel)
+        else:
+            try:
+                if disk_path.is_symlink() or not disk_path.is_file():
+                    continue
+                resolved = disk_path.resolve()
+                if not is_within(resolved, ws_resolved):
+                    continue
+                if resolved.stat().st_size > _NON_GIT_MAX_FILE_BYTES:
+                    resolved_rel = resolved.relative_to(ws_resolved).as_posix()
+                    if (
+                        rel.replace("\\", "/").rsplit("/", 1)[-1].lower() in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES
+                        and resolved.name.lower() in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES
+                        and not _is_test_path(rel)
+                        and not _is_test_path(resolved_rel)
+                    ):
+                        continue
+                    findings.append(
+                        f"Touched file `{rel}` in non-git workspace `{workspace.name}` exceeds Stop-gate size cap "
+                        f"(`{_NON_GIT_MAX_FILE_BYTES}` bytes) — inspect manually or split file (GEMINI.md Rule 8 & Rule 9)."
+                    )
+                    continue
+                raw_bytes = resolved.read_bytes()
+                content = raw_bytes.decode("utf-8", errors="replace")
+            except (OSError, RuntimeError, ValueError) as exc:
+                sys.stderr.write(f"[Harness Stop Gate] Non-git read failed for `{rel}` ({type(exc).__name__}): {exc}\n")
+                findings.append(
+                    f"Could not read touched file `{rel}` in non-git workspace `{workspace.name}` ({type(exc).__name__}) "
+                    "— failing closed (GEMINI.md Rule 8 & Rule 9)."
+                )
+                continue
 
         # 1. Syntax & Python AST stub checks (.py, .json, .toml, .svg)
         exempt_scanner = _is_exempt_harness_scanner_path(rel, workspace)
@@ -4135,9 +4409,12 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
             if scoped_diff.strip():
                 all_modified_diff_paths.extend(_extract_diff_paths(scoped_diff))
             ws_base_head = _session_flight_base_head(ws, conv_id) if (is_git_ws and not ws_git_error) else ""
+            ws_pre_stash = str(prov.get("conv_pre_edit_stash") or "")
             tb_base_ref = ws_base_head if _should_use_session_base_head(ws_base_head, conv_id, prov) else ""
             if scoped_diff.strip() and (not require_base_head or ws_base_head):
-                ws_findings.extend(inspect_git_diff(scoped_diff, workspace=ws, base_ref=ws_base_head))
+                ws_findings.extend(
+                    inspect_git_diff(scoped_diff, workspace=ws, base_ref=ws_base_head, pre_edit_stash=ws_pre_stash)
+                )
             if not is_git_ws:
                 for tp in sorted(prov.get("conv_touched") or ()):
                     if isinstance(tp, str) and tp and not tp.startswith("<"):
@@ -4185,11 +4462,22 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                 return {}
         else:
             all_modified_diff_paths.extend(_extract_diff_paths(explicit_diff))
-            findings.extend(inspect_git_diff(explicit_diff, workspace=workspace))
+            primary_prov = _conversation_write_provenance(workspace, conv_id) if workspace is not None else {}
+            primary_bh = _resolve_session_flight_base_head(workspace, conv_id)[0] if workspace is not None else ""
+            exp_pre_stash = str(primary_prov.get("conv_pre_edit_stash") or "")
+            findings.extend(
+                inspect_git_diff(
+                    explicit_diff,
+                    workspace=workspace,
+                    base_ref=primary_bh,
+                    pre_edit_stash=exp_pre_stash,
+                )
+            )
             if workspaces:
                 for ws in workspaces:
-                    prov = _conversation_write_provenance(ws, conv_id)
+                    prov = primary_prov if ws == workspace else _conversation_write_provenance(ws, conv_id)
                     ws_bh, ws_bh_err = _resolve_session_flight_base_head(ws, conv_id)
+                    ws_pre_stash = str(prov.get("conv_pre_edit_stash") or "")
                     ws_diff = ""
                     if ws_bh or ws_bh_err or (len(workspaces) > 1 and ws != workspace):
                         ws_diff, _ws_clean, ws_git_error = _collect_workspace_diff_status_ex(ws, conv_id=conv_id)
@@ -4207,7 +4495,9 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                         all_modified_diff_paths.extend(_extract_diff_paths(scoped_ws_diff))
                     tb_ws_ref = ws_bh if _should_use_session_base_head(ws_bh, conv_id, prov) else ""
                     if scoped_ws_diff.strip():
-                        for item in inspect_git_diff(scoped_ws_diff, workspace=ws, base_ref=ws_bh):
+                        for item in inspect_git_diff(
+                            scoped_ws_diff, workspace=ws, base_ref=ws_bh, pre_edit_stash=ws_pre_stash
+                        ):
                             if item not in findings:
                                 findings.append(item)
                     for item in _verify_workspace_test_boundary(

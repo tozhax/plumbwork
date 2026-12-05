@@ -33,6 +33,7 @@ from porter.frontmatter import FrontmatterError, dump_frontmatter, parse_frontma
 from porter.manifest import ManifestEngine, default_harness_root, is_installed_hybrid_root
 from porter.mcp_audit import MAX_CONFIG_BYTES
 from porter.net import safe_fetch_url
+from porter.skill_audit import inspect_directory
 
 
 def _harness_root() -> Path:
@@ -107,8 +108,23 @@ def cmd_inspect_archive(args: argparse.Namespace) -> int:
     return 0 if report.is_safe else 2
 
 
+def cmd_inspect_directory(args: argparse.Namespace) -> int:
+    """Inspects a local skill/bundle directory read-only without following symlinks."""
+    report = inspect_directory(Path(args.target), harness_root=_harness_root())
+    print(json.dumps(report.to_dict(), indent=2) if args.json else report.to_markdown())
+    return 0 if report.is_safe else 2
+
+
 def cmd_inspect(args: argparse.Namespace) -> int:
     """Performs pre-flight suitability and adaptability analysis without mutating any files."""
+    if not args.target.startswith(("http://", "https://")):
+        target_p = Path(args.target)
+        try:
+            st_l = os.lstat(target_p)
+            if stat.S_ISDIR(st_l.st_mode) or (stat.S_ISLNK(st_l.st_mode) and target_p.is_dir()):
+                return cmd_inspect_directory(args)
+        except OSError:
+            pass
     if _is_zip_target(args.target):
         return cmd_inspect_archive(args)
     try:
@@ -363,7 +379,7 @@ def main() -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     p_inspect = subparsers.add_parser("inspect", help="Run pre-flight suitability and adaptability analysis.")
-    p_inspect.add_argument("target", help="File path or URL to inspect (a local .zip is inspected without extraction).")
+    p_inspect.add_argument("target", help="File path, local skill directory, local .zip archive, or URL to inspect read-only.")
     p_inspect.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
 
     p_import = subparsers.add_parser("import", help="Import and sanitize an external rule into this repository.")

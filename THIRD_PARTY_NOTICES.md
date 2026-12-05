@@ -29,6 +29,14 @@ licenses require. Adapted files may have been modified for this harness.
 | [erkamyaman/unslop-anything](https://github.com/erkamyaman/unslop-anything) | MIT | `ui-refinery` (`skills/ui-refinery/scripts/check_ui_slop.py` `UI-3`/`UI-6`–`UI-10` Tailwind v4 & web accessibility checks, `skills/ui-refinery/references/native-mobile.md` native mobile tell taxonomy & optional pinned `v3.4.1` pre-scan) |
 | [erkamyaman/rea-games](https://github.com/erkamyaman/rea-games) | MIT | `renew` (`skills/renew/SKILL.md`), `game-engineering` (`skills/game-engineering/SKILL.md`: cross-engine `GAME.md` equivalence, fake clock `dt`, recorded RNG tape + cosmetic RNG split, draw-call trace capture, parsed diffs, 3 planted-mutation checks) |
 | [erkamyaman/angular-anything](https://github.com/erkamyaman/angular-anything) | MIT | `renew` (`skills/renew/SKILL.md`: Web UI behavioral parity concepts — 2× noise filtering, recorded `fetch`/`XHR` replay, SHA-256 `lock.json`, recording-time secret refusal, `C9` recorded-literal anti-gaming check) |
+| [NVIDIA/SkillSpector](https://github.com/NVIDIA/SkillSpector) | Apache-2.0 | `porter` (`porter/skill_audit.py`: multi-file skill-bundle Python AST source-to-sink taint auditing concepts, `porter/mcp_audit.py`: MCP tool-poisoning & confusable homoglyph rules) |
+| [kenryu42/cc-safety-net](https://github.com/kenryu42/cc-safety-net) | MIT | `guard` (`guard/hooks/_shell_guard.py`: command-position `git rm -f` and workspace `xargs rm`/`sh` destructive shell guard concepts) |
+| [AgriciDaniel/pya](https://github.com/AgriciDaniel/pya) | MIT | `audit` (`skills/audit/references/security-review.md`: Response-Order Remediation containment sequencing and Dockerfile supply-chain concepts) |
+| [ghostsecurity/skills](https://github.com/ghostsecurity/skills) | Apache-2.0 | `audit` (`skills/audit/references/security-review.md`: optional authorized local DAST replay note) |
+| [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) | MIT | `audit` (`skills/audit/references/boundary-verification-playbooks.md` §7: Attack-Surface Coverage Ledger pattern) |
+| [anthropics/defending-code-reference-harness](https://github.com/anthropics/defending-code-reference-harness) | Apache-2.0 | `audit` (`skills/audit/references/boundary-verification-playbooks.md` §8: conditional Hunter -> Fresh-Context Skeptic/Verifier protocol) |
+| [codexstar69/bug-hunter](https://github.com/codexstar69/bug-hunter) | MIT | `audit` (`skills/audit/references/boundary-verification-playbooks.md` §8: independent adversarial disproof tie-breaker pattern) |
+| [pbakaus/impeccable](https://github.com/pbakaus/impeccable) | Apache-2.0 | `ADR-0024` clean-room pattern inspiration only (Pass 8 token-budget audit gate, UI Stop-gate pre-edit baseline diffing, 2-tier static UI rules & `DESIGN.md` token-drift linting, rendered pixel-contrast checks, `ui-refinery` playbooks, and build-time degraded Porter subagents; zero vendored Apache-2.0 source; excluded from standalone MIT `ui-refinery` plugin catalog) |
 
 ## miqdadbadjuber/anti-slop (MIT)
 
@@ -705,3 +713,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## ADR-0023 Security & Audit Pattern References (MIT / Apache-2.0)
+
+Plumbwork `v3.3.0` (`docs/adr/0023-skill-bundle-taint-audit-shell-safety-and-coverage-ledgers.md`) implements clean-room stdlib Python rules and audit checklists inspired by concepts from the permissive MIT and Apache-2.0 repositories listed above (`NVIDIA/SkillSpector` Apache-2.0, `kenryu42/cc-safety-net` MIT, `AgriciDaniel/pya` MIT, `ghostsecurity/skills` Apache-2.0, `cloudflare/security-audit-skill` MIT, `anthropics/defending-code-reference-harness` Apache-2.0, and `codexstar69/bug-hunter` MIT). No verbatim source code or CC BY-SA material is vendored; see the full Apache License 2.0 text in the `azrtydxb/procoder` / `anthropics/claude-plugins-official` sections above and the standard MIT License terms reproduced in this file.
+
+## ADR-0024 Clean-Room Pattern Inspiration Reference (Apache-2.0)
+
+Plumbwork `v3.3.0` (`docs/adr/0024-token-budgets-ui-baseline-gates-design-drift-and-degraded-porter.md`) implements clean-room stdlib Python gates, checklists, and Porter degradation patterns inspired conceptually by `pbakaus/impeccable` (Apache-2.0). No Apache-2.0 source code, Rust/WASM binaries, or upstream prose is copied or vendored, and `pbakaus/impeccable` is strictly excluded from `PLUGIN_CATALOG["ui-refinery"].third_party_upstreams`. See the full Apache License 2.0 text in the `azrtydxb/procoder` / `anthropics/claude-plugins-official` sections above.

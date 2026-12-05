@@ -23,7 +23,9 @@ from porter.emitters.common import (
     inject_standalone_agent_baseline,
     plan_support_tree,
     plan_templates,
+    sanitized_body,
     support_executables,
+    validate_export_slug,
 )
 from porter.frontmatter import FrontmatterError, parse_frontmatter
 from porter.models import UniversalManifest
@@ -180,13 +182,15 @@ class ClaudeEmitter:
         plan, links = plan_support_tree(manifest, output_dir / cls.SKILLS_DIR, output_dir / cls.AGENTS_DIR)
         plan.update(plan_templates(manifest, output_dir))
         for agent in manifest.agents:
-            name = agent.get("name")
-            if name:
-                plan[output_dir / cls.NATIVE_AGENTS_DIR / f"{name}.md"] = native_agent(
-                    agent.get("raw", ""), target=cls.TARGET
-                )
+            raw_name = agent.get("name")
+            if raw_name is None or raw_name == "":
+                continue
+            name = validate_export_slug(raw_name, kind="agent")
+            plan[output_dir / cls.NATIVE_AGENTS_DIR / f"{name}.md"] = native_agent(
+                agent.get("raw", ""), target=cls.TARGET
+            )
         const = ConstitutionalSanitizer.sanitize_for_export(manifest.constitution.get("raw", ""), target=cls.TARGET)
-        design = ConstitutionalSanitizer.sanitize_for_export(manifest.design_contract.get("raw", ""), target=cls.TARGET)
+        design = sanitized_body(manifest.design_contract.get("raw", ""), cls.TARGET)
         plan[output_dir / "CLAUDE.md"] = f"""# Claude Code Engineering Guidelines
 
 > Exported from Plumbwork v{manifest.version}. Skills live in `{cls.SKILLS_DIR}/`,
@@ -206,7 +210,7 @@ class ClaudeEmitter:
 
 ---
 
-{index_section(manifest, cls.SKILLS_DIR, cls.NATIVE_AGENTS_DIR)}
+{index_section(manifest, cls.SKILLS_DIR, cls.NATIVE_AGENTS_DIR, target=cls.TARGET)}
 """
         return plan, links
 

@@ -45,36 +45,6 @@
   "skills_audit_interval_hours": 72,
   "status": "synchronized",
   "tracked_repositories": {
-    "anti-slop": {
-      "repo": "miqdadbadjuber/anti-slop",
-      "branch": "main",
-      "last_synced_commit": "6437589",
-      "target_skills": [
-        "ui-refinery"
-      ]
-    },
-    "everything-claude-code": {
-      "repo": "affaan-m/everything-claude-code",
-      "branch": "main",
-      "last_synced_commit": "4adeee6",
-      "target_skills": [
-        "database-migrations",
-        "skills/harness/references/adr.md",
-        "skills/audit/references/security-review.md",
-        "agents/build-error-resolver.md"
-      ]
-    },
-    "mattpocock-skills": {
-      "repo": "mattpocock/skills",
-      "branch": "main",
-      "last_synced_commit": "e4d08bb",
-      "target_skills": [
-        "deep-grill",
-        "diagnosing-bugs",
-        "skills/harness/references/test-design.md",
-        "retro"
-      ]
-    },
     "rea": {
       "repo": "morluto/rea",
       "branch": "main",
@@ -92,17 +62,6 @@
       "target_skills": [
         "rustify",
         "rust-harden"
-      ]
-    },
-    "100x-engineer-skill": {
-      "repo": "DeadInternetStudios/100x-engineer-skill",
-      "branch": "main",
-      "track": "release",
-      "last_synced_commit": "v0.1.5",
-      "target_skills": [
-        "skills/harness/references/test-design.md",
-        "ui-refinery",
-        "skills/harness/references/multi-agent-orchestration.md"
       ]
     },
     "safe-anything": {

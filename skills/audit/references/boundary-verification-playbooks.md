@@ -1,6 +1,6 @@
 # Security Boundary & Negative Verification Playbooks
 
-This document details the six core verification vectors used to audit boundary security across software architectures, protocols, and data contracts. It provides mechanisms of failure and required **Negative Test Case** templates demanded during `/audit --boundary` (or `/audit --resilience`) inspections.
+This document details the six core verification vectors used to audit boundary security across software architectures, protocols, and data contracts, along with the structured **Attack-Surface Coverage Ledger (§7)** and **Conditional Independent Hunter → Fresh-Context Skeptic/Verifier Protocol (§8)** demanded during `/audit --boundary` (or `/audit --resilience` / `/audit --full`) inspections.
 
 ---
 
@@ -151,3 +151,34 @@ Content-Type: application/json
 --> Expected Secure Response: 400 Bad Request (Invalid filename / Path traversal blocked).
 --> Defective Response: File written to parent configuration directory with 200 OK.
 ```
+
+---
+
+## 7. Attack-Surface Coverage Ledger (`cloudflare/security-audit-skill` & `anthropics/defending-code-reference-harness` Pattern)
+
+To eliminate unverified "checked and safe" claims, every `/audit --boundary` and `/audit --full` report MUST include an explicit **Attack-Surface Coverage Ledger** accounting for each enumerated trust-boundary unit (route group, auth/session layer, parser, IPC/MCP handler, storage/migration boundary, or background worker):
+
+```markdown
+### Attack-Surface Coverage Ledger
+| Unit / Surface | Trust Boundary | Entry Points | Status | Evidence / Reason |
+| :--- | :--- | :--- | :--- | :--- |
+| `src/auth/` | Unauthenticated -> Session | `POST /login`, `POST /refresh` | `AUDITED` | Checked JWT alg, rotation, rate limit (`src/auth/jwt.ts:L18-L94`) |
+| `src/webhooks/` | External -> Internal | `POST /hooks/stripe` | `SKIPPED` | Outside `--delta` diff; verify HMAC signature separately |
+| `scripts/seed.ts` | Local Dev Only | CLI | `OUT-OF-SCOPE` | Not shipped in production build |
+```
+
+* **Honest Accounting Rule (`GEMINI.md` Rule 8):** Never summarize a repository or subsystem as secure while any exposed trust-boundary unit remains `SKIPPED`; carry every `SKIPPED` surface explicitly into the report's **Verification Gap** declaration.
+
+---
+
+## 8. Conditional Independent Hunter → Fresh-Context Skeptic/Verifier Protocol (`cloudflare/security-audit-skill` & `codexstar69/bug-hunter` Pattern)
+
+When a `/audit --boundary` or `/audit --full` engagement produces `CRITICAL` or `HIGH` candidates on targets exceeding `~150 KB` or touching auth, billing, storage, cryptography, or security-core subsystems, enforce two-stage adversarial disproof before emitting the final `Audit Ledger`:
+
+1. **Phase A (Coverage-Led Hunter):** Enumerates the §7 Attack-Surface Coverage Ledger and records each `CRITICAL`/`HIGH` candidate with **raw coordinates only**: `file:line`, crossed trust boundary, and reproducible Negative Test Case (zero prose advocacy).
+2. **Phase B (Fresh-Context Skeptic/Verifier):** Dispatches a separate isolated read-only auditor subagent (`security-boundary-verifier` or `spec-consistency-auditor`) that receives **only** the raw candidate coordinate, Negative Test Case claim, and bounded source slices (never the Hunter's reasoning or severity verdict). Its explicit mandate is to **disprove** exploitability by checking upstream middleware, caller allowlists (`MC-06`), ORM/framework escaping, and auth guards.
+3. **3-State Tie-Breaker Resolution:**
+   * **`CONFIRMED`:** Skeptic reproduces or fails to disprove the exploit path with concrete code evidence → retains `CRITICAL`/`HIGH` in the final `Audit Ledger`.
+   * **`DISPROVED`:** Skeptic cites a verified upstream control (`file:line`) that neutralizes the Negative Test Case → drop the finding or downgrade to `[INFO]` (defense-in-depth note).
+   * **`INCONCLUSIVE`:** Reachability depends on uninspected deployment controls (reverse proxy, WAF, IAM, external secrets manager) → record as `[OPEN QUESTION]` (`MEDIUM` or `INFO`) and require empirical negative-test execution by the lead agent or operator confirmation before elevating.
+4. **Strict Read-Only Separation:** Neither Hunter nor Skeptic modifies or auto-patches code; confirmed defects hand off to `harness` or `diagnosing-bugs` in a separate implementation step.

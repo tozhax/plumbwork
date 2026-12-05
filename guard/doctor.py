@@ -15,6 +15,8 @@ import os
 import re
 import shutil
 import stat
+import tempfile
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -31,7 +33,15 @@ from guard.environment import (
 )
 from guard.integrity import FileIntegrityMonitor, IntegrityReport
 from guard.notifier import load_settings
-from guard.paths import data_dir, move_aside, read_json, read_regular_file_nofollow, state_dir, windows_launcher_dir
+from guard.paths import (
+    config_dir,
+    data_dir,
+    move_aside,
+    read_json,
+    read_regular_file_nofollow,
+    state_dir,
+    windows_launcher_dir,
+)
 from guard.plugins import HARNESS_PLUGIN_NAMES
 
 
@@ -1279,6 +1289,494 @@ def _check_legacy_residue(root: Path, warnings: List[str]) -> None:
         warnings.append(f"Could not inspect legacy skills directory {skills_parent} ({exc}).")
 
 
+_MAX_PROJECT_DESIGN_BYTES = 256 * 1024
+_DESIGN_STALE_DEFAULT_DAYS = 14
+_DESIGN_SCAN_MAX_FILES = 50
+_DESIGN_SCAN_MAX_DIRS = 200
+_DESIGN_SCAN_MAX_CANDIDATES = 200
+_DESIGN_SCAN_MAX_DEPTH = 5
+_DESIGN_SCAN_SKIP_DIRS = frozenset({
+    "node_modules",
+    "dist",
+    "build",
+    "coverage",
+    "__pycache__",
+    "venv",
+    "target",
+    "vendor",
+    "tests",
+    "test",
+    "__tests__",
+    "fixtures",
+    "templates",
+})
+_DESIGN_TOKEN_FILENAMES = frozenset({
+    "tailwind.config.js",
+    "tailwind.config.ts",
+    "tailwind.config.mjs",
+    "tailwind.config.cjs",
+    "tokens.json",
+    "design-tokens.json",
+})
+_DESIGN_HEX_RE = re.compile(r"(?<![0-9A-Fa-f])#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})\b")
+_DESIGN_UNQUOTED_FM_HASH_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*:\s*(#[^\r\n]*)")
+_DESIGN_NEG_HEADING_RE = re.compile(r"(?i)\b(?:don'?ts?|do not|avoid|never|anti-?patterns?|forbidden|banned|deprecated|wrong)\b")
+_DESIGN_NEG_INLINE_RE = re.compile(r"(?i)\b(?:never|avoid|forbid\w*|banned|ban|prohibit\w*|instead of|rather than|not)\b")
+_CSS_CUSTOM_PROP_RE = re.compile(r"(?::root|@theme|(?<![a-z0-9-])--[a-z0-9][a-z0-9-]{0,127}[ \t]*:)", re.IGNORECASE)
+_NEUTRAL_BW_HEXES = frozenset({"#000000", "#ffffff"})
+
+
+def _normalize_hex_colors(text: str) -> set[str]:
+    out: set[str] = set()
+    for m in _DESIGN_HEX_RE.finditer(text):
+        h = m.group(1).lower()
+        if len(h) == 3:
+            h = "".join(c * 2 for c in h)
+        norm = f"#{h}"
+        if norm not in _NEUTRAL_BW_HEXES:
+            out.add(norm)
+    return out
+
+
+def _strip_yaml_inline_comment(val: str) -> Tuple[str, bool]:
+    """Strips inline `# comment` outside quotes and returns `(cleaned, has_unterminated_quote)`."""
+    quote: Optional[str] = None
+    stripped = val.strip()
+    for idx, ch in enumerate(stripped):
+        if quote is not None:
+            if ch == quote and (idx == 0 or stripped[idx - 1] != "\\"):
+                quote = None
+        elif ch in ("\"", "'"):
+            quote = ch
+        elif ch == "#" and (idx == 0 or stripped[idx - 1].isspace()):
+            stripped = stripped[:idx].strip()
+            break
+    return stripped, (quote is not None)
+
+
+def _find_symlink_in_workspace_path(ws_root: Path) -> Optional[Path]:
+    """Detects leaf or non-system ancestor symlinks (preserving OS temp aliases like macOS /var -> /private/var)."""
+    abs_ws = Path(os.path.abspath(ws_root))
+    if os.path.islink(abs_ws):
+        return abs_ws
+    stop_roots = {
+        Path(os.path.abspath(os.sep)),
+        Path("/tmp"),
+        Path("/var"),
+        Path("/private"),
+        Path("/private/tmp"),
+        Path("/private/var"),
+        Path(os.path.abspath(tempfile.gettempdir())),
+    }
+    anc = abs_ws.parent
+    while anc not in stop_roots and anc.parent != anc:
+        if os.path.islink(anc):
+            return anc
+        anc = anc.parent
+    return None
+
+
+def _is_global_config_overlap(ws_resolved: Path) -> bool:
+    """True if ws_resolved equals, lies inside, or is an ancestor of global config_dir() or ~/.gemini/config."""
+    global_roots: List[Path] = []
+    for cand in (config_dir(), Path.home() / ".gemini" / "config"):
+        try:
+            global_roots.append(cand.resolve())
+        except OSError:
+            continue
+    for gr in global_roots:
+        if ws_resolved == gr or ws_resolved.is_relative_to(gr) or gr.is_relative_to(ws_resolved):
+            return True
+    return False
+
+
+def check_project_design_staleness(
+    ws_root: Path,
+    warnings: List[str],
+    *,
+    stale_days: int = _DESIGN_STALE_DEFAULT_DAYS,
+) -> None:
+    """
+    Checks a non-global project workspace's `DESIGN.md` for malformed frontmatter, palette drift,
+    or staleness relative to active style/token files. Strictly skips global `~/.gemini/config/`
+    (including subdirs and parent) and enforces `dir_fd` / `read_regular_file_nofollow` with `<= 256 KiB`.
+    """
+    sym_hit = _find_symlink_in_workspace_path(ws_root)
+    if sym_hit is not None:
+        warnings.append(
+            f"Refusing symlinked workspace path {sym_hit} while inspecting {ws_root}; skipped DESIGN.md staleness check."
+        )
+        return
+
+    try:
+        ws_resolved = ws_root.resolve()
+    except OSError as exc:
+        warnings.append(f"Could not resolve workspace root {ws_root} ({exc}); skipped DESIGN.md staleness check.")
+        return
+
+    if _is_global_config_overlap(ws_resolved):
+        return
+
+    use_dir_fd = (
+        os.name != "nt"
+        and hasattr(os, "O_DIRECTORY")
+        and hasattr(os, "O_NOFOLLOW")
+        and os.open in getattr(os, "supports_dir_fd", ())
+    )
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+
+    ws_fd: Optional[int] = None
+    if use_dir_fd:
+        try:
+            ws_fd = os.open(os.fspath(ws_root), dir_flags)
+        except FileNotFoundError:
+            return
+        except NotADirectoryError:
+            warnings.append(f"Workspace root {ws_root} is not a directory; skipped DESIGN.md staleness check.")
+            return
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                warnings.append(f"Workspace root {ws_root} is a symlink; skipped DESIGN.md staleness check.")
+            else:
+                warnings.append(f"Could not open workspace root {ws_root} ({exc}); skipped DESIGN.md staleness check.")
+            return
+    else:
+        try:
+            if not os.path.lexists(ws_root):
+                return
+            if not ws_root.is_dir():
+                warnings.append(f"Workspace root {ws_root} is not a directory; skipped DESIGN.md staleness check.")
+                return
+        except OSError as exc:
+            warnings.append(f"Could not inspect workspace root {ws_root} ({exc}); skipped DESIGN.md staleness check.")
+            return
+
+    design_path = ws_root / "DESIGN.md"
+    try:
+        if ws_fd is not None:
+            status, raw_bytes, detail = read_regular_file_nofollow(
+                Path("DESIGN.md"), max_bytes=_MAX_PROJECT_DESIGN_BYTES, dir_fd=ws_fd
+            )
+        else:
+            status, raw_bytes, detail = read_regular_file_nofollow(design_path, max_bytes=_MAX_PROJECT_DESIGN_BYTES)
+        if status == "missing":
+            return
+        if status == "symlink":
+            warnings.append(f"Project DESIGN.md {design_path} is a symlink; refusing to follow it during staleness check.")
+            return
+        if status == "not_regular":
+            warnings.append(f"Project DESIGN.md {design_path} is not a regular file; skipped staleness check.")
+            return
+        if status == "oversized":
+            warnings.append(
+                f"Project DESIGN.md {design_path} exceeds 256 KiB size limit ({detail}); skipped staleness check."
+            )
+            return
+        if status != "ok" or raw_bytes is None:
+            warnings.append(f"Could not read project DESIGN.md {design_path} ({detail}).")
+            return
+
+        try:
+            design_text = raw_bytes.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            warnings.append(f"Project DESIGN.md {design_path} is not valid UTF-8 ({exc}).")
+            return
+
+        if not design_text.strip():
+            warnings.append(f"Project DESIGN.md {design_path} is empty; populate design tokens or remove the empty file.")
+            return
+
+        try:
+            if ws_fd is not None:
+                design_mtime = os.stat("DESIGN.md", dir_fd=ws_fd, follow_symlinks=False).st_mtime
+            else:
+                design_mtime = os.lstat(design_path).st_mtime
+        except OSError as exc:
+            warnings.append(f"Could not stat project DESIGN.md {design_path} ({exc}); mtime staleness check degraded.")
+            design_mtime = 0.0
+
+        # Single-pass BOM strip, optional frontmatter validation, and affirmative hex extraction
+        src = design_text[1:] if design_text.startswith("\ufeff") else design_text
+        body = src
+        design_hexes: set[str] = set()
+        if re.match(r"^---[ \t]*(?:\r?\n|\Z)", src):
+            m_fm = re.match(r"^---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", src, re.DOTALL)
+            if not m_fm:
+                warnings.append(
+                    f"Project DESIGN.md {design_path} has malformed YAML frontmatter (missing closing '---')."
+                )
+            else:
+                fm_block = m_fm.group(1)
+                body = src[m_fm.end():]
+                unquoted_keys: List[str] = []
+                fm_syntax_errs: List[str] = []
+                seen_top_keys: set[str] = set()
+                seen_nested_keys: set[str] = set()
+                in_colors = False
+                for lno, fm_line in enumerate(fm_block.splitlines(), start=2):
+                    stripped = fm_line.strip()
+                    if not stripped or stripped.startswith("#"):
+                        continue
+                    indent_part = fm_line[: len(fm_line) - len(fm_line.lstrip())]
+                    if "\t" in indent_part:
+                        fm_syntax_errs.append(f"line {lno}: tab indentation")
+                        continue
+                    if stripped.startswith("- "):
+                        continue
+                    m_unq = _DESIGN_UNQUOTED_FM_HASH_RE.match(fm_line)
+                    if m_unq:
+                        unquoted_keys.append(f"{m_unq.group(1)}: {m_unq.group(2).strip()}")
+                    if ":" not in stripped:
+                        fm_syntax_errs.append(f"line {lno}: expected 'key: value'")
+                        continue
+                    k_raw, v_raw = stripped.split(":", 1)
+                    k_clean = k_raw.strip().strip("\"'")
+                    v_clean, bad_quote = _strip_yaml_inline_comment(v_raw)
+                    if bad_quote:
+                        fm_syntax_errs.append(f"line {lno}: unterminated quote")
+                    if not fm_line[0].isspace():
+                        if k_clean in seen_top_keys:
+                            fm_syntax_errs.append(f"line {lno}: duplicate key '{k_clean}'")
+                        seen_top_keys.add(k_clean)
+                        seen_nested_keys = set()
+                        in_colors = k_clean == "colors"
+                    else:
+                        if k_clean in seen_nested_keys:
+                            fm_syntax_errs.append(f"line {lno}: duplicate nested key '{k_clean}'")
+                        seen_nested_keys.add(k_clean)
+                        if in_colors and v_clean:
+                            design_hexes.update(_normalize_hex_colors(v_clean))
+                if unquoted_keys:
+                    sample = ", ".join(unquoted_keys[:3])
+                    warnings.append(
+                        f"Project DESIGN.md {design_path} YAML frontmatter contains unquoted hex/comment value(s) ({sample}); "
+                        "double-quote hex strings so YAML parsers do not treat '#' as a comment."
+                    )
+                if fm_syntax_errs:
+                    warnings.append(
+                        f"Project DESIGN.md {design_path} has malformed YAML frontmatter ({'; '.join(fm_syntax_errs[:3])})."
+                    )
+
+        in_fence = False
+        in_neg_section = False
+        for raw_line in body.splitlines():
+            s_line = raw_line.strip()
+            if s_line.startswith(("```", "~~~")):
+                in_fence = not in_fence
+                continue
+            if in_fence or not s_line:
+                continue
+            m_head = re.match(r"^#{1,6}\s+(.+)$", s_line)
+            if m_head:
+                in_neg_section = bool(_DESIGN_NEG_HEADING_RE.search(m_head.group(1)))
+                continue
+            if in_neg_section:
+                continue
+            m_neg = _DESIGN_NEG_INLINE_RE.search(s_line)
+            aff = s_line[: m_neg.start()] if m_neg else s_line
+            if aff:
+                design_hexes.update(_normalize_hex_colors(aff))
+
+        project_hexes: set[str] = set()
+        newest_stale_token: Optional[Tuple[float, str, int]] = None
+        scanned = 0
+        attempted = 0
+        visited_dirs = 0
+        read_issue_count = 0
+        walk_error_count = 0
+        stale_threshold_sec = max(1, int(stale_days)) * 86400.0
+        cfg_resolved_roots = set()
+        for gr_cand in (config_dir(), Path.home() / ".gemini" / "config"):
+            try:
+                cfg_resolved_roots.add(gr_cand.resolve())
+            except OSError:
+                continue
+
+        def _record_walk_issue(msg: str) -> None:
+            nonlocal walk_error_count
+            walk_error_count += 1
+            if walk_error_count <= 3:
+                warnings.append(msg)
+
+        def _process_candidate_file(
+            cur_rel: str,
+            fname: str,
+            cur_fd: Optional[int],
+            cur_path: Path,
+        ) -> None:
+            nonlocal scanned, attempted, newest_stale_token, read_issue_count
+            low = fname.lower()
+            is_cfg = low in _DESIGN_TOKEN_FILENAMES
+            is_css = low.endswith(".css")
+            if not (is_css or is_cfg):
+                return
+            attempted += 1
+            if cur_fd is not None:
+                f_status, f_bytes, f_detail = read_regular_file_nofollow(
+                    Path(fname), max_bytes=_MAX_PROJECT_DESIGN_BYTES, dir_fd=cur_fd
+                )
+            else:
+                f_status, f_bytes, f_detail = read_regular_file_nofollow(
+                    cur_path / fname, max_bytes=_MAX_PROJECT_DESIGN_BYTES
+                )
+            rel_name = f"{cur_rel}/{fname}" if cur_rel else fname
+            if f_status in ("symlink", "missing", "not_regular"):
+                return
+            if f_status == "oversized":
+                read_issue_count += 1
+                if read_issue_count <= 3:
+                    warnings.append(
+                        f"Project style/token file '{rel_name}' in {ws_root} exceeds 256 KiB ({f_detail}); skipped during DESIGN.md staleness check."
+                    )
+                return
+            if f_status != "ok" or f_bytes is None:
+                read_issue_count += 1
+                if read_issue_count <= 3:
+                    warnings.append(
+                        f"Could not read project style/token file '{rel_name}' in {ws_root} ({f_detail}); DESIGN.md staleness check may be incomplete."
+                    )
+                return
+            scanned += 1
+            f_text = f_bytes.decode("utf-8", errors="ignore")
+            f_hexes = _normalize_hex_colors(f_text)
+            project_hexes.update(f_hexes)
+            is_token_file = is_cfg or bool(_CSS_CUSTOM_PROP_RE.search(f_text))
+            if is_token_file and design_mtime > 0 and f_hexes:
+                unmatched = f_hexes - design_hexes
+                if unmatched:
+                    try:
+                        if cur_fd is not None:
+                            f_mtime = os.stat(fname, dir_fd=cur_fd, follow_symlinks=False).st_mtime
+                        else:
+                            f_mtime = os.lstat(cur_path / fname).st_mtime
+                    except OSError as exc:
+                        read_issue_count += 1
+                        if read_issue_count <= 3:
+                            warnings.append(f"Could not stat project token file '{rel_name}' in {ws_root} ({exc}).")
+                        return
+                    delta_sec = f_mtime - design_mtime
+                    if delta_sec >= stale_threshold_sec:
+                        if newest_stale_token is None or delta_sec > newest_stale_token[0]:
+                            newest_stale_token = (delta_sec, rel_name, len(unmatched))
+
+        # Bounded BFS anchored via dir_fd on POSIX (zero intermediate-dir TOCTOU) and lstat fallback on Windows
+        queue: deque[Tuple[str, Path, Optional[int], int]] = deque([("", ws_root, ws_fd, 0)])
+        try:
+            while queue and scanned < _DESIGN_SCAN_MAX_FILES and attempted < _DESIGN_SCAN_MAX_CANDIDATES:
+                cur_rel, cur_path, cur_fd, depth = queue.popleft()
+                try:
+                    visited_dirs += 1
+                    if visited_dirs > _DESIGN_SCAN_MAX_DIRS:
+                        break
+                    try:
+                        entries = sorted(os.listdir(cur_fd)) if cur_fd is not None else sorted(os.listdir(cur_path))
+                    except OSError as exc:
+                        _record_walk_issue(
+                            f"Could not list directory '{cur_rel or '.'}' in {ws_root} during DESIGN.md staleness scan ({exc})."
+                        )
+                        continue
+
+                    # Prioritize dedicated token configs before general .css files
+                    token_files: List[str] = []
+                    css_files: List[str] = []
+                    sub_dirs: List[str] = []
+                    for entry_name in entries:
+                        low = entry_name.lower()
+                        if low in _DESIGN_TOKEN_FILENAMES:
+                            token_files.append(entry_name)
+                        elif low.endswith(".css"):
+                            css_files.append(entry_name)
+                        elif depth < _DESIGN_SCAN_MAX_DEPTH and not entry_name.startswith(".") and entry_name not in _DESIGN_SCAN_SKIP_DIRS:
+                            sub_dirs.append(entry_name)
+
+                    for fname in token_files + css_files:
+                        if scanned >= _DESIGN_SCAN_MAX_FILES or attempted >= _DESIGN_SCAN_MAX_CANDIDATES:
+                            break
+                        _process_candidate_file(cur_rel, fname, cur_fd, cur_path)
+
+                    if scanned < _DESIGN_SCAN_MAX_FILES and attempted < _DESIGN_SCAN_MAX_CANDIDATES:
+                        for dname in sub_dirs:
+                            if visited_dirs + len(queue) >= _DESIGN_SCAN_MAX_DIRS:
+                                break
+                            sub_path = cur_path / dname
+                            sub_rel = f"{cur_rel}/{dname}" if cur_rel else dname
+                            try:
+                                st_sub = (
+                                    os.stat(dname, dir_fd=cur_fd, follow_symlinks=False)
+                                    if cur_fd is not None
+                                    else os.lstat(sub_path)
+                                )
+                            except OSError as exc:
+                                if exc.errno != errno.ELOOP:
+                                    _record_walk_issue(
+                                        f"Could not stat directory '{sub_rel}' in {ws_root} during DESIGN.md staleness scan ({exc})."
+                                    )
+                                continue
+                            if stat.S_ISLNK(st_sub.st_mode) or not stat.S_ISDIR(st_sub.st_mode):
+                                continue
+                            try:
+                                if sub_path.resolve() in cfg_resolved_roots:
+                                    continue
+                            except OSError as exc:
+                                if exc.errno != errno.ELOOP:
+                                    _record_walk_issue(
+                                        f"Could not resolve directory '{sub_rel}' in {ws_root} during DESIGN.md staleness scan ({exc})."
+                                    )
+                                continue
+                            if cur_fd is not None:
+                                try:
+                                    sub_fd = os.open(dname, dir_flags, dir_fd=cur_fd)
+                                except OSError as exc:
+                                    if exc.errno != errno.ELOOP:
+                                        _record_walk_issue(
+                                            f"Could not inspect directory '{sub_rel}' in {ws_root} during DESIGN.md staleness scan ({exc})."
+                                        )
+                                    continue
+                                queue.append((sub_rel, sub_path, sub_fd, depth + 1))
+                            else:
+                                queue.append((sub_rel, sub_path, None, depth + 1))
+                finally:
+                    if cur_fd is not None and cur_fd != ws_fd:
+                        try:
+                            os.close(cur_fd)
+                        except OSError:
+                            pass
+        finally:
+            while queue:
+                _, _, rem_fd, _ = queue.popleft()
+                if rem_fd is not None and rem_fd != ws_fd:
+                    try:
+                        os.close(rem_fd)
+                    except OSError:
+                        pass
+
+        palette_warned = False
+        if len(design_hexes) >= 2 and len(project_hexes) >= 2:
+            overlap = design_hexes & project_hexes
+            if len(overlap) == 0 or (
+                len(design_hexes) >= 3 and len(project_hexes) >= 3 and (len(overlap) / len(design_hexes)) < 0.20
+            ):
+                palette_warned = True
+                warnings.append(
+                    f"Project DESIGN.md ({design_path}) appears stale: declared palette ({len(overlap)}/{len(design_hexes)} "
+                    f"color(s)) diverges from active style/token files in {ws_root}. Refresh DESIGN.md to match current tokens."
+                )
+
+        if not palette_warned and newest_stale_token is not None:
+            delta_sec, rel_name, new_count = newest_stale_token
+            age_days = max(1, int(delta_sec // 86400))
+            warnings.append(
+                f"Project DESIGN.md ({design_path}) is stale by {age_days} day(s) relative to newer token file "
+                f"'{rel_name}' ({new_count} unreflected color token(s)); update DESIGN.md."
+            )
+    finally:
+        if ws_fd is not None:
+            try:
+                os.close(ws_fd)
+            except OSError:
+                pass
+
+
 def _check_workspace_hooks_collision(ws_root: Path, warnings: List[str]) -> None:
     """Warns if `<ws_root>/.agents/hooks.json` defines or overrides `harness-gate` or `upstream-watchdog`."""
     for rel_ws_hooks in (".agents/hooks.json", ".agent/hooks.json", "_agents/hooks.json", "_agent/hooks.json"):
@@ -1337,6 +1835,7 @@ def diagnose(env: AgentEnvironment, registry: EnvironmentRegistry, sentinel_acti
         else:
             _check_workspace_hooks_collision(root, warnings)
             _check_mcp_and_agent_configs(root, warnings, is_global=False)
+            check_project_design_staleness(Path(env.root_path).expanduser(), warnings)
 
     if result.issues:
         warnings.append(f"Governance scope is not fully write-protected ({len(result.issues)} issue(s)); first: {result.issues[0]}")
@@ -1403,6 +1902,7 @@ def diagnose(env: AgentEnvironment, registry: EnvironmentRegistry, sentinel_acti
             else:
                 _check_workspace_hooks_collision(other_root, warnings)
                 _check_mcp_and_agent_configs(other_root, warnings, is_global=False)
+                check_project_design_staleness(Path(other.root_path).expanduser(), warnings)
         if missing_ws:
             warnings.append(
                 f"Registered environment(s) point to missing workspace directories: {', '.join(missing_ws)} "

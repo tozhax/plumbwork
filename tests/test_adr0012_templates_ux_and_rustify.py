@@ -385,7 +385,7 @@ class TestAdr0012RestrictedModelAllowlistSeam(_TempCase):
         self.assertEqual(fallback.get("approved_customization_models"), seed.get("approved_customization_models"))
         self.assertEqual(fallback.get("known_placeholder_models"), seed.get("known_placeholder_models"))
         self.assertEqual(fallback.get("tracked_repositories"), seed.get("tracked_repositories"))
-        self.assertEqual(len(seed.get("tracked_repositories", {})), 9)
+        self.assertEqual(len(seed.get("tracked_repositories", {})), 5)
 
     def test_pre_tool_use_enforces_neon_xhigh_and_carbon_high_only(self) -> None:
         seed_dest = self.fake_cfg / "skills" / "upstream-auditor"
@@ -505,7 +505,7 @@ class TestAdr0012RestrictedModelAllowlistSeam(_TempCase):
             (REPO_ROOT / "skills" / "upstream-auditor" / "upstream_state.seed.json").read_text(encoding="utf-8")
         )
         eight_repos = {k: v for k, v in seed["tracked_repositories"].items() if k != "rust-anything"}
-        self.assertEqual(len(eight_repos), 8)
+        self.assertEqual(len(eight_repos), 4)
 
         legacy_templates = [
             (
@@ -829,18 +829,26 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
         shipped_digest = compute_seed_digest(seed)
 
         # Build a state already stamped with guard.upstream.compute_seed_digest(seed) and a newer local
-        # commit on anti-slop; check_skills.sh must produce the identical digest (not overwrite anti-slop)
-        # while verifying UP TO DATE, UPDATE FOUND, prefix non-match (v2.1 vs v2.1.0), and INVALID TAG.
+        # ref on active seed repo unslop-anything plus a custom commit-tracked repo; check_skills.sh must
+        # produce the identical digest (not overwrite unslop-anything) while verifying UP TO DATE,
+        # UPDATE FOUND, prefix non-match (v2.1 vs v2.1.0), and INVALID TAG.
         state_file = self.tmp / "check_skills_state.json"
         state_payload = {
             "_reconciled_seed_digest": shipped_digest,
             "last_audit_timestamp": seed["last_audit_timestamp"],
             "tracked_repositories": {
-                "anti-slop": {
-                    "repo": "miqdadbadjuber/anti-slop",
+                "unslop-anything": {
+                    "repo": "erkamyaman/unslop-anything",
+                    "branch": "main",
+                    "track": "release",
+                    "last_synced_commit": "v9.9.9",
+                    "target_skills": ["ui-refinery"],
+                },
+                "custom-commits": {
+                    "repo": "acme/custom-commits",
                     "branch": "main",
                     "last_synced_commit": "9999999",
-                    "target_skills": ["antislop"],
+                    "target_skills": ["custom"],
                 },
                 "rust-anything": {
                     "repo": "erkamyaman/rust-anything",
@@ -879,7 +887,9 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
         (shim_dir / "sitecustomize.py").write_text(
             "import json, sys, types\n"
             "def _fake_fetch(url, **_kw):\n"
-            "    if '/miqdadbadjuber/anti-slop/' in url:\n"
+            "    if '/erkamyaman/unslop-anything/releases/latest' in url:\n"
+            "        return json.dumps({'tag_name': 'v9.9.9'})\n"
+            "    if '/acme/custom-commits/' in url:\n"
             "        return json.dumps([{'sha': '9999999abcdef0123456789abcdef01234567890'}])\n"
             "    if '/erkamyaman/ra-bad-tag/releases/latest' in url:\n"
             "        return json.dumps({'tag_name': 'v2.1.0;evil'})\n"
@@ -904,8 +914,8 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
                 "PYTHONPATH": str(shim_dir),
             }
         )
-        # 1. Clean run (all valid tags) exits 0, preserves newer local anti-slop SHA 9999999 (digest parity),
-        #    and classifies UP TO DATE, UPDATE FOUND, and prefix non-match (v2.1 vs v2.1.0).
+        # 1. Clean run (all valid tags) exits 0, preserves newer local unslop-anything ref v9.9.9 (digest parity)
+        #    and custom commit-tracked SHA 9999999, and classifies UP TO DATE, UPDATE FOUND, and prefix non-match.
         clean_state_file = self.tmp / "check_skills_clean.json"
         clean_payload = json.loads(json.dumps(state_payload))
         clean_payload["tracked_repositories"].pop("ra-bad-tag")
@@ -922,8 +932,10 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
         )
         self.assertEqual(proc_clean.returncode, 0, proc_clean.stderr + proc_clean.stdout)
         lines_clean = {line.split("|")[0].strip(): line for line in proc_clean.stdout.splitlines() if "|" in line}
-        self.assertIn("9999999", lines_clean["anti-slop"])
-        self.assertIn("UP TO DATE", lines_clean["anti-slop"])
+        self.assertIn("v9.9.9", lines_clean["unslop-anything"])
+        self.assertIn("UP TO DATE", lines_clean["unslop-anything"])
+        self.assertIn("9999999", lines_clean["custom-commits"])
+        self.assertIn("UP TO DATE", lines_clean["custom-commits"])
         self.assertIn("UP TO DATE", lines_clean["rust-anything"])
         self.assertIn("UPDATE FOUND", lines_clean["ra-stale"])
         self.assertIn("UPDATE FOUND", lines_clean["ra-prefix"])

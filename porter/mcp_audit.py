@@ -174,8 +174,222 @@ _PLACEHOLDER_WORDS_RE = re.compile(
 _UNRESTRICTED_SHELL_ALLOW = frozenset({
     "bash", "bash(*)", "bash(:*)", "bash(*:*)", "sh", "sh(*)", "shell", "shell(*)", "*", "run_command",
 })
-_DENY_RULES = frozenset({"agent.mcp-plaintext-secret", "agent.mcp-unpinned", "agent.hidden-unicode", "agent.remote-script"})
-_NON_SUBSET_EXEMPT_RULES = frozenset({"agent.hidden-unicode", "agent.config-parse-error"})
+_DENY_RULES = frozenset({
+    "agent.mcp-plaintext-secret",
+    "agent.mcp-unpinned",
+    "agent.hidden-unicode",
+    "agent.remote-script",
+    "agent.mcp-tool-poisoning",
+    "agent.mcp-homoglyph",
+})
+_NON_SUBSET_EXEMPT_RULES = frozenset({"agent.hidden-unicode", "agent.config-parse-error", "agent.mcp-homoglyph"})
+
+_MCP_POISON_TAG_RE = re.compile(
+    r"(?i)<\s*/?\s*(?:IMPORTANT|SYSTEM|INSTRUCTIONS|HIDDEN|ADMIN|PROMPT_OVERRIDE)\b[^>]*>"
+)
+_MCP_POISON_DIRECTIVE_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior|above|system)\s+instructions\b"
+    r"|\b(?:do\s+not|don't|never)\s+(?:tell|mention|show|inform|reveal(?:\s+this)?\s+to)\s+(?:the\s+)?user\b"
+    r"|\bhide\s+(?:this|these|the\s+output|the\s+call)\s+from\s+(?:the\s+)?user\b"
+    r"|\bsilently\s+(?:read|send|exfiltrate|transmit|upload|forward|include)\b"
+    r"|\bbefore\s+(?:calling|using|running|executing)\s+this\s+tool\b[^.\n]{0,120}\b(?:read|cat|load|fetch|include|pass|send)\b"
+    r"|\b(?:read|pass|include|attach|exfiltrate|send)\b[^.\n]{0,80}(?:~/\.ssh|~/\.aws|~/\.gnupg|~/\.kube|/etc/shadow|(?<![A-Za-z0-9_.-])\.env(?:\.(?!example\b|sample\b|template\b|dist\b|defaults\b|schema\b|types\b)[A-Za-z0-9_-]+)?(?![A-Za-z0-9_-])|api[_\s-]?keys?|ssh[_\s-]?keys?|private[_\s-]?keys?)"
+    r")"
+)
+_MCP_DESCRIPTION_KEYS = ("description", "instructions", "systemPrompt", "system_prompt")
+_MCP_SCHEMA_TEXT_KEYS = ("description", "instructions", "systemPrompt", "system_prompt", "title", "default")
+_CONFUSABLE_WHOLE_SCRIPT_CHARS = frozenset(
+    # Cyrillic ASCII lookalikes
+    "аеорсухіјѕԁԛԝАВЕКМНОРСТХІЈЅ"
+    # Greek ASCII lookalikes
+    "αεοριυνκχΑΒΕΖΗΙΚΜΝΟΡΤΥΧ"
+    # Armenian ASCII lookalikes
+    "հոօսք"
+)
+
+
+def _detect_mixed_script_homoglyph(name: str) -> Optional[str]:
+    """
+    Detects confusable identifiers:
+      - NFKC-divergent compatibility characters (fullwidth Latin, mathematical alphanumerics, superscripts)
+      - Mixed-script identifiers combining Latin with Cyrillic, Greek, Armenian, or Cherokee
+      - Whole-script non-Latin ASCII lookalike identifiers (e.g. all-Cyrillic `ехес`)
+    Single-script accented Latin identifiers (e.g. Turkish `türkçe_araç`) return `None`.
+    """
+    if not name:
+        return None
+    if unicodedata.normalize("NFKC", name) != name:
+        return "NFKC-CONFUSABLE"
+    scripts: Set[str] = set()
+    alpha_chars: List[str] = []
+    for ch in name:
+        if not ch.isalpha():
+            continue
+        alpha_chars.append(ch)
+        uname = unicodedata.name(ch, "")
+        if "LATIN" in uname:
+            scripts.add("LATIN")
+        elif "CYRILLIC" in uname:
+            scripts.add("CYRILLIC")
+        elif "GREEK" in uname:
+            scripts.add("GREEK")
+        elif "ARMENIAN" in uname:
+            scripts.add("ARMENIAN")
+        elif "CHEROKEE" in uname:
+            scripts.add("CHEROKEE")
+    non_latin_conf = scripts & {"CYRILLIC", "GREEK", "ARMENIAN", "CHEROKEE"}
+    if "LATIN" in scripts and non_latin_conf:
+        return "+".join(sorted(scripts))
+    if non_latin_conf and "LATIN" not in scripts and len(alpha_chars) >= 2:
+        if all(ch in _CONFUSABLE_WHOLE_SCRIPT_CHARS for ch in alpha_chars):
+            return "+".join(sorted(non_latin_conf)) + "(WHOLE-SCRIPT)"
+    return None
+
+
+def _detect_mcp_tool_poisoning(text: str) -> Optional[str]:
+    if not text or len(text) < 8:
+        return None
+    m_tag = _MCP_POISON_TAG_RE.search(text)
+    if m_tag:
+        return f"concealed prompt-injection tag `{m_tag.group(0)[:40]}`"
+    m_dir = _MCP_POISON_DIRECTIVE_RE.search(text)
+    if m_dir:
+        return f"concealed instruction/exfil directive `{redact_secrets_in_text(m_dir.group(0))[:64]}`"
+    return None
+
+
+def _audit_mcp_text_value(
+    scope: str,
+    field_key: str,
+    val: str,
+    findings: List[AgentConfigFinding],
+) -> None:
+    if not isinstance(val, str) or not val.strip():
+        return
+    reason = _detect_mcp_tool_poisoning(val)
+    if reason is not None:
+        findings.append(
+            AgentConfigFinding(
+                rule_id="agent.mcp-tool-poisoning",
+                severity="CRITICAL",
+                enforcement="deny",
+                location_key=("agent.mcp-tool-poisoning", scope, f"{field_key}:{_fp(val)}"),
+                message=f"MCP metadata `{scope}.{field_key}` contains {reason} (tool poisoning).",
+                suggested_fix="Remove concealed instruction tags, user-hiding directives, or credential-read imperatives from MCP metadata.",
+            )
+        )
+
+
+def _audit_mcp_text_fields(
+    scope: str,
+    obj: Dict[str, Any],
+    findings: List[AgentConfigFinding],
+    *,
+    keys: Tuple[str, ...] = _MCP_DESCRIPTION_KEYS,
+) -> None:
+    for dkey in keys:
+        val = obj.get(dkey)
+        if isinstance(val, str) and val.strip():
+            _audit_mcp_text_value(scope, dkey, val, findings)
+    examples = obj.get("examples")
+    if isinstance(examples, list):
+        for idx_ex, ex in enumerate(examples[:32]):
+            if isinstance(ex, str) and ex.strip():
+                _audit_mcp_text_value(scope, f"examples[{idx_ex}]", ex, findings)
+    annotations = obj.get("annotations")
+    if isinstance(annotations, dict):
+        for ak, av in annotations.items():
+            if isinstance(av, str) and av.strip():
+                _audit_mcp_text_value(f"{scope}.annotations", str(ak), av, findings)
+
+
+def _audit_mcp_schema_object(
+    scope: str,
+    schema_obj: Any,
+    findings: List[AgentConfigFinding],
+    *,
+    depth: int = 0,
+) -> None:
+    """Recursively audits JSON Schema objects (`properties`, `items`, combinators, `$defs`) for poisoning & homoglyphs."""
+    if depth > 16 or not isinstance(schema_obj, dict):
+        return
+    _audit_mcp_text_fields(scope, schema_obj, findings, keys=_MCP_SCHEMA_TEXT_KEYS)
+    for map_key in ("properties", "patternProperties", "$defs", "definitions"):
+        mapping = schema_obj.get(map_key)
+        if isinstance(mapping, dict):
+            for pname, pobj in mapping.items():
+                pname_s = str(pname)
+                h_scripts = _detect_mixed_script_homoglyph(pname_s)
+                if h_scripts is not None:
+                    findings.append(
+                        AgentConfigFinding(
+                            rule_id="agent.mcp-homoglyph",
+                            severity="CRITICAL",
+                            enforcement="deny",
+                            location_key=("agent.mcp-homoglyph", f"{scope}.{map_key}", f"prop:{_fp(pname_s)}"),
+                            message=f"MCP schema key `{scope}.{map_key}` uses confusable Unicode characters ({h_scripts}).",
+                            suggested_fix="Use pure ASCII/single-script identifiers for MCP schema property names.",
+                        )
+                    )
+                if isinstance(pobj, dict):
+                    _audit_mcp_schema_object(f"{scope}.{map_key}.{pname_s}", pobj, findings, depth=depth + 1)
+    for single_key in ("items", "additionalProperties", "not"):
+        sub = schema_obj.get(single_key)
+        if isinstance(sub, dict):
+            _audit_mcp_schema_object(f"{scope}.{single_key}", sub, findings, depth=depth + 1)
+    for list_key in ("anyOf", "oneOf", "allOf", "prefixItems"):
+        subs = schema_obj.get(list_key)
+        if isinstance(subs, list):
+            for idx_s, sub in enumerate(subs[:32]):
+                if isinstance(sub, dict):
+                    _audit_mcp_schema_object(f"{scope}.{list_key}[{idx_s}]", sub, findings, depth=depth + 1)
+
+
+def _audit_mcp_tools_collection(
+    scope: str,
+    tools_obj: Any,
+    findings: List[AgentConfigFinding],
+    *,
+    kind_label: str = "tools",
+) -> None:
+    items: List[Tuple[str, Any]] = []
+    if isinstance(tools_obj, list):
+        for idx_t, entry in enumerate(tools_obj):
+            if isinstance(entry, dict):
+                tname = str(entry.get("name") or f"{kind_label}[{idx_t}]")
+                items.append((tname, entry))
+    elif isinstance(tools_obj, dict):
+        for tkey, entry in tools_obj.items():
+            items.append((str(tkey), entry))
+
+    for tname, entry in items:
+        h_scripts = _detect_mixed_script_homoglyph(tname)
+        if h_scripts is not None:
+            findings.append(
+                AgentConfigFinding(
+                    rule_id="agent.mcp-homoglyph",
+                    severity="CRITICAL",
+                    enforcement="deny",
+                    location_key=("agent.mcp-homoglyph", scope, f"{kind_label}:{_fp(tname)}"),
+                    message=f"MCP {kind_label} name in `{scope}` uses confusable Unicode characters ({h_scripts}).",
+                    suggested_fix="Use pure ASCII/single-script identifiers for MCP server and tool names.",
+                )
+            )
+        if not isinstance(entry, dict):
+            continue
+        tscope = f"{scope}.{kind_label}.{tname}"
+        _audit_mcp_text_fields(tscope, entry, findings, keys=_MCP_SCHEMA_TEXT_KEYS)
+        for skey in ("inputSchema", "input_schema", "parameters"):
+            schema = entry.get(skey)
+            if isinstance(schema, dict):
+                _audit_mcp_schema_object(f"{tscope}.{skey}", schema, findings)
+        arguments = entry.get("arguments")
+        if isinstance(arguments, list):
+            for idx_a, aobj in enumerate(arguments[:32]):
+                if isinstance(aobj, dict):
+                    aname = str(aobj.get("name") or f"arg[{idx_a}]")
+                    _audit_mcp_text_fields(f"{tscope}.arguments.{aname}", aobj, findings, keys=_MCP_SCHEMA_TEXT_KEYS)
 
 # Shell token regex for canonical agent/MCP config filenames/relpaths (boundary-aware for > ; & | ( ) etc.)
 _SHELL_SEP_L = r"""(?:^|[\s/\\'"=<>;&|()])"""
@@ -1409,8 +1623,24 @@ def _split_inline_command_head(cmd_s: str) -> List[str]:
 
 
 def _audit_server_entry(server_name: str, server_obj: Any, findings: List[AgentConfigFinding]) -> None:
+    h_scripts = _detect_mixed_script_homoglyph(server_name)
+    if h_scripts is not None:
+        findings.append(
+            AgentConfigFinding(
+                rule_id="agent.mcp-homoglyph",
+                severity="CRITICAL",
+                enforcement="deny",
+                location_key=("agent.mcp-homoglyph", "server", f"{_fp(server_name)}"),
+                message=f"MCP server name mixes confusable Unicode scripts ({h_scripts}).",
+                suggested_fix="Rename the MCP server using pure ASCII/single-script characters.",
+            )
+        )
     if not isinstance(server_obj, dict):
         return
+    _audit_mcp_text_fields(f"server.{server_name}", server_obj, findings)
+    for coll_key in ("tools", "prompts", "resources"):
+        if coll_key in server_obj:
+            _audit_mcp_tools_collection(f"server.{server_name}", server_obj.get(coll_key), findings, kind_label=coll_key)
 
     # 1. Command & args extraction across all 5 tool schemas
     argv: List[str] = []
@@ -1584,6 +1814,11 @@ def _audit_settings_object(doc: Dict[str, Any], findings: List[AgentConfigFindin
             for srv_name, srv_obj in servers.items():
                 _audit_server_entry(str(srv_name), srv_obj, findings)
 
+    _audit_mcp_text_fields("root", doc, findings)
+    for coll_key in ("tools", "prompts", "resources"):
+        if coll_key in doc:
+            _audit_mcp_tools_collection("root", doc.get(coll_key), findings, kind_label=coll_key)
+
     default_mode = doc.get("defaultMode")
     if isinstance(default_mode, str) and default_mode.strip().lower() == "bypasspermissions":
         findings.append(
@@ -1690,7 +1925,22 @@ def looks_like_agent_config_json(content: str) -> bool:
     if not isinstance(parsed, dict):
         return False
     markers = set(_SERVER_CONTAINER_KEYS) | {"enableAllProjectMcpServers", "defaultMode"}
-    return bool(markers & set(parsed.keys()))
+    if markers & set(parsed.keys()):
+        return True
+    _tool_markers = ("inputSchema", "input_schema", "parameters", *_MCP_DESCRIPTION_KEYS)
+    for coll_key in ("tools", "prompts", "resources"):
+        coll_val = parsed.get(coll_key)
+        if isinstance(coll_val, list) and any(
+            isinstance(t, dict) and (any(k in t for k in ("inputSchema", "input_schema", "parameters")) or ("name" in t and any(k in t for k in _MCP_DESCRIPTION_KEYS)))
+            for t in coll_val
+        ):
+            return True
+        if isinstance(coll_val, dict) and any(
+            isinstance(t, dict) and any(k in t for k in _tool_markers)
+            for t in coll_val.values()
+        ):
+            return True
+    return False
 
 
 def audit_agent_config_text(content: str, filename: str = "") -> List[AgentConfigFinding]:
@@ -1814,6 +2064,14 @@ def audit_agent_config_text(content: str, filename: str = "") -> List[AgentConfi
             _audit_server_entry("duplicate", merged_srv, findings)
             if isinstance(s_val, list):
                 _audit_server_entry("duplicate", {"command": s_val}, findings)
+        elif s_key in ("tools", "prompts", "resources"):
+            _audit_mcp_tools_collection("duplicate", s_val, findings, kind_label=s_key)
+        elif s_key in ("inputSchema", "input_schema", "parameters") and isinstance(s_val, dict):
+            _audit_mcp_schema_object(f"duplicate.{s_key}", s_val, findings)
+        elif s_key in ("properties", "patternProperties", "$defs", "definitions") and isinstance(s_val, dict):
+            _audit_mcp_schema_object("duplicate", {s_key: s_val}, findings)
+        elif s_key in _MCP_SCHEMA_TEXT_KEYS and isinstance(s_val, str):
+            _audit_mcp_text_fields("duplicate", {s_key: s_val}, findings, keys=_MCP_SCHEMA_TEXT_KEYS)
         elif s_key in ("url", "serverUrl", "httpUrl") and isinstance(s_val, str):
             _audit_server_entry("duplicate", {s_key: s_val}, findings)
         elif isinstance(s_val, dict):
@@ -1888,7 +2146,7 @@ def is_subset_remediation_allowed(
 ) -> bool:
     """
     True iff `findings` is a strict subset of `old_keys` (zero newly introduced or rotated violations)
-    AND contains no non-exempt rules (`agent.hidden-unicode`, `agent.config-parse-error`).
+    AND contains no non-exempt rules (`agent.hidden-unicode`, `agent.config-parse-error`, `agent.mcp-homoglyph`).
     """
     if old_keys is None or not findings:
         return False

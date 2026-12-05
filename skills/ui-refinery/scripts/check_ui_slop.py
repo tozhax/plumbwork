@@ -15,14 +15,24 @@ Rule families:
   UI-8  Clickable non-interactive     (<div|span|article|section> click handler missing both role and tabIndex)
   UI-9  Image missing alt             (<img> without alt, decorative aria-hidden/presentation/none, or spread props)
   UI-10 Unlabeled placeholder input   (<input>/<textarea> placeholder-only without bound <label> or accessible name)
+  UI-11 Gradient text                 (background-clip: text / bg-clip-text paired with CSS/Tailwind gradient) [blocking]
+  UI-12 Side-stripe accent tab        (thick colored single-side border >=3px on rounded container; exempts blockquote/alert) [blocking]
+  UI-13 Skipped heading hierarchy     (sequential heading jump e.g. <h1> -> <h3> in the same file) [blocking]
+  UI-14 Typography legibility         (extreme negative tracking <=-0.05em on non-headings or all-caps body <p> >=60 chars) [blocking]
+  UI-15 Hard offset drop shadow       (zero-blur hard offset shadow e.g. 4px 4px 0 outside game mode) [advisory]
+  UI-16 Thin border + wide shadow     (1px border paired with wide soft shadow >=16px blur / shadow-lg..2xl) [advisory]
+  UI-17 Repetitive kicker / eyebrow   (eyebrow/kicker/uppercase pill immediately preceding <h1>-<h3>) [advisory]
+  UI-18 Decorative pattern background (repeating-linear-gradient stripes or 2-axis CSS grid outside game mode) [advisory]
+  UI-19 DESIGN.md token drift         (hardcoded CSS color/font/radius/font-size outside project DESIGN.md tokens) [advisory]
 
 Usage:
   python3 skills/ui-refinery/scripts/check_ui_slop.py PATH [PATH ...]
   cat index.html | python3 skills/ui-refinery/scripts/check_ui_slop.py - --mode game
   python3 skills/ui-refinery/scripts/check_ui_slop.py src/ --mode utility --summary
   python3 skills/ui-refinery/scripts/check_ui_slop.py src/ --json
+  python3 skills/ui-refinery/scripts/check_ui_slop.py src/ --sarif --strict
 
-Exit codes: 0 clean, 1 findings, 2 read or argument error.
+Exit codes: 0 clean (or advisory-only without --strict), 1 blocking findings (or advisory with --strict / unused ignores with --check-unused-ignores), 2 read or argument error.
 """
 
 from __future__ import annotations
@@ -30,14 +40,16 @@ from __future__ import annotations
 import argparse
 import bisect
 import colorsys
+import fnmatch
 import json
 import math
 import os
 import re
+import stat
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 SCAN_EXTENSIONS = {".html", ".htm", ".jsx", ".tsx", ".vue", ".svelte", ".css"}
 SKIP_DIRS = frozenset({
@@ -45,6 +57,9 @@ SKIP_DIRS = frozenset({
     "__pycache__", ".venv", "venv", "target", "vendor",
 })
 MAX_SCAN_FILE_BYTES = 2 * 1024 * 1024
+MAX_DESIGN_MD_BYTES = 256 * 1024
+MAX_IGNORE_CONFIG_BYTES = 64 * 1024
+_PROJECT_ROOT_MARKERS = (".git", "package.json", "pyproject.toml", "Cargo.toml", ".harness")
 MODES = ("auto", "utility", "editorial", "game")
 
 
@@ -55,6 +70,7 @@ class RuleSpec:
     severity: str
     description: str
     fix_hint: str
+    blocking: bool = True
 
 
 RULES: Dict[str, RuleSpec] = {
@@ -128,9 +144,99 @@ RULES: Dict[str, RuleSpec] = {
         "<input>/<textarea> uses placeholder without a bound <label> or accessible name",
         "R-39 / WCAG 3.3.2: wrap the control in <label>, bind <label for/htmlFor> to its id, or set aria-label/aria-labelledby/title.",
     ),
+    "UI-11": RuleSpec(
+        "UI-11",
+        "gradient-text",
+        "high",
+        "Gradient text fill (background-clip: text / bg-clip-text paired with a gradient)",
+        "R-01 / R-06: replace decorative gradient text with solid high-contrast foreground color and typographic weight/scale.",
+        blocking=True,
+    ),
+    "UI-12": RuleSpec(
+        "UI-12",
+        "side-tab",
+        "medium",
+        "Colored single-side accent stripe (>=3px border-left/right) on a rounded container",
+        "R-05 / R-11: remove the side-stripe accent bar on rounded boxes; use a full subtle border, surface tint, or leading icon/label.",
+        blocking=True,
+    ),
+    "UI-13": RuleSpec(
+        "UI-13",
+        "skipped-heading",
+        "high",
+        "Heading hierarchy skips a level (e.g. <h1> directly followed by <h3>)",
+        "R-06 / R-39 / WCAG 1.3.1: keep heading levels sequential (h1 -> h2 -> h3) and style visual size via CSS classes instead of skipping levels.",
+        blocking=True,
+    ),
+    "UI-14": RuleSpec(
+        "UI-14",
+        "typo-legibility",
+        "medium",
+        "Legibility hazard: extreme negative letter-spacing (<=-0.05em on non-headings) or all-caps body paragraph (>=60 chars)",
+        "R-06 / DESIGN.md §4: keep non-heading tracking above -0.04em and render body paragraphs in normal sentence case.",
+        blocking=True,
+    ),
+    "UI-15": RuleSpec(
+        "UI-15",
+        "hard-offset-shadow",
+        "advisory",
+        "Hard zero-blur offset drop shadow (e.g. 4px 4px 0) outside game mode",
+        "R-12: replace zero-blur hard offset shadows with soft elevation shadows or a subtle 1px border unless neobrutalism is pinned in DESIGN.md.",
+        blocking=False,
+    ),
+    "UI-16": RuleSpec(
+        "UI-16",
+        "thin-border-wide-shadow",
+        "advisory",
+        "Double elevation combining a 1px border with a wide soft shadow (>=16px blur / shadow-lg..2xl)",
+        "R-12 / DESIGN.md §3: declare elevation once — use either a subtle border for flat surfaces or a shadow for overlays, not both.",
+        blocking=False,
+    ),
+    "UI-17": RuleSpec(
+        "UI-17",
+        "kicker-eyebrow",
+        "advisory",
+        "Repetitive kicker/eyebrow label or uppercase pill badge immediately preceding a heading",
+        "R-09 / R-05: remove boilerplate eyebrow pills above headings and let the heading establish section hierarchy directly.",
+        blocking=False,
+    ),
+    "UI-18": RuleSpec(
+        "UI-18",
+        "decorative-pattern-bg",
+        "advisory",
+        "Decorative repeating-linear-gradient stripes or 2-axis CSS grid background outside game mode",
+        "R-07: remove decorative striped or blueprint-grid CSS backgrounds unless backed by an actual canvas, map, or measuring tool.",
+        blocking=False,
+    ),
+    "UI-19": RuleSpec(
+        "UI-19",
+        "design-system-drift",
+        "advisory",
+        "Hardcoded CSS color, font-family, border-radius, or font-size deviates from project DESIGN.md tokens",
+        "DESIGN.md §3–4: reference declared DESIGN.md CSS variables/tokens or update DESIGN.md intentionally.",
+        blocking=False,
+    ),
 }
 
 RULE_ORDER = {rid: idx for idx, rid in enumerate(RULES)}
+
+
+@dataclass(frozen=True)
+class UnusedIgnore:
+    source: str       # "inline" | "config"
+    rule_id: str
+    location: str
+    detail: str
+    reason: str
+
+    def to_dict(self) -> Dict[str, object]:
+        return {
+            "source": self.source,
+            "rule_id": self.rule_id,
+            "location": self.location,
+            "detail": self.detail,
+            "reason": self.reason,
+        }
 
 
 @dataclass(frozen=True)
@@ -161,14 +267,26 @@ class FileReport:
     mode: str
     lines: int
     findings: List[Finding]
+    unused_ignores: List[UnusedIgnore] = field(default_factory=list)
+
+    @property
+    def blocking_findings(self) -> List[Finding]:
+        return [f for f in self.findings if RULES[f.rule_id].blocking]
+
+    @property
+    def advisory_findings(self) -> List[Finding]:
+        return [f for f in self.findings if not RULES[f.rule_id].blocking]
 
     def to_dict(self) -> Dict[str, object]:
-        return {
+        out: Dict[str, object] = {
             "path": self.path,
             "mode": self.mode,
             "lines": self.lines,
             "findings": [f.to_dict() for f in self.findings],
         }
+        if self.unused_ignores:
+            out["unused_ignores"] = [u.to_dict() for u in self.unused_ignores]
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -928,7 +1046,12 @@ def _parse_css_decls(decl_chunks: Sequence[Tuple[int, str]]) -> Iterable[Tuple[i
         if colon_idx == -1:
             continue
         prop_l = raw_decl[:colon_idx].strip().lower()
-        val_l = _CSS_IMPORTANT_TAIL_RE.sub("", raw_decl[colon_idx + 1 :].strip()).strip().lower()
+        raw_val = raw_decl[colon_idx + 1 :].strip()
+        if raw_val[-9:].lower() == "important":
+            before_imp = raw_val[:-9].rstrip()
+            if before_imp.endswith("!"):
+                raw_val = before_imp[:-1].rstrip()
+        val_l = raw_val.lower()
         lead_ws = len(raw_decl) - len(raw_decl.lstrip())
         yield chunk_off + lead_ws, prop_l, val_l, raw_decl.strip()
 
@@ -1107,12 +1230,7 @@ def _scan_a11y_rules(text: str, path: str, raw_hits: List[Tuple[str, int, str]])
         # UI-7 (markup): Tailwind outline-none/0 or inline style outline: none/0 without visible focus replacement
         cls_tokens = _extract_classes(attrs, include_expr=True)
         tw_stripped = [tok for tok in cls_tokens if _TW_OUTLINE_NONE_RE.match(tok)]
-        inline_style_m = STYLE_ATTR_RE.search(attrs)
-        inline_style = (
-            (inline_style_m.group(1) if inline_style_m.group(1) is not None else (inline_style_m.group(2) or ""))
-            if inline_style_m
-            else ""
-        )
+        inline_style = _extract_inline_style(attrs)
         inline_chunks = _inline_style_chunks(inline_style) if inline_style else []
         jsx_style_m = _JSX_STYLE_ATTR_RE.search(attrs)
         jsx_style = jsx_style_m.group(1) if jsx_style_m else ""
@@ -1187,6 +1305,907 @@ def _scan_a11y_rules(text: str, path: str, raw_hits: List[Tuple[str, int, str]])
         if elem_id_tok and elem_id_tok in label_for_tokens:
             continue
         raw_hits.append(("UI-10", offset, whole))
+
+
+# ---------------------------------------------------------------------------
+# ADR-0024 W1: Extended rules (UI-11..UI-19), DESIGN.md token parser, ignores & SARIF
+# ---------------------------------------------------------------------------
+
+_TW_GRADIENT_BG_RE = re.compile(
+    r"^(?:[a-z0-9_-]+:)*(?:bg-(?:gradient|linear|radial|conic)-to-[a-z]+|bg-\[(?:linear|radial|conic)-gradient\()",
+    re.IGNORECASE,
+)
+_TW_BG_CLIP_TEXT_RE = re.compile(r"^(?:[a-z0-9_-]+:)*bg-clip-text$", re.IGNORECASE)
+_TW_ROUNDED_NON_NONE_RE = re.compile(r"^rounded(?:-(?!none$)[a-z0-9\[\]-]+)?$", re.IGNORECASE)
+_TW_SIDE_TAB_WIDTH_RE = re.compile(
+    r"^border-[lr]-(?:[48]|\[(?:[3-9]|[1-9]\d)px\])$",
+    re.IGNORECASE,
+)
+_TW_BORDER_THIN_RE = re.compile(r"^border(?:-[1])?$", re.IGNORECASE)
+_TW_WIDE_SHADOW_RE = re.compile(r"^shadow-(?:lg|xl|2xl)$", re.IGNORECASE)
+_TW_HARD_OFFSET_SHADOW_RE = re.compile(
+    r"^shadow-\[\s*-?(?:[2-9]|[1-9]\d)px_+-?(?:[2-9]|[1-9]\d)px_+0(?:px)?(?:_|\])",
+    re.IGNORECASE,
+)
+_TW_NEG_TRACKING_RE = re.compile(r"^tracking-\[\s*(-?\d+(?:\.\d+)?)em\s*\]$", re.IGNORECASE)
+_TW_EYEBROW_CLASS_RE = re.compile(
+    r"^(?:eyebrow|kicker|hero-eyebrow|section-eyebrow|hero-badge|section-badge|section-kicker)$",
+    re.IGNORECASE,
+)
+_CSS_HEADING_SEL_RE = re.compile(
+    r"(?:^|[\s,>+~])(?:h[1-6]|\.(?:display|hero|title|headline|heading)[a-z0-9_-]*)(?=[\s,.:#\[\{>+~]|$)",
+    re.IGNORECASE,
+)
+_CSS_LETTER_SPACING_EM_RE = re.compile(r"^(-?\d+(?:\.\d+)?)em$", re.IGNORECASE)
+_CSS_BORDER_SIDE_THICK_RE = re.compile(
+    r"^(?:([3-9]|[1-9]\d)(?:\.\d+)?px)\s+solid\b",
+    re.IGNORECASE,
+)
+_CSS_BORDER_1PX_RE = re.compile(r"^1px\s+solid\b", re.IGNORECASE)
+_CSS_HARD_OFFSET_SHADOW_SEG_RE = re.compile(
+    r"^\s*(?:inset\s+)?-?(?:[2-9]|[1-9]\d)(?:\.\d+)?px\s+-?(?:[2-9]|[1-9]\d)(?:\.\d+)?px\s+0(?:px)?(?:\s+0(?:px)?)?(?:\s+[^\s,;][^,;]*)?$",
+    re.IGNORECASE,
+)
+
+
+def _has_hard_offset_shadow(box_shadow_val: str) -> bool:
+    """Linear-time check for zero-blur hard offset shadow across comma-separated shadow layers."""
+    return any(_CSS_HARD_OFFSET_SHADOW_SEG_RE.match(seg) for seg in box_shadow_val.split(","))
+
+
+def _extract_inline_style(attrs: str) -> str:
+    m = STYLE_ATTR_RE.search(attrs)
+    if not m:
+        return ""
+    return m.group(1) if m.group(1) is not None else (m.group(2) or "")
+_CSS_WIDE_SHADOW_BLUR_RE = re.compile(
+    r"(?:^|,)\s*(?:inset\s+)?-?\d+(?:\.\d+)?(?:px)?\s+-?\d+(?:\.\d+)?(?:px)?\s+(\d+(?:\.\d+)?)px\b",
+    re.IGNORECASE,
+)
+_CSS_REPEATING_STRIPE_RE = re.compile(r"\brepeating-(?:linear|conic)-gradient\s*\(", re.IGNORECASE)
+_CSS_GRID_GRADIENT_PAIR_RE = re.compile(
+    r"linear-gradient\s*\([^)]{0,160}?\b(?:to\s+right|90deg)\b[^)]{0,160}\)[^;]{0,80}linear-gradient\s*\([^)]{0,160}?\b(?:to\s+bottom|180deg)\b|"
+    r"linear-gradient\s*\([^)]{0,160}?\b(?:to\s+bottom|180deg)\b[^)]{0,160}\)[^;]{0,80}linear-gradient\s*\([^)]{0,160}?\b(?:to\s+right|90deg)\b",
+    re.IGNORECASE,
+)
+_CSS_NEUTRAL_SIDE_COLOR_RE = re.compile(
+    r"\b(?:transparent|inherit|initial|unset|currentcolor)\b",
+    re.IGNORECASE,
+)
+_CSS_PX_VAL_RE = re.compile(r"\b(\d+(?:\.\d+)?)px\b", re.IGNORECASE)
+_CSS_REM_VAL_RE = re.compile(r"\b(\d+(?:\.\d+)?)rem\b", re.IGNORECASE)
+
+_DESIGN_EXEMPT_HEXES = frozenset({"#000000", "#ffffff"})
+_DESIGN_GENERIC_FONTS = frozenset({
+    "sans-serif", "serif", "monospace", "cursive", "fantasy", "system-ui",
+    "ui-sans-serif", "ui-serif", "ui-monospace", "ui-rounded",
+    "-apple-system", "blinkmacsystemfont", "segoe ui", "inherit", "initial", "unset",
+})
+_DESIGN_CLAUSE_SPLIT_RE = re.compile(
+    r"(?i)[.!?;:\n]|\u2014|\u2013|\binstead of\b|\brather than\b|\bas opposed to\b|\boutside\b|\bexcept\b|\bunless\b"
+)
+_DESIGN_NEG_BOUNDARY_RE = re.compile(r"(?i)^(?:instead of|rather than|as opposed to)$")
+_DESIGN_DIR_NEG_RE = re.compile(
+    r"(?i)\b(?:no|not|never|nor|avoid\w*|don'?t|do not|forbid\w*|banned|ban|prohibit\w*|deprecat\w*|never use|wrong|anti-?pattern\w*)\b"
+)
+_DESIGN_NEG_HEADING_RE = re.compile(
+    r"(?i)\b(?:don'?ts?|do not|avoid|never|anti-?patterns?|forbidden|banned|deprecated|wrong)\b"
+)
+_DESIGN_BOTH_HEADING_RE = re.compile(
+    r"(?i)\bdo'?s?\b[\s,&/|+-]+(?:(?:and|or|vs\.?)[\s,&/|+-]+)?\b(?:don'?ts?|do not)\b"
+)
+_DESIGN_HEX_RE = re.compile(r"(?<![0-9a-fA-F])#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b")
+_DESIGN_BACKTICK_FONT_RE = re.compile(r"`([A-Z][A-Za-z0-9 -]{2,36})`")
+_INLINE_IGNORE_DIRECTIVE_RE = re.compile(
+    r"\bplumbwork-ui-ignore-(next-line|file)\s+(UI-(?:[1-9]|1[0-9]))\s*:\s*([^\n*<>]{3,160})",
+    re.IGNORECASE,
+)
+
+
+def _normalize_hex6(raw_hex: str) -> Optional[Tuple[str, Tuple[int, int, int]]]:
+    h = raw_hex.strip().lstrip("#").lower()
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    if len(h) != 6 or any(c not in "0123456789abcdef" for c in h):
+        return None
+    rgb = (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+    return f"#{h}", rgb
+
+
+def _parse_simple_design_frontmatter(text: str) -> Tuple[Optional[Dict[str, Any]], str]:
+    """
+    Strict pure-stdlib YAML frontmatter parser supporting 1-level Plumbwork and 2-level Google Labs
+    DESIGN.md schemas. Returns `(parsed_dict_or_None, markdown_body)`. Raises ValueError on malformed
+    frontmatter (unclosed `---`, tabs, unterminated quotes, unquoted `#RRGGBB`, or non-mapping sections).
+    """
+    src = text[1:] if text.startswith("\ufeff") else text
+    if not re.match(r"^---[ \t]*(?:\r?\n|\Z)", src):
+        return None, src
+    m = re.match(r"^---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", src, re.DOTALL)
+    if not m:
+        raise ValueError("Malformed DESIGN.md frontmatter: opening '---' without closing '---'.")
+    block = m.group(1)
+    body = src[m.end():]
+
+    def _unquote_strict(val: str, line_no: int) -> str:
+        quote: Optional[str] = None
+        stripped = val.strip()
+        for idx, ch in enumerate(stripped):
+            if quote is not None:
+                if ch == quote and (idx == 0 or stripped[idx - 1] != "\\"):
+                    quote = None
+            elif ch in ("\"", "'"):
+                quote = ch
+            elif ch == "#" and (idx == 0 or stripped[idx - 1].isspace()):
+                stripped = stripped[:idx].strip()
+                break
+        if quote is not None:
+            raise ValueError(f"Malformed DESIGN.md frontmatter line {line_no}: unterminated quote.")
+        if len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in ("\"", "'"):
+            return stripped[1:-1]
+        return stripped
+
+    root: Dict[str, Any] = {}
+    stack: List[Tuple[int, Dict[str, Any]]] = [(-1, root)]
+    for line_no, raw_line in enumerate(block.splitlines(), start=2):
+        if not raw_line.strip() or raw_line.lstrip().startswith("#"):
+            continue
+        if "\t" in raw_line[: len(raw_line) - len(raw_line.lstrip())]:
+            raise ValueError(f"Malformed DESIGN.md frontmatter line {line_no}: tab indentation is not allowed.")
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        stripped = raw_line.strip()
+        if stripped.startswith("- "):
+            continue
+        if ":" not in stripped:
+            raise ValueError(f"Malformed DESIGN.md frontmatter line {line_no}: expected 'key: value' mapping entry.")
+        key, rest = stripped.split(":", 1)
+        key = key.strip().strip("\"'")
+        if not key:
+            raise ValueError(f"Malformed DESIGN.md frontmatter line {line_no}: empty mapping key.")
+        while len(stack) > 1 and indent <= stack[-1][0]:
+            stack.pop()
+        parent = stack[-1][1]
+        val_str = rest.strip()
+        if not val_str:
+            child: Dict[str, Any] = {}
+            parent[key] = child
+            stack.append((indent, child))
+        elif val_str.startswith("#"):
+            if _DESIGN_HEX_RE.match(val_str):
+                raise ValueError(
+                    f"Malformed DESIGN.md frontmatter line {line_no}: unquoted hex color '{val_str}' "
+                    "(quote hex strings e.g. \"#2563EB\" for YAML compatibility)."
+                )
+            child = {}
+            parent[key] = child
+            stack.append((indent, child))
+        else:
+            parent[key] = _unquote_strict(val_str, line_no)
+    return root, body
+
+
+@dataclass
+class DesignTokens:
+    colors_rgb: List[Tuple[int, int, int]] = field(default_factory=list)
+    fonts: Set[str] = field(default_factory=set)
+    radii_px: List[float] = field(default_factory=list)
+    font_sizes_px: List[float] = field(default_factory=list)
+
+    def has_any(self) -> bool:
+        return bool(self.colors_rgb or self.fonts or self.radii_px or self.font_sizes_px)
+
+
+def _extract_font_families(raw_font_stack: str) -> List[str]:
+    out: List[str] = []
+    for part in raw_font_stack.split(","):
+        cleaned = part.strip().strip("\"'").lower()
+        if cleaned and not cleaned.startswith("var("):
+            out.append(cleaned)
+    return out
+
+
+def _parse_len_to_px(raw_val: str) -> Optional[float]:
+    v = raw_val.strip().lower()
+    if v in ("0", "0px", "0rem"):
+        return 0.0
+    m_px = re.fullmatch(r"(\d+(?:\.\d+)?)px", v)
+    if m_px:
+        return float(m_px.group(1))
+    m_rem = re.fullmatch(r"(\d+(?:\.\d+)?)rem", v)
+    if m_rem:
+        return float(m_rem.group(1)) * 16.0
+    return None
+
+
+def parse_design_md_tokens(text: str) -> DesignTokens:
+    """Parses optional YAML frontmatter (1- or 2-level) and clause-aware prose tokens from DESIGN.md."""
+    tokens = DesignTokens()
+    seen_hex: Set[str] = set()
+    seen_radii: Set[float] = set()
+    seen_sizes: Set[float] = set()
+
+    def _add_hex(raw: str) -> None:
+        norm = _normalize_hex6(raw)
+        if norm and norm[0] not in seen_hex:
+            seen_hex.add(norm[0])
+            tokens.colors_rgb.append(norm[1])
+
+    def _add_radius(px: Optional[float]) -> None:
+        if px is not None and px > 0 and px not in seen_radii:
+            seen_radii.add(px)
+            tokens.radii_px.append(px)
+
+    def _add_size(px: Optional[float]) -> None:
+        if px is not None and px > 0 and px not in seen_sizes:
+            seen_sizes.add(px)
+            tokens.font_sizes_px.append(px)
+
+    fm, body = _parse_simple_design_frontmatter(text)
+    if isinstance(fm, dict):
+        for sec_key in ("colors", "fonts", "font-sizes", "fontSizes", "typography", "rounded", "radii", "border-radius"):
+            if sec_key in fm and not isinstance(fm[sec_key], dict):
+                raise ValueError(f"Malformed DESIGN.md frontmatter: `{sec_key}` must be a mapping.")
+        colors_map = fm.get("colors")
+        if isinstance(colors_map, dict):
+            for v in colors_map.values():
+                if isinstance(v, str):
+                    for hm in _DESIGN_HEX_RE.finditer(v):
+                        _add_hex(hm.group(0))
+        fonts_map = fm.get("fonts")
+        if isinstance(fonts_map, dict):
+            for v in fonts_map.values():
+                if isinstance(v, str):
+                    tokens.fonts.update(_extract_font_families(v))
+        fs_map = fm.get("font-sizes") or fm.get("fontSizes")
+        if isinstance(fs_map, dict):
+            for v in fs_map.values():
+                if isinstance(v, str):
+                    _add_size(_parse_len_to_px(v))
+        typo_map = fm.get("typography")
+        if isinstance(typo_map, dict):
+            for entry in typo_map.values():
+                if isinstance(entry, dict):
+                    ff = entry.get("fontFamily") or entry.get("font-family")
+                    if isinstance(ff, str):
+                        tokens.fonts.update(_extract_font_families(ff))
+                    fsz = entry.get("fontSize") or entry.get("font-size")
+                    if isinstance(fsz, str):
+                        _add_size(_parse_len_to_px(fsz))
+                elif isinstance(entry, str):
+                    tokens.fonts.update(_extract_font_families(entry))
+        rounded_map = fm.get("rounded") or fm.get("radii") or fm.get("border-radius")
+        if isinstance(rounded_map, dict):
+            for v in rounded_map.values():
+                if isinstance(v, str):
+                    _add_radius(_parse_len_to_px(v))
+
+    # Clause-aware prose extraction (frontmatter already stripped; respects negative headings & clauses)
+    in_fence = False
+    in_neg_section = False
+    in_radius_section = False
+    in_type_section = False
+    for raw_line in body.splitlines():
+        s_line = raw_line.strip()
+        if s_line.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence or not s_line:
+            continue
+        m_head = re.match(r"^(#{1,6})\s+(.+)$", s_line)
+        if m_head:
+            htitle = m_head.group(2)
+            in_neg_section = bool(_DESIGN_NEG_HEADING_RE.search(htitle)) and not bool(_DESIGN_BOTH_HEADING_RE.search(htitle))
+            hl = htitle.lower()
+            in_radius_section = "radius" in hl or "corner" in hl or "spacing" in hl
+            in_type_section = "typography" in hl or "font" in hl
+            continue
+        if in_neg_section:
+            continue
+
+        # Split line into clauses honoring negating boundaries ("instead of", "rather than")
+        clauses: List[Tuple[str, bool]] = []
+        last = 0
+        next_neg = False
+        for cm in _DESIGN_CLAUSE_SPLIT_RE.finditer(s_line):
+            seg = s_line[last:cm.start()].strip()
+            if seg:
+                clauses.append((seg, next_neg))
+            boundary = cm.group(0).strip()
+            next_neg = bool(_DESIGN_NEG_BOUNDARY_RE.match(boundary))
+            last = cm.end()
+        tail = s_line[last:].strip()
+        if tail:
+            clauses.append((tail, next_neg))
+
+        for clause, forced_neg in clauses:
+            if forced_neg:
+                continue
+            neg_m = _DESIGN_DIR_NEG_RE.search(clause)
+            aff_part = clause[:neg_m.start()] if neg_m else clause
+            if not aff_part.strip():
+                continue
+            for hm in _DESIGN_HEX_RE.finditer(aff_part):
+                _add_hex(hm.group(0))
+            if in_radius_section or "radius" in aff_part.lower():
+                for pm in _CSS_PX_VAL_RE.finditer(aff_part):
+                    val_px = float(pm.group(1))
+                    if 0 < val_px <= 64:
+                        _add_radius(val_px)
+            if in_type_section:
+                for fm_bt in _DESIGN_BACKTICK_FONT_RE.finditer(aff_part):
+                    cand = fm_bt.group(1).strip().lower()
+                    if cand not in {"true", "false", "none", "auto"} and not cand.startswith("mode"):
+                        tokens.fonts.add(cand)
+                for pm in _CSS_PX_VAL_RE.finditer(aff_part):
+                    val_px = float(pm.group(1))
+                    if 10 <= val_px <= 96:
+                        _add_size(val_px)
+                for rm in _CSS_REM_VAL_RE.finditer(aff_part):
+                    val_px = float(rm.group(1)) * 16.0
+                    if 10 <= val_px <= 96:
+                        _add_size(val_px)
+    return tokens
+
+
+def _assert_no_symlink_in_rel_path(path: Path, *, label: str) -> None:
+    """Rejects symlinks along relative path segments (or leaf when absolute) without rejecting OS /tmp symlinks."""
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlinked {label}: {path}")
+    if not path.is_absolute():
+        cur = Path(".")
+        for part in path.parts:
+            cur = cur / part
+            if cur.is_symlink():
+                raise ValueError(f"Refusing symlinked {label} path segment: {cur}")
+
+
+def _read_bounded_regular_text(path: Path, *, max_bytes: int, label: str) -> str:
+    """Opens path with O_NOFOLLOW, verifies S_ISREG, reads <= max_bytes+1, and decodes UTF-8-sig."""
+    _assert_no_symlink_in_rel_path(path, label=label)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(os.fspath(path), flags)
+    except FileNotFoundError as exc:
+        raise ValueError(f"{label} not found: {path}") from exc
+    except OSError as exc:
+        raise ValueError(f"Cannot safely open {label} ({path}): {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Refusing non-regular {label}: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label} exceeds {max_bytes} byte limit ({st.st_size} bytes): {path}")
+        chunks: List[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError(f"{label} exceeds {max_bytes} byte limit: {path}")
+            chunks.append(buf)
+        return b"".join(chunks).decode("utf-8-sig")
+    finally:
+        os.close(fd)
+
+
+def _load_design_tokens(path: Path) -> Optional[DesignTokens]:
+    dtext = _read_bounded_regular_text(path, max_bytes=MAX_DESIGN_MD_BYTES, label="DESIGN.md")
+    parsed_toks = parse_design_md_tokens(dtext)
+    return parsed_toks if parsed_toks.has_any() else None
+
+
+def _discover_ancestor_file(start_dir: Path, filename: str, *, max_levels: int = 8) -> Optional[Path]:
+    """Walks up lexically from abspath(start_dir) refusing symlinked ancestor dirs and non-regular matches."""
+    try:
+        cur = Path(os.path.abspath(start_dir))
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(f"Cannot inspect ancestor directory {start_dir}: {exc}") from exc
+    for _ in range(max_levels):
+        if cur.is_symlink():
+            raise ValueError(f"Refusing symlinked ancestor directory while searching for {filename}: {cur}")
+        cand = cur / filename
+        if os.path.lexists(cand):
+            if cand.is_symlink():
+                raise ValueError(f"Refusing symlinked {filename}: {cand}")
+            if not cand.is_file():
+                raise ValueError(f"Refusing non-regular {filename}: {cand}")
+            return cand
+        if any(os.path.lexists(cur / marker) for marker in _PROJECT_ROOT_MARKERS):
+            break
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
+@dataclass
+class _IgnoreEntry:
+    source: str       # "inline" | "config"
+    kind: str         # "next-line" | "file" | "value" | "rule" | "config-file"
+    rule_id: str      # UI-N or "" for config-file
+    location: str
+    reason: str
+    target_line: int = 0
+    value_sub: str = ""
+    file_glob: str = ""
+    used: bool = False
+
+
+@dataclass
+class IgnoreConfig:
+    entries: List[_IgnoreEntry] = field(default_factory=list)
+
+    def unused_ignores(self) -> List[UnusedIgnore]:
+        return [
+            UnusedIgnore(
+                source=entry.source,
+                rule_id=entry.rule_id or "*",
+                location=entry.location,
+                detail=entry.value_sub or entry.file_glob or entry.rule_id,
+                reason=entry.reason,
+            )
+            for entry in self.entries
+            if not entry.used
+        ]
+
+
+def load_ignore_config(path: Path) -> IgnoreConfig:
+    """Loads and strictly validates .plumbwork-ui-ignore.json (blocking rules cannot be blanket-disabled)."""
+    raw = _read_bounded_regular_text(path, max_bytes=MAX_IGNORE_CONFIG_BYTES, label="ignore config")
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(f"Malformed ignore config {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"Ignore config root must be a JSON object: {path}")
+
+    allowed_keys = {"ignoreValues", "ignoreFiles", "ignoreRules", "$schema", "_doc"}
+    unknown = set(data.keys()) - allowed_keys
+    if unknown:
+        raise ValueError(f"Unknown keys in ignore config {path}: {', '.join(sorted(unknown))}")
+
+    def _require_list(sec: str) -> List[Any]:
+        val = data.get(sec)
+        if val is None:
+            return []
+        if not isinstance(val, list):
+            raise ValueError(f"`{sec}` must be a JSON array in {path}")
+        return val
+
+    def _require_str(item: Dict[str, Any], key: str, label: str, *, required: bool = True) -> str:
+        val = item.get(key)
+        if val is None and not required:
+            return ""
+        if not isinstance(val, str):
+            raise ValueError(f"{label}.{key} must be a string in {path}")
+        return val.strip()
+
+    cfg = IgnoreConfig()
+    loc = path.name
+
+    for idx, item in enumerate(_require_list("ignoreValues")):
+        if not isinstance(item, dict):
+            raise ValueError(f"ignoreValues[{idx}] must be an object in {path}")
+        bad_k = set(item.keys()) - {"rule", "value", "reason", "file"}
+        if bad_k:
+            raise ValueError(f"ignoreValues[{idx}] has unknown key(s) {', '.join(sorted(bad_k))} in {path}")
+        rule = _require_str(item, "rule", f"ignoreValues[{idx}]").upper()
+        val = _require_str(item, "value", f"ignoreValues[{idx}]")
+        reason = _require_str(item, "reason", f"ignoreValues[{idx}]")
+        fglob = _require_str(item, "file", f"ignoreValues[{idx}]", required=False)
+        if rule not in RULES:
+            raise ValueError(f"ignoreValues[{idx}] invalid rule {rule!r} in {path}")
+        if not val or val == "*":
+            raise ValueError(f"ignoreValues[{idx}] requires a specific non-wildcard value in {path}")
+        if RULES[rule].blocking:
+            if not fglob:
+                raise ValueError(f"ignoreValues[{idx}] for blocking rule {rule} requires a non-empty `file` scope in {path}")
+            if len(val) < 4 or not any(ch.isalnum() for ch in val):
+                raise ValueError(
+                    f"ignoreValues[{idx}] for blocking rule {rule} requires a specific value (>=4 chars with alphanumerics) in {path}"
+                )
+        if len(reason) < 3:
+            raise ValueError(f"ignoreValues[{idx}] requires a non-empty reason in {path}")
+        cfg.entries.append(
+            _IgnoreEntry(
+                source="config",
+                kind="value",
+                rule_id=rule,
+                location=f"{loc}#ignoreValues[{idx}]",
+                reason=reason,
+                value_sub=val.lower(),
+                file_glob=fglob,
+            )
+        )
+
+    for idx, item in enumerate(_require_list("ignoreRules")):
+        if not isinstance(item, dict):
+            raise ValueError(f"ignoreRules[{idx}] must be an object in {path}")
+        bad_k = set(item.keys()) - {"rule", "reason"}
+        if bad_k:
+            raise ValueError(f"ignoreRules[{idx}] has unknown key(s) {', '.join(sorted(bad_k))} in {path}")
+        rule = _require_str(item, "rule", f"ignoreRules[{idx}]").upper()
+        reason = _require_str(item, "reason", f"ignoreRules[{idx}]")
+        if rule not in RULES:
+            raise ValueError(f"ignoreRules[{idx}] invalid rule {rule!r} in {path}")
+        if RULES[rule].blocking:
+            raise ValueError(
+                f"ignoreRules[{idx}] cannot blanket-disable blocking rule {rule} in {path} "
+                "(use scoped ignoreValues with file, value, and reason instead)."
+            )
+        if len(reason) < 3:
+            raise ValueError(f"ignoreRules[{idx}] requires a non-empty reason in {path}")
+        cfg.entries.append(
+            _IgnoreEntry(
+                source="config",
+                kind="rule",
+                rule_id=rule,
+                location=f"{loc}#ignoreRules[{idx}]",
+                reason=reason,
+            )
+        )
+
+    for idx, item in enumerate(_require_list("ignoreFiles")):
+        if not isinstance(item, dict):
+            raise ValueError(f"ignoreFiles[{idx}] must be an object in {path}")
+        bad_k = set(item.keys()) - {"path", "reason"}
+        if bad_k:
+            raise ValueError(f"ignoreFiles[{idx}] has unknown key(s) {', '.join(sorted(bad_k))} in {path}")
+        fpath = _require_str(item, "path", f"ignoreFiles[{idx}]")
+        reason = _require_str(item, "reason", f"ignoreFiles[{idx}]")
+        if not fpath:
+            raise ValueError(f"ignoreFiles[{idx}] requires a non-empty path/glob in {path}")
+        if len(reason) < 3:
+            raise ValueError(f"ignoreFiles[{idx}] requires a non-empty reason in {path}")
+        cfg.entries.append(
+            _IgnoreEntry(
+                source="config",
+                kind="config-file",
+                rule_id="",
+                location=f"{loc}#ignoreFiles[{idx}]",
+                reason=reason,
+                file_glob=fpath,
+            )
+        )
+    return cfg
+
+
+def _extract_inline_ignores(text: str, line_starts: Sequence[int], *, is_js_like: bool) -> List[_IgnoreEntry]:
+    """Extracts reasoned inline plumbwork-ui-ignore-{next-line,file} directives strictly from real comments (skipping strings/attrs)."""
+    comment_spans: List[Tuple[int, int, str, bool]] = []  # (start, end, body, is_closed)
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        # Skip single/double/backtick quoted strings & HTML attribute values (avoiding e.g. accept="image/*")
+        if ch in ("\"", "'", "`"):
+            q = ch
+            i += 1
+            while i < n:
+                c2 = text[i]
+                if c2 == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if c2 == q:
+                    i += 1
+                    break
+                if q != "`" and c2 == "\n":
+                    break
+                i += 1
+            continue
+        if text.startswith("<!--", i):
+            end = text.find("-->", i + 4)
+            if end != -1:
+                comment_spans.append((i, end + 3, text[i + 4 : end], True))
+                i = end + 3
+            else:
+                comment_spans.append((i, n, text[i + 4 :], False))
+                i = n
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end != -1:
+                comment_spans.append((i, end + 2, text[i + 2 : end], True))
+                i = end + 2
+            else:
+                comment_spans.append((i, n, text[i + 2 :], False))
+                i = n
+            continue
+        if is_js_like and text.startswith("//", i) and (i == 0 or text[i - 1] != ":"):
+            end = text.find("\n", i + 2)
+            j = end if end != -1 else n
+            comment_spans.append((i, j, text[i + 2 : j], True))
+            i = j
+            continue
+        i += 1
+
+    entries: List[_IgnoreEntry] = []
+    for start_off, end_off, body, is_closed in comment_spans:
+        end_line = bisect.bisect_right(line_starts, max(start_off, end_off - 1))
+        for m in _INLINE_IGNORE_DIRECTIVE_RE.finditer(body):
+            kind = m.group(1).lower()
+            if kind == "next-line" and not is_closed:
+                continue
+            rule_id = m.group(2).upper()
+            reason = m.group(3).strip().rstrip("*/->").strip()
+            if rule_id not in RULES or len(reason) < 3:
+                continue
+            entries.append(
+                _IgnoreEntry(
+                    source="inline",
+                    kind=kind,
+                    rule_id=rule_id,
+                    location=f"L{end_line}",
+                    reason=reason,
+                    target_line=(end_line + 1) if kind == "next-line" else 0,
+                )
+            )
+    return entries
+
+
+def _css_block_scan_extended(
+    css_text: str,
+    base_offset: int,
+    effective_mode: str,
+    design_tokens: Optional[DesignTokens],
+    raw_hits: List[Tuple[str, int, str]],
+) -> None:
+    """Runs CSS checks for UI-11, UI-12, UI-14, UI-15, UI-16, UI-18, and UI-19."""
+    clean_css = _mask_css_comments(css_text)
+    for selector, decls in _iter_css_rule_blocks(clean_css):
+        parsed = list(_parse_css_decls(decls))
+        if not parsed:
+            continue
+        sel_l = selector.lower()
+        is_heading_sel = bool(_CSS_HEADING_SEL_RE.search(sel_l))
+        is_exempt_side_sel = any(tok in sel_l for tok in ("blockquote", "[role=\"alert\"]", "[role='alert']", "[role=\"status\"]", "[role='status']"))
+
+        has_bg_clip_text = False
+        bg_clip_hit: Optional[Tuple[int, str]] = None
+        has_gradient_bg = False
+        has_radius = False
+        side_tab_hit: Optional[Tuple[int, str]] = None
+        has_thin_border = False
+        wide_shadow_hit: Optional[Tuple[int, str]] = None
+
+        for d_off, prop_l, val_l, raw_decl in parsed:
+            # UI-11: gradient text
+            if prop_l in ("background-clip", "-webkit-background-clip") and val_l == "text":
+                has_bg_clip_text = True
+                bg_clip_hit = (d_off, raw_decl)
+            if prop_l in ("background", "background-image") and "gradient(" in val_l:
+                has_gradient_bg = True
+
+            # UI-12: rounded + thick single-side border
+            if prop_l == "border-radius" and val_l not in ("0", "0px", "none", "inherit", "initial", "unset"):
+                has_radius = True
+            if prop_l in ("border-left", "border-right") and _CSS_BORDER_SIDE_THICK_RE.match(val_l):
+                if not _CSS_NEUTRAL_SIDE_COLOR_RE.search(val_l):
+                    side_tab_hit = (d_off, raw_decl)
+
+            # UI-14: extreme negative tracking on non-headings
+            if prop_l == "letter-spacing" and not is_heading_sel:
+                m_ls = _CSS_LETTER_SPACING_EM_RE.match(val_l)
+                if m_ls and float(m_ls.group(1)) <= -0.05:
+                    raw_hits.append(("UI-14", base_offset + d_off, raw_decl))
+
+            # UI-15 & UI-16: shadows & borders
+            if prop_l == "border" and _CSS_BORDER_1PX_RE.match(val_l):
+                has_thin_border = True
+            if prop_l == "box-shadow" and val_l not in ("none", "0", "inherit", "initial", "unset"):
+                if effective_mode != "game" and _has_hard_offset_shadow(val_l):
+                    raw_hits.append(("UI-15", base_offset + d_off, raw_decl))
+                for m_blur in _CSS_WIDE_SHADOW_BLUR_RE.finditer(val_l):
+                    if float(m_blur.group(1)) >= 16.0:
+                        wide_shadow_hit = (d_off, raw_decl)
+                        break
+
+            # UI-18: repeating stripes / 2-axis CSS grid background
+            if effective_mode != "game" and prop_l in ("background", "background-image"):
+                if _CSS_REPEATING_STRIPE_RE.search(val_l) or _CSS_GRID_GRADIENT_PAIR_RE.search(val_l):
+                    raw_hits.append(("UI-18", base_offset + d_off, raw_decl))
+
+            # UI-19: DESIGN.md token drift
+            if design_tokens is not None and "var(" not in val_l:
+                _check_css_decl_design_drift(prop_l, val_l, raw_decl, base_offset + d_off, design_tokens, raw_hits)
+
+        if has_bg_clip_text and has_gradient_bg and bg_clip_hit is not None:
+            raw_hits.append(("UI-11", base_offset + bg_clip_hit[0], bg_clip_hit[1]))
+        if has_radius and side_tab_hit is not None and not is_exempt_side_sel:
+            raw_hits.append(("UI-12", base_offset + side_tab_hit[0], side_tab_hit[1]))
+        if has_thin_border and wide_shadow_hit is not None:
+            raw_hits.append(("UI-16", base_offset + wide_shadow_hit[0], wide_shadow_hit[1]))
+
+
+def _check_css_decl_design_drift(
+    prop_l: str,
+    val_l: str,
+    raw_decl: str,
+    abs_offset: int,
+    tokens: DesignTokens,
+    raw_hits: List[Tuple[str, int, str]],
+) -> None:
+    if prop_l in ("color", "background-color", "border-color") and tokens.colors_rgb:
+        for hm in _DESIGN_HEX_RE.finditer(val_l):
+            norm = _normalize_hex6(hm.group(0))
+            if not norm or norm[0] in _DESIGN_EXEMPT_HEXES:
+                continue
+            r, g, b = norm[1]
+            if not any(abs(r - tr) <= 6 and abs(g - tg) <= 6 and abs(b - tb) <= 6 for tr, tg, tb in tokens.colors_rgb):
+                raw_hits.append(("UI-19", abs_offset, raw_decl))
+                return
+    elif prop_l == "font-family" and tokens.fonts:
+        families = _extract_font_families(val_l)
+        if families:
+            primary = families[0]
+            if primary not in _DESIGN_GENERIC_FONTS and primary not in tokens.fonts:
+                raw_hits.append(("UI-19", abs_offset, raw_decl))
+    elif prop_l == "border-radius" and tokens.radii_px:
+        if "9999px" in val_l or "50%" in val_l or val_l in ("0", "0px", "none", "inherit"):
+            return
+        for pm in _CSS_PX_VAL_RE.finditer(val_l):
+            px = float(pm.group(1))
+            if px <= 0:
+                continue
+            if not any(abs(px - tr) <= 0.5 for tr in tokens.radii_px):
+                raw_hits.append(("UI-19", abs_offset, raw_decl))
+                return
+    elif prop_l == "font-size" and tokens.font_sizes_px:
+        if "clamp(" in val_l or "calc(" in val_l:
+            return
+        px = _parse_len_to_px(val_l)
+        if px is not None and px > 0:
+            if not any(abs(px - ts) <= 0.5 for ts in tokens.font_sizes_px):
+                raw_hits.append(("UI-19", abs_offset, raw_decl))
+
+
+def _scan_extended_rules(
+    text: str,
+    path: str,
+    effective_mode: str,
+    design_tokens: Optional[DesignTokens],
+    raw_hits: List[Tuple[str, int, str]],
+) -> None:
+    """Runs ADR-0024 UI-11..UI-19 checks skipping comments and <script> blocks."""
+    ext = Path(path).suffix.lower() if path and path != "<stdin>" else ""
+    if ext == ".css":
+        _css_block_scan_extended(text, 0, effective_mode, design_tokens, raw_hits)
+        return
+
+    is_jsx = ext in {".jsx", ".tsx"} or ext == ""
+    masked, style_blocks = _scan_markup_regions(text, is_jsx=is_jsx)
+    for body_offset, body_text in style_blocks:
+        _css_block_scan_extended(body_text, body_offset, effective_mode, design_tokens, raw_hits)
+    if ext == "" and not style_blocks and "{" in text and next(iter(_iter_balanced_tags(_mask_css_comments(text))), None) is None:
+        _css_block_scan_extended(text, 0, effective_mode, design_tokens, raw_hits)
+        return
+
+    prev_heading_level: Optional[int] = None
+    prev_kicker_candidate: Optional[Tuple[int, str]] = None
+    open_p_uppercase: Optional[Tuple[int, str, int]] = None  # (open_offset, open_whole, content_start)
+
+    for offset, whole, is_close, raw_tag, attrs, is_self in _iter_balanced_tags(masked):
+        tag = raw_tag.lower()
+        is_void = is_self or tag in SELF_CLOSING_TAGS
+        tag_end = offset + len(whole)
+
+        if is_close:
+            if tag == "p" and open_p_uppercase is not None:
+                p_off, p_whole, c_start = open_p_uppercase
+                inner_txt = re.sub(r"<[^>]+>", " ", masked[c_start:offset])
+                inner_txt = " ".join(inner_txt.split())
+                if len(inner_txt) >= 60:
+                    raw_hits.append(("UI-14", p_off, p_whole))
+                open_p_uppercase = None
+            continue
+
+        cls_tokens = _extract_classes(attrs, include_expr=True)
+        cls_lower = [c.lower() for c in cls_tokens]
+        inline_style = _extract_inline_style(attrs)
+        inline_parsed = list(_parse_css_decls(_inline_style_chunks(inline_style))) if inline_style else []
+        role_val = (_extract_attr_value(attrs, "role") or "").strip().lower()
+        is_heading_tag = tag in {"h1", "h2", "h3", "h4", "h5", "h6"}
+
+        # UI-13: Sequential heading hierarchy skip (only after a prior heading appeared)
+        if is_heading_tag:
+            level = int(tag[1])
+            if prev_heading_level is not None and level > prev_heading_level + 1:
+                raw_hits.append(("UI-13", offset, whole))
+            prev_heading_level = level
+            # UI-17: kicker/eyebrow element immediately preceding h1/h2/h3
+            if level <= 3 and prev_kicker_candidate is not None:
+                raw_hits.append(("UI-17", prev_kicker_candidate[0], prev_kicker_candidate[1]))
+            prev_kicker_candidate = None
+        else:
+            # Track potential kicker/eyebrow element immediately before h1/h2/h3
+            has_eyebrow_cls = any(_TW_EYEBROW_CLASS_RE.match(c) for c in cls_lower)
+            has_eyebrow_pill = (
+                "uppercase" in cls_lower
+                and "rounded-full" in cls_lower
+                and any(c in {"tracking-wider", "tracking-widest"} for c in cls_lower)
+            )
+            if tag in {"span", "p", "div", "small", "label"} and (has_eyebrow_cls or has_eyebrow_pill):
+                prev_kicker_candidate = (offset, whole)
+            elif tag in {"section", "article", "main", "header", "footer", "nav", "ul", "ol", "table", "form"}:
+                prev_kicker_candidate = None
+
+        # UI-11: Gradient text (Tailwind or inline style)
+        has_tw_grad_text = any(_TW_BG_CLIP_TEXT_RE.match(c) for c in cls_tokens) and any(
+            _TW_GRADIENT_BG_RE.match(c) for c in cls_tokens
+        )
+        has_inline_clip = any(p in ("background-clip", "-webkit-background-clip") and v == "text" for _, p, v, _ in inline_parsed)
+        has_inline_grad = any(p in ("background", "background-image") and "gradient(" in v for _, p, v, _ in inline_parsed)
+        if has_tw_grad_text or (has_inline_clip and has_inline_grad):
+            raw_hits.append(("UI-11", offset, whole))
+
+        # UI-12: Side-stripe accent bar on rounded container (exempts blockquote & alert/status roles)
+        if tag != "blockquote" and role_val not in {"alert", "status"}:
+            has_tw_rounded = any(_TW_ROUNDED_NON_NONE_RE.match(c) for c in cls_lower)
+            has_tw_side_tab = any(_TW_SIDE_TAB_WIDTH_RE.match(c) for c in cls_lower)
+            has_in_radius = any(p == "border-radius" and v not in ("0", "0px", "none") for _, p, v, _ in inline_parsed)
+            has_in_side = any(
+                p in ("border-left", "border-right")
+                and _CSS_BORDER_SIDE_THICK_RE.match(v)
+                and not _CSS_NEUTRAL_SIDE_COLOR_RE.search(v)
+                for _, p, v, _ in inline_parsed
+            )
+            if (has_tw_rounded and has_tw_side_tab) or (has_in_radius and has_in_side):
+                raw_hits.append(("UI-12", offset, whole))
+
+        # UI-14: Non-heading extreme negative tracking OR body <p> uppercase (>= 60 chars)
+        if not is_heading_tag:
+            for c in cls_tokens:
+                m_tr = _TW_NEG_TRACKING_RE.match(c)
+                if m_tr and float(m_tr.group(1)) <= -0.05:
+                    raw_hits.append(("UI-14", offset, whole))
+                    break
+            for _, p, v, _ in inline_parsed:
+                if p == "letter-spacing":
+                    m_ls = _CSS_LETTER_SPACING_EM_RE.match(v)
+                    if m_ls and float(m_ls.group(1)) <= -0.05:
+                        raw_hits.append(("UI-14", offset, whole))
+                        break
+        if tag == "p" and not is_void:
+            is_upper_p = "uppercase" in cls_lower or any(p == "text-transform" and v == "uppercase" for _, p, v, _ in inline_parsed)
+            if is_upper_p:
+                open_p_uppercase = (offset, whole, tag_end)
+
+        # UI-15: Hard offset shadow (outside game mode)
+        if effective_mode != "game":
+            has_tw_hard_shadow = any(_TW_HARD_OFFSET_SHADOW_RE.match(c) for c in cls_tokens)
+            has_in_hard_shadow = any(
+                p == "box-shadow" and _has_hard_offset_shadow(v) for _, p, v, _ in inline_parsed
+            )
+            if has_tw_hard_shadow or has_in_hard_shadow:
+                raw_hits.append(("UI-15", offset, whole))
+
+        # UI-16: Thin 1px border + wide soft shadow
+        has_tw_thin_border = any(_TW_BORDER_THIN_RE.match(c) for c in cls_lower)
+        has_tw_wide_shadow = any(_TW_WIDE_SHADOW_RE.match(c) for c in cls_lower)
+        has_in_thin_border = any(p == "border" and _CSS_BORDER_1PX_RE.match(v) for _, p, v, _ in inline_parsed)
+        has_in_wide_shadow = any(
+            p == "box-shadow" and any(float(m.group(1)) >= 16.0 for m in _CSS_WIDE_SHADOW_BLUR_RE.finditer(v))
+            for _, p, v, _ in inline_parsed
+        )
+        if (has_tw_thin_border or has_in_thin_border) and (has_tw_wide_shadow or has_in_wide_shadow):
+            raw_hits.append(("UI-16", offset, whole))
+
+        # UI-18: Inline decorative stripes / grid background
+        if effective_mode != "game":
+            for _, p, v, _ in inline_parsed:
+                if p in ("background", "background-image") and (
+                    _CSS_REPEATING_STRIPE_RE.search(v) or _CSS_GRID_GRADIENT_PAIR_RE.search(v)
+                ):
+                    raw_hits.append(("UI-18", offset, whole))
+                    break
+
+        # UI-19: Inline style DESIGN.md token drift
+        if design_tokens is not None and inline_parsed:
+            for _, p, v, raw_decl in inline_parsed:
+                if "var(" not in v:
+                    _check_css_decl_design_drift(p, v, raw_decl, offset, design_tokens, raw_hits)
 
 
 def _extract_classes(attrs: str, *, include_expr: bool = False) -> List[str]:
@@ -1293,7 +2312,18 @@ def _mask_html_comments_linear(text: str) -> str:
     return "".join(out)
 
 
-def scan_text(text: str, *, path: str = "<stdin>", mode: str = "auto") -> FileReport:
+def scan_text(
+    text: str,
+    *,
+    path: str = "<stdin>",
+    mode: str = "auto",
+    use_ignores: bool = True,
+    load_design_system: bool = True,
+    design_tokens: Optional[DesignTokens] = None,
+    design_md_path: Optional[Path] = None,
+    ignore_config: Optional[IgnoreConfig] = None,
+    project_root: Optional[Path] = None,
+) -> FileReport:
     if mode not in MODES:
         raise ValueError(f"Unsupported mode: {mode}")
 
@@ -1301,6 +2331,35 @@ def scan_text(text: str, *, path: str = "<stdin>", mode: str = "auto") -> FileRe
         effective_mode = "game" if CANVAS_SIGNAL_RE.search(text) else "utility"
     else:
         effective_mode = mode
+
+    # Resolve real on-disk anchor strictly when explicit path/root is provided or path exists on disk
+    disk_anchor_dir: Optional[Path] = None
+    if project_root is not None:
+        disk_anchor_dir = Path(project_root)
+    elif path and path != "<stdin>":
+        cand_file = Path(path)
+        try:
+            if cand_file.is_file() and not cand_file.is_symlink():
+                disk_anchor_dir = cand_file.parent
+        except OSError:
+            disk_anchor_dir = None
+
+    resolved_tokens = design_tokens
+    if resolved_tokens is None and load_design_system:
+        if design_md_path is not None:
+            resolved_tokens = _load_design_tokens(Path(design_md_path))
+        elif disk_anchor_dir is not None:
+            found_design = _discover_ancestor_file(disk_anchor_dir, "DESIGN.md")
+            if found_design is not None:
+                resolved_tokens = _load_design_tokens(found_design)
+
+    resolved_ignore_cfg = ignore_config
+    owned_ignore_cfg = False
+    if resolved_ignore_cfg is None and use_ignores and disk_anchor_dir is not None:
+        found_ign = _discover_ancestor_file(disk_anchor_dir, ".plumbwork-ui-ignore.json")
+        if found_ign is not None:
+            resolved_ignore_cfg = load_ignore_config(found_ign)
+            owned_ignore_cfg = True
 
     line_starts = _line_lookup_table(text)
     raw_hits: List[Tuple[str, int, str]] = []
@@ -1333,12 +2392,7 @@ def scan_text(text: str, *, path: str = "<stdin>", mode: str = "auto") -> FileRe
 
         if not is_close:
             classes = _extract_classes(attrs)
-            style_m = STYLE_ATTR_RE.search(attrs)
-            style = (
-                (style_m.group(1) if style_m.group(1) is not None else (style_m.group(2) or ""))
-                if style_m
-                else ""
-            )
+            style = _extract_inline_style(attrs)
             card_sig = _card_signature(tag, classes, style) if tag in CONTAINER_TAGS else None
             exempt = _is_exempt_boundary(tag, attrs, classes)
 
@@ -1431,7 +2485,30 @@ def scan_text(text: str, *, path: str = "<stdin>", mode: str = "auto") -> FileRe
     # 5. UI-6..UI-10: Deterministic web accessibility rules (skipping comments and <script> blocks)
     _scan_a11y_rules(text, path, raw_hits)
 
+    # 6. UI-11..UI-19: Extended blocking & advisory structural/typography/design-system rules
+    _scan_extended_rules(text, path, effective_mode, resolved_tokens, raw_hits)
+
     raw_hits.sort(key=lambda h: (h[1], RULE_ORDER[h[0]]))
+
+    ext_lower = Path(path).suffix.lower() if path and path != "<stdin>" else ""
+    inline_entries = (
+        _extract_inline_ignores(text, line_starts, is_js_like=ext_lower in {".jsx", ".tsx", ".vue", ".svelte", ""})
+        if use_ignores
+        else []
+    )
+    norm_posix_path = path.replace("\\", "/")
+    base_name = Path(path).name if path and path != "<stdin>" else ""
+
+    def _matches_file_glob(glob_pat: str) -> bool:
+        if not glob_pat:
+            return True
+        pat = glob_pat.replace("\\", "/")
+        return (
+            fnmatch.fnmatch(norm_posix_path, pat)
+            or fnmatch.fnmatch(norm_posix_path, f"*/{pat}")
+            or (bool(base_name) and fnmatch.fnmatch(base_name, pat))
+        )
+
     findings: List[Finding] = []
     for rule_id, offset, span in raw_hits:
         spec = RULES[rule_id]
@@ -1439,6 +2516,43 @@ def scan_text(text: str, *, path: str = "<stdin>", mode: str = "auto") -> FileRe
         clean_span = " ".join(span.split())
         if len(clean_span) > 80:
             clean_span = clean_span[:77] + "..."
+
+        suppressed = False
+        if use_ignores:
+            for entry in inline_entries:
+                if entry.rule_id != rule_id:
+                    continue
+                if entry.kind == "file" or (entry.kind == "next-line" and entry.target_line == line_num):
+                    entry.used = True
+                    suppressed = True
+                    break
+            if not suppressed and resolved_ignore_cfg is not None:
+                hay_l = f"{clean_span} {excerpt}".lower()
+                for entry in resolved_ignore_cfg.entries:
+                    if entry.kind == "config-file":
+                        # ignoreFiles never blanket-suppresses blocking rules UI-1..UI-14
+                        if not spec.blocking and _matches_file_glob(entry.file_glob):
+                            entry.used = True
+                            suppressed = True
+                            break
+                    elif entry.kind == "rule":
+                        if not spec.blocking and entry.rule_id == rule_id:
+                            entry.used = True
+                            suppressed = True
+                            break
+                    elif entry.kind == "value":
+                        match_hay = clean_span.lower() if spec.blocking else hay_l
+                        if (
+                            entry.rule_id == rule_id
+                            and _matches_file_glob(entry.file_glob)
+                            and entry.value_sub in match_hay
+                        ):
+                            entry.used = True
+                            suppressed = True
+                            break
+        if suppressed:
+            continue
+
         findings.append(
             Finding(
                 rule_id=rule_id,
@@ -1451,8 +2565,30 @@ def scan_text(text: str, *, path: str = "<stdin>", mode: str = "auto") -> FileRe
             )
         )
 
+    unused_ignores: List[UnusedIgnore] = []
+    if use_ignores:
+        for entry in inline_entries:
+            if not entry.used:
+                unused_ignores.append(
+                    UnusedIgnore(
+                        source=entry.source,
+                        rule_id=entry.rule_id,
+                        location=f"{path}:{entry.location}",
+                        detail=f"plumbwork-ui-ignore-{entry.kind} {entry.rule_id}",
+                        reason=entry.reason,
+                    )
+                )
+        if owned_ignore_cfg and resolved_ignore_cfg is not None:
+            unused_ignores.extend(resolved_ignore_cfg.unused_ignores())
+
     total_lines = max(1, len(line_starts))
-    return FileReport(path=path, mode=effective_mode, lines=total_lines, findings=findings)
+    return FileReport(
+        path=path,
+        mode=effective_mode,
+        lines=total_lines,
+        findings=findings,
+        unused_ignores=unused_ignores,
+    )
 
 
 def _iter_paths(inputs: Sequence[str]) -> Iterable[Path]:
@@ -1487,9 +2623,10 @@ def _iter_paths(inputs: Sequence[str]) -> Iterable[Path]:
                         yield child
 
 
-def _format_human(reports: Sequence[FileReport]) -> str:
+def _format_human(reports: Sequence[FileReport], extra_unused: Sequence[UnusedIgnore] = ()) -> str:
     total = sum(len(r.findings) for r in reports)
-    if total == 0:
+    all_unused = [u for r in reports for u in r.unused_ignores] + list(extra_unused)
+    if total == 0 and not all_unused:
         return "No structural UI slop findings."
     out: List[str] = []
     for report in reports:
@@ -1500,29 +2637,136 @@ def _format_human(reports: Sequence[FileReport]) -> str:
             out.append(f"  L{f.line_number} [{f.rule_id}] ({f.severity}) {RULES[f.rule_id].description}")
             out.append(f"    Matched: \"{f.matched_span}\"")
             out.append(f"    Fix:     {f.fix_hint}")
+    if all_unused:
+        out.append(f"=== Unused UI Ignores ({len(all_unused)}) ===")
+        for u in all_unused:
+            out.append(f"  [{u.source}] {u.location} ({u.rule_id}): {u.detail} — reason: {u.reason}")
     return "\n".join(out)
 
 
-def _format_summary(reports: Sequence[FileReport]) -> str:
+def _format_summary(
+    reports: Sequence[FileReport],
+    *,
+    strict: bool = False,
+    unused_ignores: Sequence[UnusedIgnore] = (),
+    check_unused: bool = False,
+) -> str:
     counts: Dict[str, int] = {rid: 0 for rid in RULES}
     total_lines = 0
+    blocking_count = 0
+    advisory_count = 0
     for r in reports:
         total_lines += r.lines
         for f in r.findings:
             counts[f.rule_id] += 1
-    total_findings = sum(counts.values())
-    status = "PASS" if total_findings == 0 else "FAIL (Action Required)"
+            if RULES[f.rule_id].blocking:
+                blocking_count += 1
+            else:
+                advisory_count += 1
+    total_findings = blocking_count + advisory_count
+    unused_fail = check_unused and len(unused_ignores) > 0
+    if blocking_count > 0 or (strict and advisory_count > 0) or unused_fail:
+        status = "FAIL (Action Required)"
+    elif advisory_count > 0:
+        status = f"PASS ({advisory_count} advisory)"
+    else:
+        status = "PASS"
     lines = [
-        f"UI Slop Structural Summary — Files: {len(reports)} | Lines: {total_lines} | Findings: {total_findings}",
+        f"UI Slop Structural Summary — Files: {len(reports)} | Lines: {total_lines} | Findings: {total_findings} (blocking={blocking_count}, advisory={advisory_count})",
         f"Status: {status}",
         "-" * 72,
     ]
     for rid, spec in RULES.items():
         if counts[rid] > 0:
-            lines.append(f"  {rid:<6} {counts[rid]:>4}  ({spec.severity:<6}) {spec.description}")
-    if total_findings == 0:
+            lines.append(f"  {rid:<6} {counts[rid]:>4}  ({spec.severity:<8}) {spec.description}")
+    if total_findings == 0 and not unused_fail:
         lines.append("  All structural UI checks passed (0 findings).")
+    if unused_fail:
+        lines.append(f"  Unused UI ignores ({len(unused_ignores)}):")
+        for u in unused_ignores:
+            lines.append(f"    [{u.source}] {u.location} ({u.rule_id}): {u.detail} — reason: {u.reason}")
     return "\n".join(lines)
+
+
+def _format_sarif(
+    reports: Sequence[FileReport],
+    *,
+    unused_ignores: Sequence[UnusedIgnore] = (),
+    check_unused: bool = False,
+) -> str:
+    sev_map = {"high": "error", "medium": "warning", "advisory": "note"}
+    sarif_rules = [
+        {
+            "id": spec.rule_id,
+            "name": spec.category,
+            "shortDescription": {"text": spec.description},
+            "help": {"text": spec.fix_hint},
+            "defaultConfiguration": {"level": sev_map.get(spec.severity, "warning")},
+        }
+        for spec in RULES.values()
+    ]
+    if check_unused and unused_ignores:
+        sarif_rules.append(
+            {
+                "id": "UI-UNUSED-IGNORE",
+                "name": "unused-ignore",
+                "shortDescription": {"text": "Unused UI ignore directive or config entry"},
+                "help": {"text": "Remove stale inline or .plumbwork-ui-ignore.json suppressions that match no findings."},
+                "defaultConfiguration": {"level": "warning"},
+            }
+        )
+    results = []
+    for report in reports:
+        uri = report.path.replace("\\", "/")
+        for f in report.findings:
+            results.append(
+                {
+                    "ruleId": f.rule_id,
+                    "level": sev_map.get(f.severity, "warning"),
+                    "message": {"text": f"{RULES[f.rule_id].description}: \"{f.matched_span}\" — {f.fix_hint}"},
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {"uri": uri},
+                                "region": {"startLine": f.line_number},
+                            }
+                        }
+                    ],
+                }
+            )
+    if check_unused:
+        for u in unused_ignores:
+            results.append(
+                {
+                    "ruleId": "UI-UNUSED-IGNORE",
+                    "level": "warning",
+                    "message": {"text": f"Unused {u.source} ignore ({u.rule_id}) at {u.location}: {u.detail} — {u.reason}"},
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {"uri": u.location.replace("\\", "/")},
+                            }
+                        }
+                    ],
+                }
+            )
+    doc = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "plumbwork-ui-slop",
+                        "informationUri": "https://github.com/tozhax/plumbwork",
+                        "rules": sarif_rules,
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+    return json.dumps(doc, indent=2, ensure_ascii=False)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -1538,44 +2782,108 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
     parser.add_argument("--summary", action="store_true", help="Emit a per-rule summary table.")
+    parser.add_argument("--sarif", action="store_true", help="Emit SARIF 2.1.0 JSON output.")
+    parser.add_argument("--strict", action="store_true", help="Exit 1 on advisory findings (UI-15..UI-19) too.")
+    parser.add_argument("--design-md", dest="design_md", default=None, help="Explicit DESIGN.md path for UI-19 token-drift checks.")
+    parser.add_argument("--no-design-system", action="store_true", help="Disable automatic DESIGN.md token-drift discovery (UI-19).")
+    parser.add_argument("--no-ignores", action="store_true", help="Bypass all inline and .plumbwork-ui-ignore.json suppressions.")
+    parser.add_argument(
+        "--check-unused-ignores",
+        action="store_true",
+        help="Report unused inline/config ignore directives and exit 1 if any remain.",
+    )
 
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code != 0 else 0
 
-    if args.json and args.summary:
-        sys.stderr.write("error: --json and --summary cannot be used together.\n")
+    if sum(bool(flag) for flag in (args.json, args.summary, args.sarif)) > 1:
+        sys.stderr.write("error: --json, --summary, and --sarif are mutually exclusive.\n")
         return 2
 
     reports: List[FileReport] = []
+    shared_ignore_cfgs: Dict[Path, IgnoreConfig] = {}
+    explicit_design_tokens: Optional[DesignTokens] = None
+
     try:
+        explicit_design_active = bool(args.design_md and not args.no_design_system)
+        if explicit_design_active:
+            explicit_design_tokens = _load_design_tokens(Path(args.design_md))
+
+        auto_load_design = (not args.no_design_system) and (not explicit_design_active)
         if list(args.paths) == ["-"]:
             content = sys.stdin.read(MAX_SCAN_FILE_BYTES + 1)
             if len(content.encode("utf-8")) > MAX_SCAN_FILE_BYTES:
                 raise ValueError(f"Stdin exceeds {MAX_SCAN_FILE_BYTES} byte scan limit")
-            reports.append(scan_text(content, path="<stdin>", mode=args.mode))
+            reports.append(
+                scan_text(
+                    content,
+                    path="<stdin>",
+                    mode=args.mode,
+                    use_ignores=not args.no_ignores,
+                    load_design_system=auto_load_design,
+                    design_tokens=explicit_design_tokens,
+                )
+            )
         else:
             for file_path in _iter_paths(args.paths):
                 text = file_path.read_text(encoding="utf-8-sig")
-                reports.append(scan_text(text, path=str(file_path), mode=args.mode))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
+                cfg_for_file: Optional[IgnoreConfig] = None
+                if not args.no_ignores:
+                    found_cfg = _discover_ancestor_file(file_path.parent, ".plumbwork-ui-ignore.json")
+                    if found_cfg is not None:
+                        if found_cfg not in shared_ignore_cfgs:
+                            shared_ignore_cfgs[found_cfg] = load_ignore_config(found_cfg)
+                        cfg_for_file = shared_ignore_cfgs[found_cfg]
+                reports.append(
+                    scan_text(
+                        text,
+                        path=str(file_path),
+                        mode=args.mode,
+                        use_ignores=not args.no_ignores,
+                        load_design_system=auto_load_design,
+                        design_tokens=explicit_design_tokens,
+                        ignore_config=cfg_for_file,
+                    )
+                )
+    except (OSError, UnicodeDecodeError, ValueError, RuntimeError) as exc:
         sys.stderr.write(f"error: {exc}\n")
         return 2
 
-    total_findings = sum(len(r.findings) for r in reports)
-    if args.json:
-        payload = {
+    extra_unused_cfg: List[UnusedIgnore] = []
+    if not args.no_ignores:
+        for cfg in shared_ignore_cfgs.values():
+            extra_unused_cfg.extend(cfg.unused_ignores())
+
+    blocking_total = sum(len(r.blocking_findings) for r in reports)
+    advisory_total = sum(len(r.advisory_findings) for r in reports)
+    total_findings = blocking_total + advisory_total
+    all_unused = [u for r in reports for u in r.unused_ignores] + extra_unused_cfg
+
+    if args.sarif:
+        print(_format_sarif(reports, unused_ignores=all_unused, check_unused=args.check_unused_ignores))
+    elif args.json:
+        payload: Dict[str, object] = {
             "files": [r.to_dict() for r in reports],
             "total_findings": total_findings,
+            "blocking_findings": blocking_total,
+            "advisory_findings": advisory_total,
         }
+        if args.check_unused_ignores or all_unused:
+            payload["unused_ignores"] = [u.to_dict() for u in all_unused]
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     elif args.summary:
-        print(_format_summary(reports))
+        print(_format_summary(reports, strict=args.strict, unused_ignores=all_unused, check_unused=args.check_unused_ignores))
     else:
-        print(_format_human(reports))
+        print(_format_human(reports, extra_unused=extra_unused_cfg if args.check_unused_ignores else ()))
 
-    return 1 if total_findings > 0 else 0
+    has_fail = (
+        blocking_total > 0
+        or (args.strict and advisory_total > 0)
+        or (args.check_unused_ignores and len(all_unused) > 0)
+    )
+    return 1 if has_fail else 0
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ from porter.analyzer import SuitabilityAnalyzer
 from porter.archive import inspect_zip
 from porter.frontmatter import FrontmatterError, dump_frontmatter, parse_frontmatter_block, split_frontmatter
 from porter.sanitizer import ConstitutionalSanitizer
+from porter.skill_audit import inspect_directory
 
 
 class PorterBridge:
@@ -87,6 +88,7 @@ class PorterBridge:
             "adaptability_score": report.adaptability_score,
             "target_type": report.recommended_type,
             "is_archive": False,
+            "is_directory": False,
             "violations": violations,
             "warnings": warnings,
             "recommendations": recommendations,
@@ -97,18 +99,23 @@ class PorterBridge:
             "is_admissible": report.is_safe_to_import,
         }
 
-    def _inspect_zip_archive(self, archive_path: Path) -> Dict[str, Any]:
-        """Runs read-only ZIP inspection via porter.archive.inspect_zip."""
-        report = inspect_zip(archive_path, harness_root=self.target_dir)
+    def _format_bundle_report(
+        self,
+        report: Any,
+        *,
+        name: str,
+        category: str,
+        target_type: str,
+        default_recommendation: str,
+    ) -> Dict[str, Any]:
+        """Formats read-only ZIP archive or skill-directory inspection reports into the shared bridge schema."""
         md = report.to_markdown()
         violations = [
             f"[{h.kind}] {h.member + ': ' if h.member else ''}{h.message}"
             for h in report.hazards
         ]
         warnings = []
-        recommendations = [
-            "Archives are read-only evidence (GEMINI.md Rule 16); never unpack or stage blindly."
-        ]
+        recommendations = [default_recommendation]
         scores = []
         for m in report.members:
             if m.constitutional_score is not None:
@@ -121,14 +128,15 @@ class PorterBridge:
                     warnings.append(entry)
                 if issue.suggested_fix:
                     recommendations.append(f"{m.name}: {issue.suggested_fix}")
-        alignment_score = 0 if report.hazards else (min(scores) if scores else 100)
+        alignment_score = 0 if (report.hazards or violations) else (min(scores) if scores else 100)
         return {
-            "name": archive_path.stem,
-            "category": "ZIP Archive",
+            "name": name,
+            "category": category,
             "alignment_score": alignment_score,
             "adaptability_score": 100 if report.is_safe else 0,
-            "target_type": "archive",
-            "is_archive": True,
+            "target_type": target_type,
+            "is_archive": target_type == "archive",
+            "is_directory": target_type == "directory",
             "violations": violations,
             "warnings": warnings,
             "recommendations": recommendations,
@@ -139,6 +147,28 @@ class PorterBridge:
             "is_admissible": report.is_safe,
         }
 
+    def _inspect_zip_archive(self, archive_path: Path) -> Dict[str, Any]:
+        """Runs read-only ZIP inspection via porter.archive.inspect_zip."""
+        report = inspect_zip(archive_path, harness_root=self.target_dir)
+        return self._format_bundle_report(
+            report,
+            name=archive_path.stem,
+            category="ZIP Archive",
+            target_type="archive",
+            default_recommendation="Archives are read-only evidence (GEMINI.md Rule 16); never unpack or stage blindly.",
+        )
+
+    def _inspect_directory_bundle(self, dir_path: Path) -> Dict[str, Any]:
+        """Runs read-only skill-bundle directory inspection via porter.skill_audit.inspect_directory."""
+        report = inspect_directory(dir_path, harness_root=self.target_dir)
+        return self._format_bundle_report(
+            report,
+            name=dir_path.name,
+            category="Skill Directory Bundle",
+            target_type="directory",
+            default_recommendation="Skill directories are inspected as read-only evidence (GEMINI.md Rule 16); never auto-stage directories into rules/.",
+        )
+
     @staticmethod
     def _is_zip_source(source_path_or_url: str) -> bool:
         import urllib.parse
@@ -148,7 +178,7 @@ class PorterBridge:
         return source_path_or_url.lower().endswith(".zip")
 
     def inspect_source(self, source_path_or_url: str) -> Dict[str, Any]:
-        """Loads and inspects an external file path, local ZIP archive, or URL with strict SSRF protection."""
+        """Loads and inspects an external file path, local skill directory, local ZIP archive, or URL with strict SSRF protection."""
         import stat
         import urllib.parse
         from porter.mcp_audit import MAX_CONFIG_BYTES
@@ -170,7 +200,16 @@ class PorterBridge:
             source_name = Path(parsed.path).name or "remote_rule"
             source_id = parsed.path or source_name
         else:
-            p = Path(source_path_or_url).resolve()
+            raw_p = Path(source_path_or_url)
+            try:
+                lst = os.lstat(raw_p)
+            except FileNotFoundError as exc:
+                raise FileNotFoundError(f"Source file not found: {source_path_or_url}") from exc
+            except OSError:
+                raise
+            if stat.S_ISDIR(lst.st_mode) or (stat.S_ISLNK(lst.st_mode) and raw_p.is_dir()):
+                return self._inspect_directory_bundle(raw_p)
+            p = raw_p.resolve()
             if not p.exists():
                 raise FileNotFoundError(f"Source file not found: {source_path_or_url}")
             if is_zip or p.suffix.lower() == ".zip":
@@ -211,7 +250,7 @@ class PorterBridge:
         """
         Executes the Staging & Ingestion Gate:
         1. Re-inspects the source and checks it matches the reviewed content hash.
-        2. Refuses ZIP archives (GEMINI.md Rule 16: archives are inspected, never extracted/installed).
+        2. Refuses ZIP archives and local skill directories (GEMINI.md Rule 16: inspected as read-only evidence, never extracted or auto-staged).
         3. Synthesizes valid YAML frontmatter via dump_frontmatter when absent.
         4. Takes an automatic pre-ingestion snapshot.
         5. Unlocks the governance scope (only if it is locked).
@@ -229,6 +268,11 @@ class PorterBridge:
             return (
                 False,
                 "Ingestion rejected: ZIP archives are read-only evidence and are never extracted or installed (GEMINI.md Rule 16).",
+            )
+        if inspection.get("is_directory") or inspection.get("target_type") == "directory":
+            return (
+                False,
+                "Ingestion rejected: Skill directories are read-only evidence and cannot be auto-staged into rules/ (GEMINI.md Rule 16).",
             )
         if expected_sha256 and inspection["content_sha256"] != expected_sha256:
             return False, "Ingestion rejected: the source changed after it was reviewed. Inspect it again."

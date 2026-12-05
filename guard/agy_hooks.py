@@ -162,7 +162,7 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         '_SAFE_READONLY_OBJECT_METHODS', '_SAFE_READONLY_PY_BUILTINS', '_SCRIPT_C_EXTRACT_RE',
         '_SHELL_C_EXTRACT_RE', '_SHELL_DOTDOT_TOKEN_RE', '_SHELL_MUTATION_INDICATOR_RE', '_SHELL_PUNCT_CHARS',
         '_SHELL_VERB_SKIP_NAMES', '_SIMPLE_VAR_ASSIGN_RE', '_SINGLE_WRAPPER_PAT', '_STR_ARGV_TOKEN_RE',
-        '_STR_LIST_SEQ_RE', '_SUBPARSER_OPTS', '_TERMINAL_INJECTION_RE', '_TERMINAL_MUX_SEGMENT_RE',
+        '_STR_LIST_SEQ_RE', '_SUBPARSER_OPTS', '_SkillAndCredShellGuard', '_TERMINAL_INJECTION_RE', '_TERMINAL_MUX_SEGMENT_RE',
         '_WORKFLOW_ARCHIVE_READONLY_MODE_RE', '_WORKFLOW_INSTALL_EXEC_BODY', '_WORKFLOW_INSTALL_EXEC_RE',
         '_WORKFLOW_MAX_ARG_DEPTH', '_WORKFLOW_MAX_BYTES', '_WORKFLOW_MAX_FOLDED_LEN', '_WORKFLOW_READONLY_MODE_RE',
         '_WRAPPER_VAL_FLAGS', '_blank_quoted_spans', '_check_pep263_cookie', '_cmd_input_buffer_key',
@@ -225,6 +225,7 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         '_NON_GIT_SCAN_EXTS', '_NON_GIT_WALK_SKIP_DIRS',
         '_NON_NORMAL_STOP_REASONS', '_PLACEHOLDER_LINK_RE', '_PY_TEST_DEF_RE', '_RELAXED_JS_RE',
         '_RELAXED_PY_CMP_RE', '_RELAXED_PY_TRUTHY_RE', '_RELAXED_UNITTEST_RE', '_SCANNER_EXEMPT_SUFFIXES',
+        '_STOP_GATE_UI_FINDING_MAX_BYTES', '_STOP_GATE_UI_MAX_FINDINGS_PER_FILE',
         '_STRICT_JS_EQ_RE', '_STRICT_PY_EQ_RE', '_STRICT_READONLY_TOOL_NAMES', '_STRICT_UNITTEST_EQ_RE',
         '_STRING_LIT_RE', '_StopQualityRules', '_TAUTOLOGY_JS_RE', '_TAUTOLOGY_PY_RE',
         '_TEST_RUNNER_SNIFF_RE', '_TEST_SKIP_RE', '_UI_SLOP_EXTENSIONS', '_UI_SLOP_SCANNER_LOADED',
@@ -235,13 +236,14 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         '_conversation_has_recorded_writes', '_conversation_write_provenance', '_extract_diff_paths',
         '_extract_latest_assistant_message', '_extract_relaxed_assert_subject',
         '_extract_strict_assert_subject', '_filter_diff_excluding_paths', '_finding_structural_key',
-        '_has_authorized_test_modifications', '_inspect_markdown_added_links',
+        '_format_ui_slop_finding', '_has_authorized_test_modifications', '_inspect_markdown_added_links',
         '_inspect_non_git_touched_files', '_is_deferrable_question', '_is_exempt_harness_scanner_path',
         '_is_git_unborn_head', '_is_test_path', '_load_ui_slop_scanner', '_normalize_assert_subject',
         '_notify_stop_circuit_breaker', '_pre_existing_dirty_test_paths', '_record_flight_stop',
         '_resolve_session_flight_base_head', '_sanitize_operator_text',
-        '_scan_stale_negative_assertions', '_session_flight_base_head',
-        '_should_use_session_base_head', '_transcript_proves_readonly_turn', '_unquote_git_diff_path',
+        '_scan_stale_negative_assertions', '_scan_ui_slop_blocking_findings', '_session_flight_base_head',
+        '_should_use_session_base_head', '_transcript_proves_readonly_turn',
+        '_ui_slop_finding_identity', '_unquote_git_diff_path',
         '_verify_all_workspaces_test_boundary', '_verify_workspace_test_boundary', 'handle_stop',
         'inspect_git_diff', 'validate_structured_content', 'validate_ui_slop_content',
     ),
@@ -525,7 +527,7 @@ def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
     event = arg_event or str(payload.get("hookEventName") or "")
     if stdin_invalid and not event and raw:
         m_ev = _RAW_HOOK_EVENT_RE.search(raw)
-        if m_ev:
+        if m_ev and _is_stop_event(m_ev.group(1)):
             event = m_ev.group(1).strip()
 
     if stdin_invalid and (_is_pre_tool_use_event(event) or not event):

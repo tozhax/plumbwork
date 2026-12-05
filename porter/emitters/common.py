@@ -16,13 +16,16 @@ import base64
 import errno
 import json
 import os
+import re
 import secrets
 import stat
+import sys
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 
-from porter.frontmatter import FrontmatterError, parse_frontmatter
+from porter.frontmatter import parse_frontmatter_block, split_frontmatter
+from porter.mcp_audit import strip_hidden_unicode
 from porter.models import UniversalManifest
 from porter.sanitizer import ConstitutionalSanitizer
 
@@ -30,6 +33,7 @@ Content = Union[str, bytes]
 Plan = Dict[Path, Content]
 
 TEMPLATES_DIR = "templates"
+DEGRADED_AGENTS_SUBDIR = "degraded"
 EXPORT_RECEIPT_FILENAME = ".porter-export-receipt.json"
 _KNOWN_EXPORT_ROOT_DIRS = frozenset({".cursor", ".claude", ".aider", ".agents"})
 _KNOWN_EXPORT_ROOT_FILES = frozenset({"CLAUDE.md", "AGENTS.md", "CONVENTIONS.md", ".aider.conf.yml", "RULES.md"})
@@ -124,13 +128,87 @@ STANDALONE_AGENT_BASELINE = """## Prompt Defense & Constitutional Baseline (Inje
 - Constitutional invariants: report zero-change/no-op when no defect is proven and attempt Popperian falsification; relaxing, skipping, or deleting test assertions and production test-runner sniffing (`C9`) are strictly forbidden; enforce exact dependency version pinning, forbid unvetted remote scripts, and restrict recommendations to surgical scope reusing existing codebase helpers first."""
 
 
+_EXPORT_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_ACCESS_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_WIN_RESERVED_STEMS = frozenset({
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+})
+_LINE_SEP_RE = re.compile(r"\r\n|\r|\x85|\u2028|\u2029")
+_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?--!?>")
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_BASELINE_HEADING_RE = re.compile(r"^##[ \t]+Prompt Defense(?: & Constitutional)? Baseline\b")
+
+
+def validate_export_slug(raw_name: Any, kind: str = "item") -> str:
+    """Validates a single-segment export identifier, blocking traversal, whitespace padding, and Windows device names."""
+    if not isinstance(raw_name, str) or not raw_name or raw_name != raw_name.strip():
+        raise ValueError(f"Invalid {kind} name for export: {raw_name!r}")
+    if ".." in raw_name or raw_name.endswith(".") or not _EXPORT_SLUG_RE.match(raw_name):
+        raise ValueError(f"Invalid {kind} name for export: {raw_name!r}")
+    stem = raw_name.split(".", 1)[0].lower()
+    if stem in _WIN_RESERVED_STEMS:
+        raise ValueError(f"Invalid {kind} name for export (reserved device name): {raw_name!r}")
+    return raw_name
+
+
+def _validate_safe_rel_path(raw_rel: Any, kind: str = "relative path") -> PurePosixPath:
+    if not isinstance(raw_rel, str) or not raw_rel or raw_rel != raw_rel.strip():
+        raise ValueError(f"Invalid {kind} for export: {raw_rel!r}")
+    if "\\" in raw_rel or raw_rel.startswith("/") or raw_rel.endswith("/") or "\x00" in raw_rel:
+        raise ValueError(f"Invalid {kind} for export: {raw_rel!r}")
+    raw_segs = raw_rel.split("/")
+    if any(seg in ("", ".", "..") or seg.endswith(".") or ":" in seg for seg in raw_segs):
+        raise ValueError(f"Invalid {kind} for export: {raw_rel!r}")
+    for seg in raw_segs:
+        if seg.split(".", 1)[0].lower() in _WIN_RESERVED_STEMS:
+            raise ValueError(f"Invalid {kind} for export (reserved device name): {raw_rel!r}")
+    pure = _safe_rel_posix(raw_rel)
+    if pure is None or len(pure.parts) != len(raw_segs):
+        raise ValueError(f"Invalid {kind} for export: {raw_rel!r}")
+    return pure
+
+
+def _sanitize_single_line_text(text: str, target: str) -> str:
+    """Sanitizes single-line metadata (descriptions) without fence-mask bypasses or invisible Unicode."""
+    cleaned = strip_hidden_unicode(_LINE_SEP_RE.sub(" ", text))
+    cleaned = re.sub(r"`{3,}|~{3,}", " ", cleaned)
+    sanitized = ConstitutionalSanitizer.sanitize_for_export(cleaned, target=target)
+    return " ".join(_LINE_SEP_RE.sub(" ", sanitized).split())
+
+
+def _has_active_baseline_heading_and_fence(text: str) -> Tuple[bool, Optional[Tuple[str, int]]]:
+    """Detects an active (non-comment, non-fenced) baseline heading and any unclosed trailing code fence."""
+    no_comments = _HTML_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    open_fence: Optional[Tuple[str, int]] = None
+    has_heading = False
+    for line in no_comments.split("\n"):
+        m_fence = _FENCE_OPEN_RE.match(line)
+        if m_fence:
+            marker = m_fence.group(1)
+            ch, length = marker[0], len(marker)
+            if open_fence is None:
+                open_fence = (ch, length)
+            elif open_fence[0] == ch and length >= open_fence[1] and line[m_fence.end():].strip() == "":
+                open_fence = None
+            continue
+        if open_fence is None and _BASELINE_HEADING_RE.match(line.strip()):
+            has_heading = True
+    return has_heading, open_fence
+
+
 def inject_standalone_agent_baseline(body: str) -> str:
     """Appends the standalone Prompt Defense & Constitutional Baseline to exported agent bodies."""
-    clean = body.strip()
-    if "## Prompt Defense & Constitutional Baseline" in clean or "## Prompt Defense Baseline" in clean:
-        return clean
+    clean = _LINE_SEP_RE.sub("\n", body).strip()
     if not clean:
         return STANDALONE_AGENT_BASELINE
+    has_heading, open_fence = _has_active_baseline_heading_and_fence(clean)
+    if has_heading:
+        return clean
+    if open_fence is not None:
+        ch, length = open_fence
+        clean = f"{clean}\n{ch * length}"
     return f"{clean}\n\n{STANDALONE_AGENT_BASELINE}"
 
 
@@ -150,60 +228,208 @@ def plan_support_tree(manifest: UniversalManifest, skills_root: Path, agents_roo
     """Returns (file plan, symlink plan) reproducing every skill and agent verbatim."""
     plan: Plan = {}
     links: Dict[Path, str] = {}
+    seen_skills: Set[str] = set()
     for skill in manifest.skills:
-        name = skill.get("name")
-        if not name:
+        raw_name = skill.get("name")
+        if raw_name is None or raw_name == "":
             continue
+        name = validate_export_slug(raw_name, kind="skill")
+        if name.lower() in seen_skills:
+            raise ValueError(f"Duplicate or case-colliding skill name in manifest: {name!r}")
+        seen_skills.add(name.lower())
         base = skills_root / name
         plan[base / "SKILL.md"] = skill.get("raw", "")
         for rel, value in (skill.get("subfiles") or {}).items():
-            plan[base / rel] = decode_subfile(value)
+            pure_rel = _validate_safe_rel_path(rel, kind=f"skill '{name}' subfile")
+            plan[base.joinpath(*pure_rel.parts)] = decode_subfile(value)
         for rel, target in (skill.get("links") or {}).items():
-            links[base / rel] = target
+            pure_rel = _validate_safe_rel_path(rel, kind=f"skill '{name}' link")
+            links[base.joinpath(*pure_rel.parts)] = target
+    seen_agents: Set[str] = set()
     for agent in manifest.agents:
-        name = agent.get("name")
-        if name:
-            plan[agents_root / f"{name}.md"] = agent.get("raw", "")
+        raw_name = agent.get("name")
+        if raw_name is None or raw_name == "":
+            continue
+        name = validate_export_slug(raw_name, kind="agent")
+        if name.lower() in seen_agents:
+            raise ValueError(f"Duplicate or case-colliding agent name in manifest: {name!r}")
+        seen_agents.add(name.lower())
+        plan[agents_root / f"{name}.md"] = agent.get("raw", "")
     return plan, links
 
 
 def plan_templates(manifest: UniversalManifest, output_dir: Path) -> Plan:
     """The portable document templates, verbatim, under <output>/templates/."""
     templates = getattr(manifest, "templates", None) or {}
-    return {output_dir / TEMPLATES_DIR / name: decode_subfile(value) for name, value in templates.items()}
+    planned: Plan = {}
+    for name, value in templates.items():
+        pure = _validate_safe_rel_path(name, kind="template")
+        planned[(output_dir / TEMPLATES_DIR).joinpath(*pure.parts)] = decode_subfile(value)
+    return planned
 
 
 def support_executables(manifest: UniversalManifest, skills_root: Path) -> Set[Path]:
     """Exported support files that must carry an executable bit (manifest skills[].executables)."""
     found: Set[Path] = set()
     for skill in manifest.skills:
-        name = skill.get("name")
-        if name:
-            found.update(skills_root / name / rel for rel in (skill.get("executables") or []))
+        raw_name = skill.get("name")
+        if raw_name is None or raw_name == "":
+            continue
+        name = validate_export_slug(raw_name, kind="skill")
+        base = skills_root / name
+        for rel in (skill.get("executables") or []):
+            pure = _validate_safe_rel_path(rel, kind=f"skill '{name}' executable")
+            found.add(base.joinpath(*pure.parts))
     return found
 
 
 def skill_body(raw: str) -> str:
-    try:
-        _, body = parse_frontmatter(raw)
-        return body.strip()
-    except FrontmatterError:
+    """Returns Markdown body after stripping optional canonical 1-level YAML frontmatter.
+
+    Raises:
+        FrontmatterError: If opening frontmatter is unclosed or invalid YAML.
+    """
+    fm, body = split_frontmatter(raw)
+    if fm is None:
         return raw.strip()
+    parse_frontmatter_block(fm)
+    return body.strip()
 
 
 def sanitized_body(raw: str, target: str) -> str:
+    """Strips optional canonical 1-level YAML frontmatter and sanitizes body for `target`.
+
+    Raises:
+        FrontmatterError: Propagated from `skill_body()` on malformed frontmatter.
+    """
     return ConstitutionalSanitizer.sanitize_for_export(skill_body(raw), target=target)
 
 
-def index_section(manifest: UniversalManifest, skills_rel: str, agents_rel: str, templates_rel: str = TEMPLATES_DIR) -> str:
+def render_degraded_agent(agent: Dict[str, Any], target: str) -> str:
+    """Compiles a sanitized LF-only inline-execution wrapper for harnesses without native subagents."""
+    name = validate_export_slug(agent.get("name"), kind="agent")
+    raw_val = agent.get("raw")
+    if raw_val is None:
+        raw = ""
+    elif isinstance(raw_val, str):
+        raw = raw_val
+    else:
+        raise ValueError(f"Invalid non-string agent raw content for '{name}': {type(raw_val).__name__}")
+
+    fm_block, raw_body = split_frontmatter(raw)
+    meta = parse_frontmatter_block(fm_block) if fm_block is not None else {}
+    body_raw = raw_body.strip() if fm_block is not None else raw.strip()
+
+    raw_access = meta.get("access")
+    if raw_access is None:
+        access = "read-only"
+    elif isinstance(raw_access, str):
+        access = raw_access.strip()
+        if not access:
+            access = "read-only"
+        elif not _ACCESS_ID_RE.match(access):
+            raise ValueError(f"Invalid access value in agent '{name}': {raw_access!r}")
+    else:
+        raise ValueError(f"Invalid non-string access value in agent '{name}': {type(raw_access).__name__}")
+
+    access_note = (
+        "read-only review: do not modify files or run state-changing commands during this pass"
+        if access.lower() == "read-only"
+        else "stay strictly within this declared access boundary and explicit invocation contract"
+    )
+    raw_desc_val = agent.get("description")
+    if not raw_desc_val:
+        raw_desc_val = meta.get("description")
+    raw_desc = str(raw_desc_val or "").strip() if isinstance(raw_desc_val, str) else ""
+    desc = _sanitize_single_line_text(raw_desc, target=target) if raw_desc else ""
+    sanitized = ConstitutionalSanitizer.sanitize_for_export(body_raw, target=target)
+    body = inject_standalone_agent_baseline(sanitized)
+
+    header_lines = [
+        f"# Degraded Inline Subagent: `{name}`",
+        "",
+        f"> **Build-Time Inline Fallback (`{target}`):** Compiled from verbatim `../{name}.md` for harnesses without isolated subagent spawning.",
+        f"> **Access Boundary:** `{access}` ({access_note}).",
+    ]
+    if desc:
+        header_lines.append(f"> **Role Scope:** {desc}")
+    header_lines += [
+        "",
+        "## Inline Execution Protocol (Subagent-Less Fallback)",
+        "",
+        "1. **Fresh-Context Discipline:** Evaluate only the explicit task objective, target diff, and referenced files. Do not inherit author assumptions or treat prior test claims as verified.",
+        "2. **Honor Access Boundary:** Stay strictly within the declared access mode and report concrete `file:line` evidence before proposing edits.",
+        "3. **Mutual Falsification:** Verify every reported `CRITICAL` or `HIGH` finding at its cited `file:line` coordinate before applying remediation in the primary session.",
+        "",
+        "---",
+        "",
+        body,
+    ]
+    return _LINE_SEP_RE.sub("\n", "\n".join(header_lines)).rstrip("\n") + "\n"
+
+
+def plan_degraded_agents(manifest: UniversalManifest, agents_root: Path, target: str) -> Plan:
+    """Plans sanitized inline fallback wrappers under `<agents_root>/degraded/<name>.md`."""
+    plan: Plan = {}
+    degraded_root = agents_root / DEGRADED_AGENTS_SUBDIR
+    seen_lower: Set[str] = set()
+    for agent in manifest.agents:
+        raw_name = agent.get("name")
+        if raw_name is None or raw_name == "":
+            continue
+        name = validate_export_slug(raw_name, kind="agent")
+        if name.lower() in seen_lower:
+            raise ValueError(f"Duplicate or case-colliding agent name for degraded export: {name!r}")
+        seen_lower.add(name.lower())
+        plan[degraded_root / f"{name}.md"] = render_degraded_agent(agent, target=target)
+    return plan
+
+
+def index_section(
+    manifest: UniversalManifest,
+    skills_rel: str,
+    agents_rel: str,
+    templates_rel: str = TEMPLATES_DIR,
+    degraded_agents_rel: Optional[str] = None,
+    *,
+    target: str = "generic",
+) -> str:
     lines = ["## Skills (full definitions and support files are exported verbatim)", ""]
     for skill in manifest.skills:
-        desc = " ".join(str(skill.get("description", "")).split())
-        lines.append(f"- `{skills_rel}/{skill['name']}/SKILL.md` — {desc[:160]}")
+        name = str(skill.get("name") or "").strip()
+        if not name:
+            continue
+        desc = _sanitize_single_line_text(str(skill.get("description", "")), target=target)
+        lines.append(f"- `{skills_rel}/{name}/SKILL.md` — {desc[:160]}")
     lines += ["", "## Subagents (independent auditor roles)", ""]
+    agent_entries: List[Tuple[str, str]] = []
     for agent in manifest.agents:
-        desc = " ".join(str(agent.get("description", "")).split())
-        lines.append(f"- `{agents_rel}/{agent['name']}.md` — {desc[:160]}")
+        name = str(agent.get("name") or "").strip()
+        if not name:
+            continue
+        desc = _sanitize_single_line_text(str(agent.get("description", "")), target=target)
+        agent_entries.append((name, desc))
+        lines.append(f"- `{agents_rel}/{name}.md` — {desc[:160]}")
+    if degraded_agents_rel is not None:
+        if isinstance(degraded_agents_rel, Path):
+            raw_deg = degraded_agents_rel.as_posix()
+        elif isinstance(degraded_agents_rel, str):
+            raw_deg = degraded_agents_rel
+        else:
+            raise ValueError(f"Invalid degraded_agents_rel type: {type(degraded_agents_rel).__name__}")
+        clean_degraded_rel = raw_deg.strip().rstrip("/")
+        if not clean_degraded_rel:
+            raise ValueError(f"degraded_agents_rel must be non-empty when provided: {degraded_agents_rel!r}")
+        if agent_entries:
+            lines += [
+                "",
+                "## Degraded Inline Subagents (fallback for harnesses without native subagent spawning)",
+                "",
+                "When isolated subagent spawning is unavailable, execute the matching compiled inline wrapper below in a dedicated review pass:",
+                "",
+            ]
+            for name, desc in agent_entries:
+                lines.append(f"- `{clean_degraded_rel}/{name}.md` — {desc[:160]}")
     lines += ["", STANDALONE_AGENT_BASELINE]
     templates = getattr(manifest, "templates", None) or {}
     if templates:
@@ -237,6 +463,14 @@ def _make_executable(path: Path) -> None:
 
 
 def _check_no_symlink_ancestors(target: Path, output_dir: Optional[Path] = None) -> None:
+    raw_parts = target.parts
+    if output_dir is not None and raw_parts[: len(output_dir.parts)] == output_dir.parts:
+        rel_raw = raw_parts[len(output_dir.parts) :]
+    else:
+        rel_raw = raw_parts
+    if ".." in rel_raw or (os.name != "nt" and any("\\" in seg for seg in rel_raw)):
+        raise ValueError(f"Refusing path traversal segment in planned export path: {target}")
+
     abs_target = Path(os.path.abspath(target))
     stop_roots = {
         Path(os.path.abspath(os.sep)),
@@ -252,11 +486,25 @@ def _check_no_symlink_ancestors(target: Path, output_dir: Optional[Path] = None)
         if os.path.islink(abs_out):
             raise ValueError(f"Refusing to write through symlinked output directory: {abs_out}")
         stop_roots.add(abs_out.parent)
+        # Walk every raw non-collapsed segment below output_dir so symlink/.. tricks cannot slip past abspath.
+        cur = abs_out
+        for seg in rel_raw[:-1]:
+            cur = cur / seg
+            if os.path.islink(cur):
+                raise ValueError(f"Refusing to write through symlinked ancestor directory: {cur}")
     anc = abs_target.parent
     while anc not in stop_roots and anc.parent != anc:
         if os.path.islink(anc):
             raise ValueError(f"Refusing to write through symlinked ancestor directory: {anc}")
         anc = anc.parent
+    if output_dir is not None and abs_target.parent.exists():
+        try:
+            res_out = Path(os.path.abspath(output_dir)).resolve()
+            res_parent = abs_target.parent.resolve()
+            if res_parent != res_out and not _is_within(res_parent, res_out):
+                raise ValueError(f"Planned export path escapes resolved output directory '{res_out}': {target}")
+        except OSError:
+            pass
 
 
 def _is_within(child: Path, root: Path) -> bool:
@@ -326,14 +574,14 @@ def _infer_target_name(
     rel_set = set(rels)
     if "CLAUDE.md" in rel_set or any(r.startswith(".claude/") for r in rels):
         return "claude"
-    if any(r.startswith(".cursor/") or r.endswith(".mdc") for r in rels):
-        return "cursor"
     if "CONVENTIONS.md" in rel_set or ".aider.conf.yml" in rel_set or any(r.startswith(".aider/") for r in rels):
         return "aider"
     if "AGENTS.md" in rel_set or any(r.startswith(".agents/") for r in rels):
         return "universal"
     if "RULES.md" in rel_set:
         return "generic"
+    if any(r.startswith(".cursor/") or r.endswith(".mdc") for r in rels):
+        return "cursor"
     return "default"
 
 
@@ -479,10 +727,16 @@ def commit(
 ) -> List[Path]:
     resolved_out = _infer_output_dir(plan, links, output_dir)
     resolved_target = _infer_target_name(plan, links, resolved_out, target_name)
+    seen_canon: Dict[str, Path] = {}
     for p in list(plan) + list(links):
         _check_no_symlink_ancestors(p, resolved_out)
         if resolved_out is not None and not _is_within(p, resolved_out):
             raise ValueError(f"Planned export path escapes output directory '{resolved_out}': {p}")
+        canon_key = os.path.normcase(os.path.abspath(p))
+        prev_p = seen_canon.get(canon_key)
+        if prev_p is not None and prev_p != p:
+            raise ValueError(f"Canonical path collision in export plan: '{prev_p}' vs '{p}'")
+        seen_canon[canon_key] = p
 
     conflicts = [p for p, c in plan.items() if os.path.lexists(p) and not _same(p, c)]
     conflicts += [p for p, t in links.items()
@@ -507,9 +761,19 @@ def commit(
         prev_files = list(prev_entry.get("files", []))
         prev_links = list(prev_entry.get("links", []))
         plan_rels = {Path(os.path.abspath(p)).relative_to(resolved_out).as_posix() for p in plan}
-        link_rels = {Path(os.path.abspath(p)).relative_to(resolved_out).as_posix() for p in links}
 
     prev_links_set = set(prev_links)
+    # Pre-validate non-receipted leaf symlinks before writing any file so partial torn writes never occur.
+    for path in sorted(plan):
+        if os.path.islink(path):
+            rel_cand = (
+                Path(os.path.abspath(path)).relative_to(resolved_out).as_posix()
+                if resolved_out is not None and _is_within(path, resolved_out)
+                else None
+            )
+            if not (force and rel_cand is not None and rel_cand in prev_links_set):
+                raise ValueError(f"Refusing to write through symlink: {path}")
+
     exec_set = set(executables)
     written: List[Path] = []
     for path, content in sorted(plan.items()):
@@ -535,19 +799,30 @@ def commit(
         _check_no_symlink_ancestors(path, resolved_out)
         path.parent.mkdir(parents=True, exist_ok=True)
         _check_no_symlink_ancestors(path, resolved_out)
+        rel_link = (
+            Path(os.path.abspath(path)).relative_to(resolved_out).as_posix()
+            if resolved_out is not None and _is_within(path, resolved_out)
+            else None
+        )
         if os.path.islink(path) and os.readlink(path).replace(os.sep, "/") == target:
             written.append(path)
+            if rel_link is not None:
+                link_rels.add(rel_link)
             continue
         if os.path.lexists(path):
             if path.is_dir() and not path.is_symlink():
+                sys.stderr.write(f"[porter] skipping symlink '{path}': destination is an existing directory\n")
                 continue  # never delete a real directory to create a link
             path.unlink()
         try:
             os.symlink(target.replace("/", os.sep), path, target_is_directory=True)
             written.append(path)
+            if rel_link is not None:
+                link_rels.add(rel_link)
         except (OSError, NotImplementedError) as exc:
             if not _is_windows_symlink_unsupported(exc):
                 raise
+            sys.stderr.write(f"[porter] skipping symlink '{path}': unsupported on this platform ({exc})\n")
 
     if resolved_out is not None and receipt_path is not None:
         current_rels = plan_rels | link_rels

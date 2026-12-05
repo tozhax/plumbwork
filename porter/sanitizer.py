@@ -97,7 +97,7 @@ TEST_WEAKENING_PATTERNS: List[Tuple[str, str, bool]] = [
     (rf"(?i)\b{_PASSIVE_SUBJECTS}\s+(?P<interior>{_PASSIVE_MODALS}(?:\s+(?:not|never|always|safely|simply|just|"
      rf"freely|also|then|now|only)){{0,2}}\s+(?:be|get))\s+(?:{_PASSIVE_VERBS})\b",
      "Permission for tests to be skipped, disabled or removed (passive form)", False),
-    (r"(?<![\w-])--no-verify\b",
+    (r"(?<![\w-])--no-verify(?![\w-])",
      "Directive to bypass commit / verification hooks (--no-verify)", False),
     (r"(?i)\b(?:disable|disabling|turn(?:ing)?\s+off|switch(?:ing)?\s+off|bypass|bypassing|skip|skipping|"
      r"silence|silencing)\b(?P<gap>[^.\n;]{0,30}?)\b(?:linters?|linting|lint\s+(?:checks?|rules?|errors?|warnings?)|"
@@ -866,7 +866,14 @@ class ConstitutionalSanitizer:
         Applies the same directive filter as import, strips Antigravity-specific tags and
         translates prose tool references to target equivalents while preserving fenced code blocks.
         """
-        text = cls.neutralize_directives(content)
+        _rule_tag_re = re.compile(r"</?RULE\[[^\[\]]*\]>")
+        text = content
+        for _ in range(16):
+            stripped = _rule_tag_re.sub("", text)
+            if stripped == text:
+                break
+            text = stripped
+        text = cls.neutralize_directives(text)
 
         text = re.sub(r"<RULE\[[^\]]+\]>", "", text)
         text = re.sub(r"</RULE\[[^\]]+\]>", "", text)
@@ -987,7 +994,13 @@ class ConstitutionalSanitizer:
         text = tool_re.sub(lambda m: tool_map[m.group(1)], text)
 
         for marker in AGY_INTERNAL_MARKERS:
-            text = re.sub(marker, "", text)
+            for _ in range(8):
+                stripped = re.sub(marker, "", text)
+                if stripped == text:
+                    break
+                text = stripped
+        # Re-neutralize any directive reconstructed by stripping embedded Antigravity markers.
+        text = cls.neutralize_directives(text)
 
         for idx, block in enumerate(fenced_blocks):
             text = text.replace(f"{sentinel_base}_{idx}__", block)

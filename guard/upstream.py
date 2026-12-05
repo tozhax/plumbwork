@@ -489,6 +489,10 @@ RETIRED_TRACKED_REPOSITORIES: Tuple[Tuple[str, str], ...] = (
     ("Chisle", "JayPokale/Chisle"),
     ("unlazy", "Leonxlnx/unlazy"),
     ("silk-design", "bendrape1-byte/silk-design"),
+    ("anti-slop", "miqdadbadjuber/anti-slop"),
+    ("everything-claude-code", "affaan-m/everything-claude-code"),
+    ("mattpocock-skills", "mattpocock/skills"),
+    ("100x-engineer-skill", "DeadInternetStudios/100x-engineer-skill"),
 )
 
 
@@ -545,7 +549,7 @@ def prune_retired_tracked_repositories(
 
 class UpstreamAuditorBridge:
     """
-    Proactively checks the 9 tracked community repositories and active model status
+    Proactively checks the 5 tracked community repositories and active model status
     without requiring LLM token expenditure.
     """
 
@@ -635,29 +639,6 @@ class UpstreamAuditorBridge:
             "builtin_bundle_checksum": DEFAULT_BUILTIN_BUNDLE_CHECKSUM,
             "recorded_builtin_skills": list(KNOWN_BUILTIN_SKILLS),
             "tracked_repositories": {
-                "anti-slop": {
-                    "repo": "miqdadbadjuber/anti-slop",
-                    "branch": "main",
-                    "last_synced_commit": "6437589",
-                    "target_skills": ["ui-refinery"],
-                },
-                "everything-claude-code": {
-                    "repo": "affaan-m/everything-claude-code",
-                    "branch": "main",
-                    "last_synced_commit": "4adeee6",
-                    "target_skills": [
-                        "database-migrations",
-                        "skills/harness/references/adr.md",
-                        "skills/audit/references/security-review.md",
-                        "agents/build-error-resolver.md",
-                    ],
-                },
-                "mattpocock-skills": {
-                    "repo": "mattpocock/skills",
-                    "branch": "main",
-                    "last_synced_commit": "e4d08bb",
-                    "target_skills": ["deep-grill", "diagnosing-bugs", "skills/harness/references/test-design.md", "retro"],
-                },
                 "rea": {
                     "repo": "morluto/rea",
                     "branch": "main",
@@ -671,17 +652,6 @@ class UpstreamAuditorBridge:
                     "track": "release",
                     "last_synced_commit": "v5.1.1",
                     "target_skills": ["rustify", "rust-harden"],
-                },
-                "100x-engineer-skill": {
-                    "repo": "DeadInternetStudios/100x-engineer-skill",
-                    "branch": "main",
-                    "track": "release",
-                    "last_synced_commit": "v0.1.5",
-                    "target_skills": [
-                        "skills/harness/references/test-design.md",
-                        "ui-refinery",
-                        "skills/harness/references/multi-agent-orchestration.md",
-                    ],
                 },
                 "safe-anything": {
                     "repo": "erkamyaman/safe-anything",

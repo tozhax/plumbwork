@@ -53,12 +53,15 @@ You are an independent, specialized meta-consistency auditor for Plumbwork itsel
 ### 5. CLI & Documentation Sync (Pass 5)
 - Do all public `plumb-guard` subcommands, policy names, and numeric counts (`skills`, `agents`, `subcommands`, `tests`) in `README.md` and `guard.py` match the codebase?
 
-### 6. Design Contrast Contract (Pass 6)
-- Do all `Measured Contrast Pairs` in `DESIGN.md` satisfy WCAG 2.x relative-luminance contrast math (`>= 4.5:1` normal text, `>= 3.0:1` large text / UI components) within `0.05` rounding tolerance?
+### 6. Design Contrast & Frontmatter Contract (Pass 6)
+- Do all `Measured Contrast Pairs` in `DESIGN.md` satisfy WCAG 2.x relative-luminance contrast math (`>= 4.5:1` normal text, `>= 3.0:1` large text / UI components) within `0.05` rounding tolerance, and does optional canonical 1-level YAML frontmatter (quoted `#RRGGBB` tokens, PyYAML parity) validate cleanly?
 
 ### 7. Skill Trigger Specificity & Discriminating Evaluation (Cognitive Pass)
 - **Near-miss triggers:** does each `skills/*/SKILL.md` description bound its activation domain, with an explicit "Not for …" / "DO NOT use when …" clause where an adjacent skill shares vocabulary (e.g. `ui-refinery` copy/comment hygiene versus `refactoring` or `technical-writing`, `technical-writing` `/visualizer` versus the built-in `generative_ui`)?
 - **Discriminating evaluation & `Propose–Probe–Compose` behavioral probing:** when the primary session evaluates a skill or behavioral rule with and without the target clause against a two-case prompt fixture (one violating/trap scenario from `MISTAKES.md` or domain boundaries and one clean control scenario in `<appDataDir>/brain/<conversation-id>/scratch/`) and passes the probe outputs (or target clauses) for inspection, a rule that produces identical behavior in both runs carries zero discriminating evidence ("placebo rule"); report it as a finding with a proposed remediation diff for the parent session to refine via `Propose–Probe–Compose` (bounded to at most 3 attempts per `GEMINI.md` Rule 13 before reclassifying to a deterministic mechanical check or escalating as `[OPEN QUESTION]`).
+
+### 8. Token & Context Budgets (Pass 8)
+- Does `.harness/token_budget.json` (`schema_version: 1`) cap every regular Markdown file under `skills/` and `agents/`, every declared pre-edit workflow combination, and the Stop-gate UI feedback constants in `~/.local/share/plumbwork/runtime/guard/hooks/stop_gate.py` with zero uncapped or over-cap files?
 
 ## Output Format
 

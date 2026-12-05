@@ -26,14 +26,15 @@ A deterministic bidirectional bridge and compiler connecting Plumbwork with any 
 
 ### Protocol 1: Inward Adaptation (Importing External Rules)
 
-When a user provides an external file (e.g. `.mdc`, `.cursorrules`, `CLAUDE.md`, `AGENTS.md`) or a remote URL:
+When a user provides an external file (e.g. `.mdc`, `.cursorrules`, `CLAUDE.md`, `AGENTS.md`), a local skill directory, a local `.zip` bundle, or a remote URL:
 
 1. **Run Inspection (Dry-Run / Read-Only):**
    ```bash
-   plumb-porter inspect <file_or_url>
+   plumb-porter inspect <file_dir_zip_or_url>
    # Or from the repository checkout:
-   python3 porter.py inspect <file_or_url>
+   python3 porter.py inspect <file_dir_zip_or_url>
    ```
+   Local skill directories and `.zip` bundles are inspected strictly read-only without extraction, symlink traversal, or auto-staging into `rules/` (`GEMINI.md` Rule 16).
 2. **Present the Suitability & Adaptability Report:**
    Output the formatted report to the user detailing:
    - Detected format and proposed classification (`skill`, `agent`, or project rule).
@@ -61,12 +62,12 @@ When a user provides an external file (e.g. `.mdc`, `.cursorrules`, `CLAUDE.md`,
 
 When the user asks to prepare or export the project for teammates or external agents:
 
-1. **Identify Target Format:**
+1. **Identify Target Format** (see [references/harness-capabilities.md](./references/harness-capabilities.md) for the full cross-harness capability, subagent degradation, and hook compatibility matrix):
    - `claude`: Generates `CLAUDE.md`, `.claude/skills/<name>/SKILL.md` (with support files), `.claude/agents/<name>.md` (native Claude Code subagents with `tools:` allow-lists, plus `.claude/harness/agents/<name>.md` verbatim), and `templates/`.
-   - `cursor`: Generates `.cursor/rules/*.mdc` with glob frontmatter, plus `.cursor/skills/`, `.cursor/agents/`, and `templates/`.
-   - `universal`: Generates open-standard `AGENTS.md` (OpenAI, Codex, Copilot, DeepSeek) plus verbatim `.agents/skills/`, `.agents/agents/`, and `templates/`.
-   - `aider`: Generates `CONVENTIONS.md` and `.aider.conf.yml` plus `.aider/skills/`, `.aider/agents/`, and `templates/`.
-   - `generic`: Generates tool-agnostic `RULES.md` plus verbatim `skills/`, `agents/`, and `templates/`.
+   - `cursor`: Generates `.cursor/rules/*.mdc` with glob frontmatter, plus `.cursor/skills/`, `.cursor/agents/` (verbatim + build-time inline fallback `.cursor/agents/degraded/<name>.md`), and `templates/`.
+   - `universal`: Generates open-standard `AGENTS.md` (OpenAI, Codex, Copilot, DeepSeek, Gemini CLI) plus verbatim `.agents/skills/`, `.agents/agents/` (plus build-time inline fallback `.agents/agents/degraded/<name>.md`), and `templates/`.
+   - `aider`: Generates `CONVENTIONS.md` and `.aider.conf.yml` plus `.aider/skills/`, `.aider/agents/` (plus build-time inline fallback `.aider/agents/degraded/<name>.md`), and `templates/`.
+   - `generic`: Generates tool-agnostic `RULES.md` plus verbatim `skills/`, `agents/` (plus build-time inline fallback `agents/degraded/<name>.md`), and `templates/`.
    - `all`: Exports all supported targets simultaneously.
 2. **Compile Manifest & Export:**
    ```bash
@@ -75,7 +76,7 @@ When the user asks to prepare or export the project for teammates or external ag
    python3 porter.py export --target <target> --out <destination_directory>
    ```
 3. **Verify Zero Runtime Leaks:**
-   Ensure no internal Antigravity tags (`<RULE[...]`, `<appDataDir>/brain/...`) or unresolvable internal tool names (`invoke_subagent`, `manage_task`) remain in the synthesized top-level rule files (`CLAUDE.md`, `.cursor/rules/*.mdc`, `AGENTS.md`, `CONVENTIONS.md`, `RULES.md`), while support trees (`skills/`, `agents/`, `templates/`) remain verbatim for lossless hash parity.
+   Ensure no internal Antigravity tags (`<RULE[...]`, `<appDataDir>/brain/...`) or unresolvable internal tool names (`invoke_subagent`, `manage_task`) remain in synthesized rule files (`CLAUDE.md`, `.cursor/rules/*.mdc`, `AGENTS.md`, `CONVENTIONS.md`, `RULES.md`), Claude native subagents (`.claude/agents/*.md`), or compiled degraded inline wrappers (`<AGENTS_DIR>/degraded/*.md`), while verbatim support files (`skills/`, `<AGENTS_DIR>/<name>.md`, `templates/`) remain byte-identical for lossless hash parity.
 
 ---
 

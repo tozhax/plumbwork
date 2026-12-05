@@ -308,7 +308,7 @@ class TestAdr0020SkillsNoticesAndUpstreamParity(unittest.TestCase):
         seed_path = REPO_ROOT / "skills" / "upstream-auditor" / "upstream_state.seed.json"
         seed = json.loads(seed_path.read_text(encoding="utf-8"))
         tracked = seed["tracked_repositories"]
-        self.assertEqual(len(tracked), 9)
+        self.assertEqual(len(tracked), 5)
 
         expected_new = {
             "safe-anything": ("erkamyaman/safe-anything", "v1.2.1", ["skills/audit/references/security-review.md"]),
@@ -336,12 +336,12 @@ class TestAdr0020SkillsNoticesAndUpstreamParity(unittest.TestCase):
             ):
                 fallback = guard_upstream.UpstreamAuditorBridge(target_dir=empty_cfg).load_state()
         self.assertEqual(fallback["tracked_repositories"], tracked)
-        self.assertIn("9 tracked community repositories", guard_upstream.UpstreamAuditorBridge.__doc__ or "")
+        self.assertIn("5 tracked community repositories", guard_upstream.UpstreamAuditorBridge.__doc__ or "")
 
         check_sh = (REPO_ROOT / "skills" / "upstream-auditor" / "scripts" / "check_skills.sh").read_text(encoding="utf-8")
-        self.assertIn("9 tracked community skills", check_sh)
+        self.assertIn("5 tracked community skills", check_sh)
         up_skill = (REPO_ROOT / "skills" / "upstream-auditor" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("9 tracked", up_skill)
+        self.assertIn("5 tracked", up_skill)
         for repo in ("erkamyaman/safe-anything", "erkamyaman/unslop-anything", "erkamyaman/rea-games"):
             self.assertIn(repo, up_skill)
 
@@ -587,7 +587,7 @@ class TestAdr0020SkillsNoticesAndUpstreamParity(unittest.TestCase):
             k: v for k, v in seed_12["tracked_repositories"].items()
             if k not in ("safe-anything", "unslop-anything", "rea-games")
         }
-        self.assertEqual(len(nine_repos), 6)
+        self.assertEqual(len(nine_repos), 2)
 
         with tempfile.TemporaryDirectory(prefix="plumbwork_up_reconcile_") as td:
             cfg_dir = Path(td) / "cfg"
@@ -606,7 +606,7 @@ class TestAdr0020SkillsNoticesAndUpstreamParity(unittest.TestCase):
                 clear=False,
             ):
                 upgraded = guard_upstream.UpstreamAuditorBridge(target_dir=cfg_dir).load_state()
-            self.assertEqual(len(upgraded["tracked_repositories"]), 9)
+            self.assertEqual(len(upgraded["tracked_repositories"]), 5)
             for new_k in ("safe-anything", "unslop-anything", "rea-games"):
                 self.assertIn(new_k, upgraded["tracked_repositories"])
 

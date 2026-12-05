@@ -412,7 +412,7 @@ class TestADR0021SkillSlimmingAndTemplates(_IsolatedEnvCase):
 class TestADR0021UpstreamPruning(_IsolatedEnvCase):
     def test_seed_and_fallback_track_9_repos_and_prune_retired_preserving_custom(self) -> None:
         seed = json.loads(SEED_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(len(seed["tracked_repositories"]), 9)
+        self.assertEqual(len(seed["tracked_repositories"]), 5)
         for retired in ("procoder", "Chisle", "unlazy", "silk-design"):
             self.assertNotIn(retired, seed["tracked_repositories"])
 
@@ -429,7 +429,7 @@ class TestADR0021UpstreamPruning(_IsolatedEnvCase):
         ):
             fallback = guard_upstream.UpstreamAuditorBridge(target_dir=empty_cfg).load_state()
         self.assertEqual(fallback["tracked_repositories"], seed["tracked_repositories"])
-        self.assertEqual(len(fallback["tracked_repositories"]), 9)
+        self.assertEqual(len(fallback["tracked_repositories"]), 5)
 
         legacy_state = {
             "_reconciled_seed_digest": "0000000000000000",
@@ -557,6 +557,140 @@ class TestADR0021UpstreamPruning(_IsolatedEnvCase):
         for retired_repo in ("azrtydxb/procoder", "JayPokale/Chisle", "Leonxlnx/unlazy", "bendrape1-byte/silk-design"):
             self.assertNotIn(retired_repo, urls_text)
         self.assertIn("acme/my-custom-repo", urls_text)
+
+    def test_v330_upstream_pruning_9_to_5_release_only_and_fork_preservation(self) -> None:
+        seed = json.loads(SEED_PATH.read_text(encoding="utf-8"))
+        tracked = seed["tracked_repositories"]
+        self.assertEqual(
+            set(tracked.keys()),
+            {"rea", "rust-anything", "safe-anything", "unslop-anything", "rea-games"},
+        )
+        for name, entry in tracked.items():
+            self.assertEqual(entry.get("track"), "release", msg=f"{name} must be release-tracked")
+
+        newly_retired = (
+            ("anti-slop", "miqdadbadjuber/anti-slop"),
+            ("everything-claude-code", "affaan-m/everything-claude-code"),
+            ("mattpocock-skills", "mattpocock/skills"),
+            ("100x-engineer-skill", "DeadInternetStudios/100x-engineer-skill"),
+        )
+        for slug, repo in newly_retired:
+            self.assertNotIn(slug, tracked)
+            self.assertIn((slug, repo), guard_upstream.RETIRED_TRACKED_REPOSITORIES)
+
+        legacy_state = {
+            "_reconciled_seed_digest": "0000000000000000",
+            "last_audited_model": "Gemini 4 Neon (XHigh)",
+            "last_audit_timestamp": "2026-12-04T14:25:00+03:00",
+            "last_skills_audit_timestamp": "2026-12-04T14:25:00+03:00",
+            "tracked_repositories": {
+                **json.loads(json.dumps(tracked)),
+                "anti-slop": {"repo": "https://github.com/miqdadbadjuber/anti-slop.git", "branch": "main", "last_synced_commit": "6437589"},
+                "everything-claude-code": {"repo": "affaan-m/everything-claude-code", "branch": "main", "last_synced_commit": "4adeee6"},
+                "MATTpocock-Skills": {"repo": "MATTPOCOCK/SKILLS", "branch": "main", "last_synced_commit": "e4d08bb"},
+                "100x-engineer-skill": {"repo": "DeadInternetStudios/100x-engineer-skill", "branch": "main", "track": "release", "last_synced_commit": "v0.1.5"},
+                "my-custom-repo": {"repo": "acme/my-custom-repo", "branch": "main", "last_synced_commit": "abcdef1"},
+            },
+            "pending_repo_updates": {
+                "anti-slop": {"recorded": "6437589", "remote": "9999999"},
+                "everything-claude-code": {"recorded": "4adeee6", "remote": "8888888"},
+                "mattpocock-skills": {"recorded": "e4d08bb", "remote": "7777777"},
+                "100x-engineer-skill": {"recorded": "v0.1.5", "remote": "v0.2.0"},
+                "my-custom-repo": {"recorded": "abcdef1", "remote": "fedcba9"},
+            },
+        }
+
+        rec_b, changed_b = guard_upstream.reconcile_state_with_seed(json.loads(json.dumps(legacy_state)), seed)
+        self.assertTrue(changed_b)
+        for slug in ("anti-slop", "everything-claude-code", "MATTpocock-Skills", "100x-engineer-skill"):
+            self.assertNotIn(slug, rec_b["tracked_repositories"])
+        for slug, _repo in newly_retired:
+            self.assertNotIn(slug, rec_b.get("pending_repo_updates", {}))
+        self.assertIn("my-custom-repo", rec_b["tracked_repositories"])
+        self.assertIn("my-custom-repo", rec_b.get("pending_repo_updates", {}))
+
+        # Custom forks sharing a retired slug with a different owner MUST NOT be pruned
+        fork_state = json.loads(json.dumps(legacy_state))
+        fork_state["tracked_repositories"]["anti-slop"] = {
+            "repo": "myorg/anti-slop",
+            "branch": "main",
+            "last_synced_commit": "1234567",
+        }
+        fork_state["tracked_repositories"]["100x-engineer-skill"] = {
+            "repo": "myorg/100x-engineer-skill",
+            "branch": "main",
+            "track": "release",
+            "last_synced_commit": "v0.1.5",
+        }
+        rec_fork, _ = guard_upstream.reconcile_state_with_seed(fork_state, seed)
+        self.assertEqual(rec_fork["tracked_repositories"]["anti-slop"]["repo"], "myorg/anti-slop")
+        self.assertEqual(rec_fork["tracked_repositories"]["100x-engineer-skill"]["repo"], "myorg/100x-engineer-skill")
+
+        # Watcher and check_skills.sh prune all 4 newly retired repos without querying GitHub
+        watcher_env = {
+            "HOME": str(self.home),
+            "XDG_STATE_HOME": str(self.state_dir),
+            "ANTIGRAVITY_CONFIG_DIR": str(self.cfg_dir),
+            "UPSTREAM_STATE_FILE": str(self.state_dir / "watcher_v330_prune.json"),
+            "PLUMB_GUARD_NOTIFY": "off",
+        }
+        watcher = _load_watcher(watcher_env)
+        rec_w = json.loads(json.dumps(legacy_state))
+        self.assertTrue(watcher._reconcile_with_seed(rec_w, seed))
+        for slug in ("anti-slop", "everything-claude-code", "MATTpocock-Skills", "100x-engineer-skill"):
+            self.assertNotIn(slug, rec_w["tracked_repositories"])
+        self.assertIn("my-custom-repo", rec_w["tracked_repositories"])
+
+        shim_dir = self.root / "pyshim_v330_prune"
+        shim_dir.mkdir()
+        queried_log = self.root / "queried_v330_prune.txt"
+        (shim_dir / "sitecustomize.py").write_text(
+            "import json, threading, types, sys\n"
+            f"LOG = {str(queried_log)!r}\n"
+            "_LOCK = threading.Lock()\n"
+            "def _fake_fetch(url, **_kw):\n"
+            "    with _LOCK:\n"
+            "        with open(LOG, 'a', encoding='utf-8') as fh:\n"
+            "            fh.write(url + '\\n')\n"
+            "    if '/releases/latest' in url:\n"
+            "        return json.dumps({'tag_name': 'v1.0.0'})\n"
+            "    return json.dumps([{'sha': 'aaaaaaa000000000000000000000000000000000'}])\n"
+            "porter_mod = types.ModuleType('porter')\n"
+            "net_mod = types.ModuleType('porter.net')\n"
+            "net_mod.safe_fetch_url = _fake_fetch\n"
+            "porter_mod.net = net_mod\n"
+            "sys.modules['porter'] = porter_mod\n"
+            "sys.modules['porter.net'] = net_mod\n",
+            encoding="utf-8",
+        )
+        cs_state = self.root / "cs_legacy_v330_prune.json"
+        cs_state.write_text(json.dumps(legacy_state), encoding="utf-8")
+        proc_cs = subprocess.run(
+            [_bash_exe(), str(CHECK_SKILLS_SH)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env={
+                **os.environ,
+                "HOME": str(self.home),
+                "ANTIGRAVITY_CONFIG_DIR": str(self.cfg_dir),
+                "ANTIGRAVITY_BUILTIN_SKILLS_DIR": str(self.root / "no_builtin" / "skills"),
+                "UPSTREAM_STATE_FILE": str(cs_state),
+                "PYTHONPATH": str(shim_dir),
+            },
+            timeout=20,
+        )
+        self.assertEqual(proc_cs.returncode, 0, proc_cs.stderr + proc_cs.stdout)
+        urls_text = queried_log.read_text(encoding="utf-8") if queried_log.is_file() else ""
+        for _slug, repo in newly_retired:
+            self.assertNotIn(repo.lower(), urls_text.lower())
+        self.assertIn("acme/my-custom-repo", urls_text)
+
+        # MIT attributions remain intact in THIRD_PARTY_NOTICES.md for all 4 retired repos
+        notices_text = (REPO_ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        for _slug, repo in newly_retired:
+            self.assertIn(repo, notices_text)
 
 
 class TestADR0021RetroZeroTokenAdvisory(_IsolatedEnvCase):
