@@ -371,7 +371,7 @@ python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_matrix.py ./index.h
 python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_matrix.py http://127.0.0.1:5173 --fail-on weak --json
 ```
 
-By default, live browser requests are restricted to loopback hosts (`localhost`, `127.0.0.1`, `::1`); local HTML files are served over a hardened ephemeral `127.0.0.1` server (no directory listings, dotfiles, or symlinks). When Playwright is absent, the script exits `2` (`PLAYWRIGHT_MISSING`) without installing packages — declare live viewport inspection under `Not verified` (`GEMINI.md` Rule 8) and rely on `check_ui_slop.py` and `contrast-check.py`.
+By default, live browser requests are restricted to loopback hosts (`localhost`, `127.0.0.1`, `::1`); local HTML files are served over a hardened ephemeral `127.0.0.1` server (no directory listings, dotfiles, or symlinks). When Playwright is absent, the script exits `2` (`PLAYWRIGHT_MISSING`) without installing packages — declare live viewport inspection under `Not verified` (`GEMINI.md` Rule 8) and rely on `check_ui_slop.py` and `contrast-check.py`. For multi-step interactive journeys (forms, modals, keyboard order, theme toggles) beyond at-rest DOM snapshots, load [references/browser-qa.md](./references/browser-qa.md) to run the Zero-Reasoning built-in `browser` QA pass verified via `BROWSER_HOST_FACTS`.
 
 ---
 
@@ -435,5 +435,6 @@ Load only the specific reference module needed for the active task:
 - **Design System Authoring & `DESIGN.md` Sync:** [references/document.md](./references/document.md)
 - **UX, Cognitive-Load & Heuristic Critique Rubric (Verdict Pass):** [references/critique-rubric.md](./references/critique-rubric.md)
 - **Single-Move Visual Steering (Refinement Mode):** [references/steering.md](./references/steering.md)
+- **Adversarial Live-Browser QA (interactive flows & `BROWSER_HOST_FACTS`):** [references/browser-qa.md](./references/browser-qa.md)
 
 

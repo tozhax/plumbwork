@@ -285,7 +285,7 @@ boilerplate is deduplicated across `agents/*.md` and injected standalone during 
 * **`vibecoder`:** product-first rapid prototyping with zero-friction single-file rich HTML application and creative studio / interactive sandbox (`Creative & Sandbox Vibe Mode`) delivery (playable games and game loops delegate to `game-engineering`).
 * **`deep-grill`:** Socratic trade-off interviewer: product and business-rule boundaries first,
   `[NEEDS CLARIFICATION: ...]` parking, paraphrase check-ins, a decision ledger ending in exit criteria.
-* **`ui-refinery`:** core 40-rule UI/copy filter + folded code-comment hygiene (`/code-comments`) + 2-tier structural UI scanner (`check_ui_slop.py`: `UI-1`–`UI-14` blocking, `UI-15`–`UI-19` advisory including `DESIGN.md` token-drift, reasoned ignores, `--strict`, `--sarif`) + optional Playwright multi-viewport DOM & rendered pixel-contrast matrix (`check_ui_matrix.py`), bundling on-demand reference modules and tools for UI geometry (`/ui-audit`), production hardening/documentation/critique/steering (`harden.md`, `document.md`, `critique-rubric.md`, `steering.md`), prose scanning (`/copy-polish` + `check_synthetic_markers.py` for English and Turkish), WCAG contrast (`/a11y-check` + `contrast-check.py` / `contrast-mcp.py`), mobile layout (`/mobile-layout`), and kinetic motion (`/motion-physics`).
+* **`ui-refinery`:** core 40-rule UI/copy filter + folded code-comment hygiene (`/code-comments`) + 2-tier structural UI scanner (`check_ui_slop.py`: `UI-1`–`UI-14` blocking, `UI-15`–`UI-19` advisory including `DESIGN.md` token-drift, reasoned ignores, `--strict`, `--sarif`) + optional Playwright multi-viewport DOM & rendered pixel-contrast matrix (`check_ui_matrix.py`), bundling on-demand reference modules and tools for UI geometry (`/ui-audit`), production hardening/documentation/critique/steering/live-browser QA (`harden.md`, `document.md`, `critique-rubric.md`, `steering.md`, `browser-qa.md`), prose scanning (`/copy-polish` + `check_synthetic_markers.py` for English and Turkish), WCAG contrast (`/a11y-check` + `contrast-check.py` / `contrast-mcp.py`), mobile layout (`/mobile-layout`), and kinetic motion (`/motion-physics`).
 * **`technical-writing`:** Diataxis documentation, executable example verification, and folded 4-lens `/visualizer` diagramming (Mermaid or built-in `generative_ui`).
 * **`audit`:** read-only structural, consistency, and security boundary audit engine (with automatic `REPOSTATE.md`, `ARCHITECTURE.md`, and `SECURITY_POSTURE.md` Phase 0.B control grounding per `ADR-0011` and `ADR-0012`, Attack-Surface Coverage Ledger, and conditional Hunter -> Fresh-Context Skeptic/Verifier disproof protocol per `ADR-0023`), bundling `/security-review` pre-deployment, Response-Order Remediation, Dockerfile supply-chain, and cloud-infrastructure checklists (`skills/audit/references/security-review.md`).
 * **`upstream-auditor`:** model catalog, built-in Antigravity runtime (`builtin/skills` + `builtin/.checksum`), and 5-repository release-tracked upstream drift auditor (`morluto/rea`, `erkamyaman/rust-anything`, `erkamyaman/safe-anything`, `erkamyaman/unslop-anything`, and `erkamyaman/rea-games`, plus optional branch-commit and sub-path tracking for custom user repositories).
@@ -347,7 +347,7 @@ plumbwork/
 │   └── verify_invariants.py               # Deterministic invariant & property-ledger scan
 ├── agents/                                # 9 read-only subagent definitions (7 auditors + build-error-resolver + research)
 ├── skills/                                # 19 top-level skills + on-demand references/ & scripts/
-├── tests/                                 # Hermetic unittest suite (1133 tests)
+├── tests/                                 # Hermetic unittest suite (1139 tests)
 └── templates/                             # ARCHITECTURE, DECISIONS, HANDOFF, MISTAKES, REPOSTATE, SECURITY_POSTURE, chisle.SKILL, procoder.SKILL, vulkan.SKILL & config templates
 ```
 
@@ -566,7 +566,7 @@ existing tests were only extended, never weakened. Workflow runs for pull reques
 maintainer's approval, and their result is advisory (see [`CONTRIBUTING.md`](CONTRIBUTING.md)).
 
 ```bash
-# Hermetic unit test suite (1133 tests)
+# Hermetic unit test suite (1139 tests)
 python3 -m unittest discover -s tests -v
 
 # Harness self-audit (Rule 17); --strict also fails on warnings
