@@ -6,7 +6,7 @@
   <img alt="Plumbwork: behavioral constitution, auditor subagents, Porter transpiler, and Plumb Guard" src="docs/assets/plumbwork-header-light.svg" width="596">
 </picture>
 
-[![Release](https://img.shields.io/badge/release-v3.3.0-blue.svg)](https://github.com/tozhax/plumbwork/releases)
+[![Release](https://img.shields.io/badge/release-v3.3.1-blue.svg)](https://github.com/tozhax/plumbwork/releases)
 [![CI](https://github.com/tozhax/plumbwork/actions/workflows/ci.yml/badge.svg)](https://github.com/tozhax/plumbwork/actions/workflows/ci.yml)
 [![Runtime](https://img.shields.io/badge/core%20runtime-Python%20stdlib%20only-brightgreen.svg)](#dependencies)
 [![Design Standard](https://img.shields.io/badge/UI-WCAG%20AA%20%7C%20ui--refinery-orange.svg)](DESIGN.md)
@@ -274,7 +274,7 @@ boilerplate is deduplicated across `agents/*.md` and injected standalone during 
 
 19 capability packages (with 11 standalone specialized reference modules consolidated on-demand under `harness`, `ui-refinery`, and `audit` plus `/visualizer` and `/code-comments` folded into `technical-writing` and `ui-refinery` per `ADR-0009`, `ADR-0011`, and `ADR-0021`; `disable-model-invocation: true` applied to explicit-only skills `audit`, `retro`, `upstream-auditor`, `data-analysis`, `database-migrations`, and `renew` plus installed-layout-safe paths verified by `meta_audit.py` per `ADR-0015` and `ADR-0021`; and `procoder` and `chisle` archived as opt-in `templates/{procoder,chisle}.SKILL.template.md` per `ADR-0014` and `ADR-0021`):
 
-* **`harness`:** engineering harness, verification gates, Low-Friction Turbo UX (`Reversible-First` defaults and 3-Class Hard Ask Gate preserving `guard/` Layer A safety), Tier-3 Pre-Code Plan Gate (`YAGNI` Brake), Swarm vs. `harness` vs. `marathon` topology routing (`ADR-0007`, `ADR-0012`, `ADR-0013`, `ADR-0021`), and task lifecycle (reading opt-in `REPOSTATE.md`, `DECISIONS.md`, `ARCHITECTURE.md`, and `SECURITY_POSTURE.md` when present, plus opt-in `templates/vulkan.SKILL.template.md`, `templates/procoder.SKILL.template.md`, and `templates/chisle.SKILL.template.md`), with on-demand reference modules for `context-and-artifacts`, `multi-agent-orchestration`, `marathon` (`/marathon` multi-window goal planning, `Campaign ID` isolation, append-only `## Completed Windows Log`, and `HANDOFF.md` orchestration), `adr` (`/adr` with structured `Proposed By`/`Approved By`/`Authority` decision provenance), `mistake-proofing` (`/mistake-proofing`), `dependency-upgrade` (`/dependency-upgrade`), and `test-design` (`/test-design`).
+* **`harness`:** engineering harness, verification gates, Low-Friction Turbo UX (`Reversible-First` defaults and 3-Class Hard Ask Gate preserving `guard/` Layer A safety), Tier-3 Pre-Code Plan Gate (`YAGNI` Brake), Swarm vs. `harness` vs. `marathon` topology routing (`ADR-0007`, `ADR-0012`, `ADR-0013`, `ADR-0021`), and task lifecycle (reading opt-in `REPOSTATE.md`, `DECISIONS.md`, `ARCHITECTURE.md`, and `SECURITY_POSTURE.md` when present, plus opt-in `templates/vulkan.SKILL.template.md`, `templates/procoder.SKILL.template.md`, and `templates/chisle.SKILL.template.md`), with on-demand reference modules for `context-and-artifacts` (including the 4-rung Large-Repo Exploration Isolation Ladder), `multi-agent-orchestration` (including live-browser QA and blind exploration contracts), `marathon` (`/marathon` multi-window goal planning, `Campaign ID` isolation, append-only `## Completed Windows Log`, and `HANDOFF.md` orchestration), `adr` (`/adr` with structured `Proposed By`/`Approved By`/`Authority` decision provenance), `mistake-proofing` (`/mistake-proofing`), `dependency-upgrade` (`/dependency-upgrade`), and `test-design` (`/test-design`).
 * **`sweetspot`:** controlled, behavior-preserving performance, memory (`RAM`), disk/artifact footprint, and network download/upload bandwidth & round-trip latency optimization (`--all`, `--time`, `--memory`, `--disk`, `--net` with Controllable vs. Uncontrollable External Path classification) governed by the 3-Zone Sweet-Spot Honesty Gate (`Zone 1: Controlled`, `Zone 2: Trade-Off / Identity-Shifting [Approval Required]`, `Zone 3: Already at Sweet Spot [Null-Action]`).
 * **`media-studio`:** high-fidelity audio, video, still-image (`JPG`, `PNG`, `TIFF`, `BMP`), and animated visual (`MP4`, `WebM`, `Animated WebP`, `GIF`, `APNG`, `WAV`, `FLAC`, `Opus`, `AAC`) synthesis, timeline editing, container/header salvage (`salvage`), signal restoration, two-tier fidelity-bounded quality enhancement, two-pass `EBU R128` loudness mastering, and the deterministic `media_qc.py` quality gate (`MEDIA-1..MEDIA-7`, `GAME-1..GAME-3`, `LUFS`, `dBTP`, aspect-locked `compare` `SSIM`/`PSNR`, `ab-sheet`, game SFX peak normalization, Ogg Vorbis/Opus, loop-seam, pixel-art, and sprite-atlas checks).
 * **`renew`:** generational legacy software and classic game modernization, dead-runtime/toolkit porting, and unbuildable codebase revival via a 5-stage contract-first pipeline (`Silent Autopsy -> Renewal Contract -> Golden Master or Equivalence Ledger -> Layered Strangler Cutover -> Parity Gate`) with `[HARDWARE/ENV SHIM]` record/replay contracts, locale invariants, and a Legacy Game & Interactive Simulation Remaster profile (`disable-model-invocation: true`).
@@ -414,8 +414,8 @@ To install a standalone pack from GitHub Releases (or build all 4 locally from s
 
 ```bash
 # Verify checksum and extract into global ~/.gemini/config/plugins/ (or project .agents/plugins/)
-sha256sum -c ui-refinery-v3.3.0.zip.sha256
-unzip ui-refinery-v3.3.0.zip -d ~/.gemini/config/plugins/
+sha256sum -c ui-refinery-v3.3.1.zip.sha256
+unzip ui-refinery-v3.3.1.zip -d ~/.gemini/config/plugins/
 
 # Build, archive, and offline-validate all 4 standalone packs from a source checkout
 python3 scripts/build_plugins.py --out dist/plugins --validate --zip
@@ -435,8 +435,8 @@ Release assets (see [GitHub Releases](https://github.com/tozhax/plumbwork/releas
 `.sha256` file each (including standalone plugin pack `.zip` archives); verify before installing:
 
 ```bash
-sha256sum -c plumb-guard_3.3.0_amd64.deb.sha256
-sudo apt install ./plumb-guard_3.3.0_amd64.deb
+sha256sum -c plumb-guard_3.3.1_amd64.deb.sha256
+sudo apt install ./plumb-guard_3.3.1_amd64.deb
 plumb-guard init              # bootstrap ~/.gemini/config, hooks, FIM baseline & lock from /usr/share/plumbwork (add --plugins for Hybrid Layout)
 ```
 
