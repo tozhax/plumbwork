@@ -258,7 +258,7 @@ class TestAdr0020SkillsNoticesAndUpstreamParity(unittest.TestCase):
         mobile_path = REPO_ROOT / "skills" / "ui-refinery" / "references" / "native-mobile.md"
         self.assertTrue(mobile_path.is_file())
         mobile_text = mobile_path.read_text(encoding="utf-8")
-        for needle in ("SwiftUI", "UIKit", "Jetpack Compose", "React Native", "Flutter", "v3.4.1", "detect.js", "Node `18+`"):
+        for needle in ("SwiftUI", "UIKit", "Jetpack Compose", "React Native", "Flutter", "v3.5.0", "detect.js", "Node `18+`"):
             self.assertIn(needle, mobile_text)
         # Never recommends unpinned npx execution
         self.assertNotRegex(mobile_text, r"(?m)^npx\s")
@@ -312,7 +312,7 @@ class TestAdr0020SkillsNoticesAndUpstreamParity(unittest.TestCase):
 
         expected_new = {
             "safe-anything": ("erkamyaman/safe-anything", "v1.2.1", ["skills/audit/references/security-review.md"]),
-            "unslop-anything": ("erkamyaman/unslop-anything", "v3.4.1", ["ui-refinery"]),
+            "unslop-anything": ("erkamyaman/unslop-anything", "v3.5.0", ["ui-refinery"]),
             "rea-games": ("erkamyaman/rea-games", "v1.2.1", ["renew", "game-engineering"]),
         }
         for key, (repo, tag, targets) in expected_new.items():

@@ -4,6 +4,7 @@
   "files": {
     "agents/build-error-resolver.md": 11776,
     "agents/contract-change-auditor.md": 10752,
+    "agents/game-visual-auditor.md": 10240,
     "agents/meta-auditor.md": 10240,
     "agents/research.md": 6656,
     "agents/security-boundary-verifier.md": 11776,
@@ -19,7 +20,14 @@
     "skills/database-migrations/SKILL.md": 8192,
     "skills/deep-grill/SKILL.md": 10240,
     "skills/diagnosing-bugs/SKILL.md": 15872,
+    "skills/game-director/SKILL.md": 7168,
     "skills/game-engineering/SKILL.md": 20480,
+    "skills/game-engineering/references/art-pipeline.md": 7680,
+    "skills/game-engineering/references/bevy-rust.md": 5120,
+    "skills/game-engineering/references/game-feel-and-level.md": 6656,
+    "skills/game-engineering/references/godot4.md": 6656,
+    "skills/game-engineering/references/unity.md": 5120,
+    "skills/game-engineering/references/web-2d-3d.md": 6656,
     "skills/harness/SKILL.md": 26624,
     "skills/harness/references/adr.md": 11776,
     "skills/harness/references/context-and-artifacts.md": 21504,
@@ -136,6 +144,21 @@
         "skills/rustify/references/managed-go-python.md"
       ],
       "max_bytes": 55296
+    },
+    "game-preprod": {
+      "loads": [
+        "skills/game-director/SKILL.md",
+        "skills/game-engineering/SKILL.md"
+      ],
+      "max_bytes": 30720
+    },
+    "game-production": {
+      "loads": [
+        "skills/game-engineering/SKILL.md",
+        "skills/game-engineering/references/art-pipeline.md",
+        "skills/game-engineering/references/game-feel-and-level.md"
+      ],
+      "max_bytes": 36864
     }
   },
   "runtime_caps": {

@@ -290,7 +290,7 @@ The patterns above are landing-page shapes. These are the app-side equivalents: 
 Run these alongside the core Delivery Gate (`plumb-guard ui-slop` or `python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py`) when the task is UI work. All answers must be **yes**:
 
 - [ ] Is the palette derived from `DESIGN.md` (with the matching Domain Mode: `UTILITY`, `EDITORIAL`, or `GAME & INTERACTIVE`) or a written brand identity, not the default gradient set? (R-01, R-29)
-- [ ] Does `plumb-guard ui-slop` (or `python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py`) exit with `0` findings (`UI-1` through `UI-10`)?
+- [ ] Does `plumb-guard ui-slop` (or `python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py`) exit with `0` blocking findings (`UI-1`–`UI-14`, `UI-20`–`UI-24`)?
 - [ ] Does the layout respect the **Anti-Boxification** rule (at most 1 primary bordered card group per viewport, zero nested `card-in-card` boxes `UI-2`) and the **Sibling Symmetry Cap** (at most 2 identical sibling cards side by side; 3+ items use `55%–65%` focal + `35%–45%` support topology `UI-1`)? (R-05, R-14)
 - [ ] At `ENERGY >= 3`, does the primary display heading maintain at least a `3.5:1` size ratio over body copy? (R-06)
 - [ ] Is the accent used at the key moment only, not spread across every element? (core Part 3, one deliberate accent)

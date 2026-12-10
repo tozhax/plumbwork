@@ -183,7 +183,7 @@ class TestADR0021SkillSlimmingAndTemplates(_IsolatedEnvCase):
             p for p in (REPO_ROOT / "skills").iterdir() if p.is_dir() and (p / "SKILL.md").is_file()
         )
         skill_names = {p.name for p in skill_dirs}
-        self.assertEqual(len(skill_names), 19, sorted(skill_names))
+        self.assertEqual(len(skill_names), 20, sorted(skill_names))
         self.assertNotIn("chisle", skill_names)
 
         # Retired files and folders must not exist
@@ -245,8 +245,8 @@ class TestADR0021SkillSlimmingAndTemplates(_IsolatedEnvCase):
             dmi_true,
             {"audit", "data-analysis", "database-migrations", "renew", "retro", "upstream-auditor"},
         )
-        # Baseline dmi=false frontmatter at 8dc1e95 was 7,971 B; AC-1 requires >= 1,350 B drop (<= 6,621 B)
-        self.assertLessEqual(active_fm_bytes, 6621, f"Active dmi=false frontmatter too large: {active_fm_bytes} B")
+        # Baseline dmi=false frontmatter at 8dc1e95 was 7,971 B; ADR-0021 targeted <= 6,621 B (19 skills), ADR-0025 adds game-director (<= 7,000 B)
+        self.assertLessEqual(active_fm_bytes, 7000, f"Active dmi=false frontmatter too large: {active_fm_bytes} B")
 
         # MODE_SKILLS no longer requires chisle or unlazy, and Pass 3 passes cleanly
         self.assertEqual(MODE_SKILLS, ("marathon", "vibecoder"))

@@ -190,16 +190,17 @@ PLUGIN_CATALOG: Dict[str, PluginSpec] = {
         name="game-engineering",
         display_name="Game Engineering",
         description=(
-            "Deterministic fixed-timestep game loops, entity state machines, zero per-frame allocation discipline, "
-            "seeded procedural generation, and diegetic HUD craft for web and native engines."
+            "Hybrid Web + Native (Godot 4, Unity, Bevy/Rust) game studio suite: game-director pre-production "
+            "(GAME_SPEC.md), deterministic fixed-timestep loops, art/Blender/media pipeline, hygiene & visual capture gates."
         ),
-        skills=("game-engineering",),
+        skills=("game-engineering", "game-director"),
         logo_asset="game-engineering.svg",
         suggested_prompts=(
-            "Build a deterministic fixed-timestep Canvas game loop with a seeded headless stepTick test",
-            "Audit this game simulation for per-frame heap allocations, delta-time drift, and state bugs",
-            "Design a diegetic HUD and Input Feedback Triad for a 2D action or strategy game",
+            "Design a playable vertical slice and write GAME_SPEC.md with /game-director before coding",
+            "Build a deterministic fixed-timestep Web, Godot 4, Unity, or Bevy game loop with invariant tests",
+            "Run check_game_hygiene.py and game_capture.py to generate a Contact Sheet for visual auditing",
         ),
+        extra_files=(("templates/GAME_SPEC.template.md", "skills/game-director/assets/GAME_SPEC.template.md"),),
         third_party_upstreams=("erkamyaman/rea-games",),
     ),
 }
@@ -544,17 +545,12 @@ def _rewrite_rust_suite_agy_guard(text: str) -> str:
 
 
 def _rewrite_game_engineering_agy_guard(text: str) -> str:
-    text = re.sub(
-        r"^(?P<indent>[ \t]*)(?:agy-guard|plumb-guard) ui-slop <paths> --mode game\n"
-        r"(?P=indent)# Or from installed global config:\n"
-        r"(?P=indent)python3 ~/\.gemini/config/skills/ui-refinery/scripts/check_ui_slop\.py <paths> --mode game",
-        r"\g<indent># When the optional ui-refinery plugin is installed:\n"
-        r"\g<indent>python3 <path/to/ui-refinery/scripts/check_ui_slop.py> <paths> --mode game\n"
-        r"\g<indent># Optional (when plumb-guard is installed): plumb-guard ui-slop <paths> --mode game",
+    return re.sub(
+        r"^(?P<indent>[ \t]*)(?:agy-guard|plumb-guard) ui-slop <web_paths> --mode game$",
+        r"\g<indent># Optional (when plumb-guard / ui-refinery is installed): plumb-guard ui-slop <web_paths> --mode game",
         text,
         flags=re.MULTILINE,
     )
-    return text
 
 
 def _rewrite_media_studio_paths(text: str, plugin_rel_path: str) -> str:
@@ -662,7 +658,7 @@ _HYBRID_CORE_PLUGIN_SKILL_DIR_RE = re.compile(
 
 
 def rewrite_core_for_hybrid(text: str, rel_path: str) -> str:
-    """Rewrites installed core Markdown paths pointing to the 6 plugin-owned skills into plugins/<pack>/..."""
+    """Rewrites installed core Markdown paths pointing to the 7 plugin-owned skills into plugins/<pack>/..."""
     norm = rel_path.replace("\\", "/").lstrip("./")
     if norm in HYBRID_CORE_REWRITE_EXCLUDES or not norm.endswith(".md"):
         return text
@@ -712,7 +708,7 @@ _UPSTREAM_CREDIT_METADATA: Dict[str, Tuple[str, str, str]] = {
     "erkamyaman/unslop-anything": (
         "https://github.com/erkamyaman/unslop-anything",
         "MIT",
-        "Deterministic Tailwind v4 & web accessibility checks `UI-3`/`UI-6`–`UI-10` (`./skills/ui-refinery/scripts/check_ui_slop.py`) and native mobile reference (`./skills/ui-refinery/references/native-mobile.md`)",
+        "Deterministic Tailwind v4, RTL & web accessibility checks `UI-3`/`UI-6`–`UI-10`/`UI-20`–`UI-24` (`./skills/ui-refinery/scripts/check_ui_slop.py`), production hardening (`./skills/ui-refinery/references/harden.md`), and native mobile reference (`./skills/ui-refinery/references/native-mobile.md`)",
     ),
     "erkamyaman/rea-games": (
         "https://github.com/erkamyaman/rea-games",
@@ -767,7 +763,7 @@ def render_plugin_readme(spec: PluginSpec, version: str) -> str:
         f"`plugins/{spec.name}/plugin.json`.",
         "2. Open Antigravity Customizations to verify the plugin appears and toggle it on or off at any time.",
     ])
-    if spec.mcp_server_name or spec.name in ("ui-refinery", "media-studio"):
+    if spec.mcp_server_name or spec.name in ("ui-refinery", "media-studio", "game-engineering"):
         lines.append(
             "3. Bundled scripts and stdio MCP servers require Python `3.10+` on `PATH` "
             "(on Windows, ensure `python3` or a local `python` executable is configured in `mcp_config.json`)."
@@ -779,6 +775,12 @@ def render_plugin_readme(spec: PluginSpec, version: str) -> str:
         )
     if spec.name == "media-studio":
         lines.append("4. Media probing, salvage, and mastering require `ffmpeg` and `ffprobe` on `PATH`.")
+    if spec.name == "game-engineering":
+        lines.append(
+            "4. Optional live visual capture (`./skills/game-engineering/scripts/game_capture.py capture-web` / "
+            "`capture-godot`) requires Python `playwright` + Chromium or a local `godot4` binary installed explicitly "
+            "in your environment (never auto-installed); `evaluate`, `compose`, and `check_game_hygiene.py` run on pure stdlib."
+        )
     license_clause = (
         f"Licensed under the MIT License (see [LICENSE](./LICENSE) and "
         f"[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)). "

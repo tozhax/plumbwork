@@ -26,3 +26,4 @@
 | [0022](0022-auditor-consolidation-tiered-findings-and-audit-bundle.md) | Auditor Consolidation, Severity-Tiered Findings, Selective Tier-3 Dispatch, and Mechanical `code-map audit-bundle` | accepted | 2026-12-02 |
 | [0023](0023-skill-bundle-taint-audit-shell-safety-and-coverage-ledgers.md) | Skill-Bundle AST Taint Auditing, Shell Safety & Credential Shields, Trusted Skill-Script Heredoc Fix, and Coverage-Led Security Audits | accepted | 2026-12-04 |
 | [0024](0024-token-budgets-ui-baseline-gates-design-drift-and-degraded-porter.md) | Token-Budget Audit Gate, UI Stop-Gate Pre-Edit Baselines, 2-Tier UI Slop & `DESIGN.md` Drift Linting, Visual Matrix Extensions, `ui-refinery` Playbooks, and Degraded Porter Subagents | accepted | 2026-12-05 |
+| [0025](0025-game-studio-architecture-visual-auditor-and-hybrid-pipeline.md) | Hybrid Game Studio Architecture, Visual Auditor Subagent, Pre-Production Contract, and Multi-Engine Pipeline | accepted | 2026-12-10 |

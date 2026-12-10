@@ -10,7 +10,7 @@ description: >-
 
 # ui-refinery
 
-> **Upstream Attribution (MIT):** Adapted from [miqdadbadjuber/anti-slop](https://github.com/miqdadbadjuber/anti-slop) (MIT License, Copyright (c) 2026 Miqdad Badjuber), [bendrape1-byte/silk-design](https://github.com/bendrape1-byte/silk-design) (MIT License, Copyright (c) 2026 Ben Drape), [DeadInternetStudios/100x-engineer-skill](https://github.com/DeadInternetStudios/100x-engineer-skill) (MIT License, Copyright (c) 2026 Dead Internet Studios; multi-viewport DOM matrix taxonomy), and [erkamyaman/unslop-anything](https://github.com/erkamyaman/unslop-anything) (MIT License, Copyright (c) 2026 Erkam Yaman; `UI-3`/`UI-6`–`UI-10` Tailwind v4 & web accessibility checks and native mobile reference taxonomy), modified and extended for this harness. Full license notices ship in `THIRD_PARTY_NOTICES.md`.
+> **Upstream Attribution (MIT):** Adapted from [miqdadbadjuber/anti-slop](https://github.com/miqdadbadjuber/anti-slop) (MIT License, Copyright (c) 2026 Miqdad Badjuber), [bendrape1-byte/silk-design](https://github.com/bendrape1-byte/silk-design) (MIT License, Copyright (c) 2026 Ben Drape), [DeadInternetStudios/100x-engineer-skill](https://github.com/DeadInternetStudios/100x-engineer-skill) (MIT License, Copyright (c) 2026 Dead Internet Studios; multi-viewport DOM matrix taxonomy), and [erkamyaman/unslop-anything](https://github.com/erkamyaman/unslop-anything) (MIT License, Copyright (c) 2026 Erkam Yaman; `UI-3`/`UI-6`–`UI-10`/`UI-20`–`UI-24` Tailwind v4, RTL & web accessibility checks, `harden.md`, and native mobile reference taxonomy), modified and extended for this harness. Full license notices ship in `THIRD_PARTY_NOTICES.md`.
 
 > UI Refinery: Design, Copy, Accessibility, Motion & Comment Quality Filter
 
@@ -29,10 +29,10 @@ description: >-
 
 - **Mode 1 (During):** follow the rules while generating. This prevents slop from the start and ends with the Delivery Gate. Use it when building new UI.
 - **Mode 2 (After):** audit an already-finished project. First assign a **Null-Action UI Triage** verdict grounded in `GEMINI.md` Rule 8 (Null-Action Invariant) — never invent defects on already-healthy interfaces, and never issue waivers for `Group 1: Hard Gate` (no waiver files; Hard Gate stays absolute):
-  - **`Pass — Healthy (No-Op)`:** `0` `Hard Gate` failures, `0` `check_ui_slop.py` blocking findings (`UI-1`–`UI-14`, when web markup/CSS is present), and `0` unmotivated `Purpose-Gate` or `Quality Locks` defects across working states and contrast; report no UI changes required and label optional stylistic trade-offs strictly as options, not flaws.
+  - **`Pass — Healthy (No-Op)`:** `0` `Hard Gate` failures, `0` `check_ui_slop.py` blocking findings (`UI-1`–`UI-14`, `UI-20`–`UI-24`, when web markup/CSS is present), and `0` unmotivated `Purpose-Gate` or `Quality Locks` defects across working states and contrast; report no UI changes required and label optional stylistic trade-offs strictly as options, not flaws.
   - **`Targeted Fix`:** `1–3` localized defects across `<= 2` screens/components (including isolated `Hard Gate`, unmotivated `Purpose-Gate`, or `Quality Locks`-only findings) on a sound overall visual identity; write only those verified `file:line` findings to `ui-refinery/audit-001-YYYY-MM-DD.md` (rising sequence) without disturbing healthy sections.
   - **`Overhaul`:** `>= 4` `Hard Gate` failures, or systemic slop clusters spanning `>= 3` domains/screens (layout, contrast, copy, and interactivity); produce the full numbered findings list in `ui-refinery/audit-001-YYYY-MM-DD.md` (rising sequence).
-  When findings exist, cite the violated rule (`R-XX`) and a one-line proof; priority follows rule tier (`Hard Gate = HIGH`, `Purpose-Gate = MEDIUM`, `Quality Locks = LOW`). Conclude every Mode 2 audit and Delivery Gate review with a concise **Verdict Pass** separating (1) blocking defects (`Hard Gate` / `UI-1`–`UI-14` / `pixelContrast`), (2) advisory polish items (`UI-15`–`UI-19` / weak matrix checks), and (3) healthy areas preserved untouched (`GEMINI.md` Rule 8). Do not modify files until the user approves specific numbers; untouched numbers stay unmodified.
+  When findings exist, cite the violated rule (`R-XX`) and a one-line proof; priority follows rule tier (`Hard Gate = HIGH`, `Purpose-Gate = MEDIUM`, `Quality Locks = LOW`). Conclude every Mode 2 audit and Delivery Gate review with a concise **Verdict Pass** separating (1) blocking defects (`Hard Gate` / `UI-1`–`UI-14`, `UI-20`–`UI-24` / `pixelContrast`), (2) advisory polish items (`UI-15`–`UI-19` / weak matrix checks), and (3) healthy areas preserved untouched (`GEMINI.md` Rule 8). Do not modify files until the user approves specific numbers; untouched numbers stay unmodified.
 
 > **Three steps run in both modes, whatever else is driving the session.** Another skill or planning workflow never replaces these: settle direction before building (R-37), ask before creating any asset (R-23), and run the Delivery Gate before delivering.
 
@@ -360,7 +360,7 @@ plumb-guard ui-slop <file_or_dir> --mode game --summary
 python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py <file_or_dir> --mode auto
 ```
 
-The scanner deterministically flags blocking `UI-1`–`UI-10` (cloned 3+ sibling card grids `UI-1`, nested card-in-card `UI-2`, unearned AI tells `UI-3`, raw RGB primaries in game canvases `UI-4`, dead anchors/stubs `UI-5`, viewport zoom locks `UI-6`, stripped focus outlines `UI-7`, clickable non-interactive containers `UI-8`, `<img>` missing `alt` `UI-9`, unlabeled placeholder inputs `UI-10`) plus blocking `UI-11`–`UI-14` (gradient text, side-stripe accent tabs, skipped headings, extreme negative tracking / all-caps body prose) and advisory `UI-15`–`UI-19` (hard offset shadows, border+wide-shadow double elevation, eyebrow kickers, decorative grid/stripe backgrounds, `DESIGN.md` token-drift; supports `--strict`, `--sarif`, and reasoned ignores). For native iOS/Android/React Native/Flutter codebases, load [references/native-mobile.md](./references/native-mobile.md).
+The scanner deterministically flags blocking `UI-1`–`UI-10`, `UI-11`–`UI-14`, and `UI-20`–`UI-24` (`hidden-at-rest`, `hover-no-focus`, `animate-layout`, `placeholder-content`, `rtl-physical`) and advisory `UI-15`–`UI-19` (hard offset shadows, border+wide-shadow elevation, eyebrow kickers, decorative patterns, `DESIGN.md` token-drift; supports `--strict`, `--sarif`, and reasoned ignores). For native iOS/Android/React Native/Flutter codebases, load [references/native-mobile.md](./references/native-mobile.md).
 
 ### Optional Live Multi-Viewport DOM Matrix (`check_ui_matrix.py`)
 
@@ -394,7 +394,7 @@ Before delivering any UI work, evaluate against the 4 delivery blocks. Every ite
 - [ ] Performance mechanisms satisfied: explicit media dimensions, eager `fetchpriority="high"` hero image, pinned non-blocking scripts (`GEMINI.md` Rule 12, except the host-required isolated `generative_ui` Tailwind allowance), and zero unmeasured Web Vitals claims (R-40, R-36)
 
 ### Block 2: Purpose-Gate & Positive Geometric Locks
-- [ ] Deterministic UI slop scanner (`plumb-guard ui-slop` or `python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py`) exits with `0` blocking findings (`UI-1` through `UI-14`)
+- [ ] Deterministic UI slop scanner (`plumb-guard ui-slop` or `python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py`) exits with `0` blocking findings (`UI-1`–`UI-14`, `UI-20`–`UI-24`)
 - [ ] Anti-Boxification respected: at most 1 primary bordered card group per viewport, zero nested `card-in-card` containers (`UI-2`)
 - [ ] Sibling Symmetry Cap respected: at most 2 identical-width sibling cards side by side; 3+ items use `55%–65%` focal + `35%–45%` support topology (`R-14`, `UI-1`)
 - [ ] No decorative icons filling space without meaning (R-04) and no unearned glowing borders or glassmorphism overload (R-10, R-13, `UI-3`)
@@ -407,7 +407,7 @@ Before delivering any UI work, evaluate against the 4 delivery blocks. Every ite
 ### Block 4: Craftsmanship & Quality Locks
 - [ ] Consistent border radius and spacing scale across all components (R-05, R-11)
 - [ ] Clear visual hierarchy with a single primary CTA per view (R-15)
-- [ ] Distinct domain identity verified: consistent typography tokens (max 2 font families per `DESIGN.md` §4), explicit Domain Archetype alignment (`UTILITY`, `EDITORIAL`, or `GAME & INTERACTIVE`), and zero generic template placeholders (`UI-1`–`UI-14`)
+- [ ] Distinct domain identity verified: consistent typography tokens (max 2 font families per `DESIGN.md` §4), explicit Domain Archetype alignment (`UTILITY`, `EDITORIAL`, or `GAME & INTERACTIVE`), and zero generic template placeholders (`UI-1`–`UI-14`, `UI-20`–`UI-24`)
 
 ---
 
@@ -429,7 +429,7 @@ Load only the specific reference module needed for the active task:
 - **Copywriting & De-AI Prose (`/copy-polish`):** [references/copywriting.md](./references/copywriting.md) + `~/.gemini/config/skills/ui-refinery/scripts/check_synthetic_markers.py`
 - **WCAG AA Contrast & Keyboard A11y (`/a11y-check`):** [references/human-a11y.md](./references/human-a11y.md) + `~/.gemini/config/skills/ui-refinery/scripts/contrast-check.py` & `~/.gemini/config/skills/ui-refinery/scripts/contrast-mcp.py`
 - **Mobile Overflow & Tap Targets (`/mobile-layout`):** [references/layoutmobile.md](./references/layoutmobile.md) + `~/.gemini/config/skills/ui-refinery/scripts/check_ui_matrix.py` (optional Python Playwright)
-- **Native Mobile UI (SwiftUI / UIKit / Compose / RN / Flutter):** [references/native-mobile.md](./references/native-mobile.md) (plus optional pinned `unslop-anything` `v3.4.1` pre-scan)
+- **Native Mobile UI (SwiftUI / UIKit / Compose / RN / Flutter):** [references/native-mobile.md](./references/native-mobile.md) (plus optional pinned `unslop-anything` `v3.5.0` pre-scan)
 - **Kinetic Showcase Motion — `MOTION 3` (`/motion-physics`):** [references/motion-physics.md](./references/motion-physics.md) (`references/motion-physics/assets/`, `references/motion-physics/references/`, `references/motion-physics/templates/`)
 - **Production Hardening (overflow, i18n/RTL, resilience, browser surfaces):** [references/harden.md](./references/harden.md)
 - **Design System Authoring & `DESIGN.md` Sync:** [references/document.md](./references/document.md)

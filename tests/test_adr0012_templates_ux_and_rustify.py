@@ -195,7 +195,7 @@ class TestAdr0012TemplatesAndMetaAuditSeam(_TempCase):
 
     def test_frontmatter_ceiling_and_21_top_level_skills_without_rust_anything_skill(self) -> None:
         skill_dirs = sorted(p.parent.name for p in (REPO_ROOT / "skills").glob("*/SKILL.md"))
-        self.assertEqual(len(skill_dirs), 19, f"Expected 19 top-level skills, got {len(skill_dirs)}: {skill_dirs}")
+        self.assertEqual(len(skill_dirs), 20, f"Expected 20 top-level skills, got {len(skill_dirs)}: {skill_dirs}")
         self.assertNotIn("rust-anything", skill_dirs)
         self.assertFalse((REPO_ROOT / "skills" / "rust-anything").exists())
 
@@ -614,7 +614,7 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
             "#[expect(lint, reason = \"...\")]",
             "MSRV < 1.81",
             "approved_in",
-            "=5.1.1 --locked",
+            "=5.3.0 --locked",
             "binding end-state",
             "Port Bugs Included",
             "trend.stalled",
@@ -655,7 +655,7 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
             "kill switch",
             "catch_unwind",
             "post-lift reshape",
-            "=5.1.1 --locked",
+            "=5.3.0 --locked",
         ):
             self.assertIn(absorbed, managed_text)
         self.assertIsNotNone(re.search(r"(?<!\d)0%", managed_text))
@@ -775,7 +775,7 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
                 "repo": "erkamyaman/rust-anything",
                 "branch": "main",
                 "track": "release",
-                "last_synced_commit": "v5.1.1",
+                "last_synced_commit": "v5.3.0",
                 "target_skills": ["rustify", "rust-harden"],
             },
         )
@@ -804,7 +804,7 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
 
         def fake_fetch(url, user_agent="", timeout=10.0, max_bytes=10_000_000, deadline=None, headers=None):
             if "erkamyaman/rust-anything/releases/latest" in url or "erkamyaman/rust-anything-stale/releases/latest" in url:
-                return json.dumps({"tag_name": "v5.1.1", "name": "v5.1.1"})
+                return json.dumps({"tag_name": "v5.3.0", "name": "v5.3.0"})
             raise AssertionError(f"Unexpected URL: {url}")
 
         with mock.patch.dict(
@@ -815,11 +815,11 @@ class TestAdr0012RustifyPatternsAndGameRealtimeSeam(_TempCase):
             with mock.patch("porter.net.safe_fetch_url", side_effect=fake_fetch):
                 rows = {r["name"]: r for r in bridge.check_repositories()}
 
-        self.assertEqual(rows["rust-anything"]["local_sha"], "v5.1.1")
-        self.assertEqual(rows["rust-anything"]["remote_sha"], "v5.1.1")
+        self.assertEqual(rows["rust-anything"]["local_sha"], "v5.3.0")
+        self.assertEqual(rows["rust-anything"]["remote_sha"], "v5.3.0")
         self.assertEqual(rows["rust-anything"]["status"], "Up-to-date")
         self.assertEqual(rows["rust-anything-stale"]["local_sha"], "v2.0.0")
-        self.assertEqual(rows["rust-anything-stale"]["remote_sha"], "v5.1.1")
+        self.assertEqual(rows["rust-anything-stale"]["remote_sha"], "v5.3.0")
         self.assertEqual(rows["rust-anything-stale"]["status"], "Updates Available")
 
     def test_check_skills_sh_seed_digest_parity_and_release_tracking(self) -> None:

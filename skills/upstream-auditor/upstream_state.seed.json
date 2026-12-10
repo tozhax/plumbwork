@@ -20,8 +20,8 @@
     "gpt-5": 240000,
     "default": 200000
   },
-  "builtin_skills_hash": "12dcb873b8e965ae91a90bddb92bee70572599ae4dcf36c5720cacbfde0e6cb7",
-  "builtin_bundle_checksum": "builtin:8efc2e35ba0dd2fa8189db3baeb10d6487ffdd6c32ef55f400cc8d950eabaa8b",
+  "builtin_skills_hash": "61571bf587eca12a1c64f4bff6eec409d763be12a29e5089b915f5a7e3cb4a63",
+  "builtin_bundle_checksum": "builtin:b073bc1b8e3cd687267d8642b54de9908d84e7cfa94f01acd7631731b5b7c973,contrib:f60cbedd453502d7324e2f5832e7ea010b30d021a75b2f13989f2a125c06dccd",
   "recorded_builtin_skills": [
     "agy-customizations",
     "antigravity_guide",
@@ -32,6 +32,7 @@
     "migrate-agent-settings",
     "migrate-workflows",
     "native_swarm",
+    "native_swarm_coordination",
     "permissioned-github",
     "plugin",
     "run-workflow",
@@ -40,8 +41,8 @@
     "swarm_pane",
     "ui-plugin-navigation"
   ],
-  "last_audit_timestamp": "2026-12-04T14:25:00+03:00",
-  "last_skills_audit_timestamp": "2026-12-04T14:25:00+03:00",
+  "last_audit_timestamp": "2026-12-10T18:55:00+03:00",
+  "last_skills_audit_timestamp": "2026-12-10T18:55:00+03:00",
   "skills_audit_interval_hours": 72,
   "status": "synchronized",
   "tracked_repositories": {
@@ -49,7 +50,7 @@
       "repo": "morluto/rea",
       "branch": "main",
       "track": "release",
-      "last_synced_commit": "rea-agents-6.10.1",
+      "last_synced_commit": "rea-agents-7.1.0",
       "target_skills": [
         "reverse-engineer-anything"
       ]
@@ -58,7 +59,7 @@
       "repo": "erkamyaman/rust-anything",
       "branch": "main",
       "track": "release",
-      "last_synced_commit": "v5.1.1",
+      "last_synced_commit": "v5.3.0",
       "target_skills": [
         "rustify",
         "rust-harden"
@@ -77,7 +78,7 @@
       "repo": "erkamyaman/unslop-anything",
       "branch": "main",
       "track": "release",
-      "last_synced_commit": "v3.4.1",
+      "last_synced_commit": "v3.5.0",
       "target_skills": [
         "ui-refinery"
       ]

@@ -2000,7 +2000,7 @@ class _StopQualityRules:
                         low_ex = rel_ex.lower()
                         if low_ex in ("tasks.md", "handoff.md"):
                             continue
-                        if _is_test_path(rel_ex) or low_ex.endswith(_INSCOPE_UNTRACKED_CODE_EXTS):
+                        if _is_test_path(rel_ex, workspace=workspace) or low_ex.endswith(_INSCOPE_UNTRACKED_CODE_EXTS):
                             return set(), ""
 
             top_proc = subprocess.run(
@@ -2438,6 +2438,7 @@ _TEST_SKIP_RE = _LazyRegex(
 _SCANNER_EXEMPT_SUFFIXES = (
     "guard/agy_hooks.py",
     "guard/hooks/stop_gate.py",
+    "guard/test_boundary.py",
     "porter/sanitizer.py",
     "scripts/verify_invariants.py",
     ".harness/manifest.json",
@@ -2447,6 +2448,12 @@ _SCANNER_EXEMPT_SUFFIXES = (
 def _is_exempt_harness_scanner_path(norm_path: str, workspace: Optional[Path]) -> bool:
     if norm_path not in _SCANNER_EXEMPT_SUFFIXES:
         return False
+    if norm_path == "guard/test_boundary.py":
+        if workspace is None:
+            return False
+        from guard.test_boundary import TestBoundaryGuard
+
+        return TestBoundaryGuard.is_harness_non_test_path(norm_path, workspace)
     if workspace is None:
         return True
     return (workspace / ".harness" / "manifest.json").is_file() or (
@@ -2714,10 +2721,10 @@ def _record_flight_stop(
 # ----------------------------------------------------------------------
 # 3. Stop: Completion & Diff Integrity Gate (with 3-Strike Circuit Breaker)
 # ----------------------------------------------------------------------
-def _is_test_path(rel_path: str) -> bool:
+def _is_test_path(rel_path: str, workspace: Optional[Path] = None) -> bool:
     from guard.test_boundary import TestBoundaryGuard
 
-    return TestBoundaryGuard.is_test_path(rel_path)
+    return TestBoundaryGuard.is_test_path(rel_path, workspace=workspace)
 
 def _is_deferrable_question(assistant_text: str) -> bool:
     """
@@ -2994,7 +3001,7 @@ def validate_ui_slop_content(
     baseline_content: Optional[str] = None,
 ) -> List[str]:
     """
-    Runs check_ui_slop.py (`UI-1`–`UI-14` blocking rules, `use_ignores=False`, `load_design_system=False`,
+    Runs check_ui_slop.py (`UI-1`–`UI-14` & `UI-20`–`UI-24` blocking rules, `use_ignores=False`, `load_design_system=False`,
     `mode='auto'`) on modified non-test UI/HTML/game prototype files. When `baseline_content` is supplied,
     subtracts pre-existing blocking findings via line-number-independent SHA-256 multiset counts so only
     newly introduced blocking violations fire.
@@ -3179,7 +3186,7 @@ def _scan_stale_negative_assertions(
                     rel = fpath.relative_to(workspace).as_posix()
                 except ValueError:
                     continue
-                if not _is_test_path(rel):
+                if not _is_test_path(rel, workspace=workspace):
                     continue
                 try:
                     if not fpath.is_file() or fpath.is_symlink() or fpath.stat().st_size > 262144:
@@ -3445,7 +3452,7 @@ def inspect_git_diff(
     def _is_gated_ui_path(rel_p: str) -> bool:
         return (
             bool(rel_p)
-            and (not _is_test_path(rel_p))
+            and (not _is_test_path(rel_p, workspace=workspace))
             and rel_p.lower().endswith(_UI_SLOP_EXTENSIONS)
             and not rel_p.startswith(
                 ("skills/ui-refinery/references/motion-physics/assets/", "skills/motion-physics/assets/")
@@ -3570,7 +3577,7 @@ def inspect_git_diff(
                 current_file = pending_old_file if pending_old_file and pending_old_file != "__DEV_NULL__" else ""
                 if current_file:
                     deleted_all_files.add(current_file)
-                    if _is_test_path(current_file):
+                    if _is_test_path(current_file, workspace=workspace):
                         deleted_test_files.add(current_file)
             pending_old_file = ""
             md_fence = None
@@ -3584,7 +3591,7 @@ def inspect_git_diff(
             rs_fb_state[:] = [False, 0, False]
             if current_file:
                 file_added_lines.setdefault(current_file, [])
-                if _is_test_path(current_file):
+                if _is_test_path(current_file, workspace=workspace):
                     modified_test_files.add(current_file)
             continue
         if not current_file:
@@ -3623,7 +3630,7 @@ def inspect_git_diff(
                 new_rem -= 1
             if (
                 current_file
-                and not _is_test_path(current_file)
+                and not _is_test_path(current_file, workspace=workspace)
                 and not current_file.lower().endswith((".py", ".md", ".mdc", ".mdx", ".markdown"))
             ):
                 _, c_block_comment = _StopQualityRules.strip_block_comments_line(
@@ -3642,7 +3649,7 @@ def inspect_git_diff(
             file_is_partial.add(current_file)
             file_is_new.discard(current_file)
             rem_body = line[1:]
-            if _is_test_path(current_file):
+            if _is_test_path(current_file, workspace=workspace):
                 modified_test_files.add(current_file)
                 m_tdef = _PY_TEST_DEF_RE.match(rem_body)
                 if m_tdef:
@@ -3691,7 +3698,7 @@ def inspect_git_diff(
 
         file_added_lines.setdefault(norm_path, []).append(added_body)
         all_added_lines.append(added_body)
-        is_test = _is_test_path(norm_path)
+        is_test = _is_test_path(norm_path, workspace=workspace)
 
         if norm_path.lower().endswith((".md", ".mdc")):
             m_fence = re.match(r"^\s*(`{3,}|~{3,})", added_body)
@@ -3775,7 +3782,7 @@ def inspect_git_diff(
             return False
         rem_defs = removed_test_defs_by_file.get(del_path, set())
         for cand_new in sorted(file_is_new):
-            if cand_new in matched_rename_targets or not _is_test_path(cand_new):
+            if cand_new in matched_rename_targets or not _is_test_path(cand_new, workspace=workspace):
                 continue
             if not (_is_unscoped_authorized(del_path) or _is_unscoped_authorized(cand_new)):
                 continue
@@ -3862,7 +3869,7 @@ def inspect_git_diff(
             continue
         lower_path = norm_path.lower()
         is_struct = lower_path.endswith((".json", ".toml", ".svg"))
-        is_ui = (not _is_test_path(norm_path)) and lower_path.endswith(_UI_SLOP_EXTENSIONS)
+        is_ui = (not _is_test_path(norm_path, workspace=workspace)) and lower_path.endswith(_UI_SLOP_EXTENSIONS)
         is_py = lower_path.endswith(".py")
         if not is_struct and not is_ui and not is_py:
             continue
@@ -3911,7 +3918,7 @@ def inspect_git_diff(
                         norm_path,
                         py_source,
                         added_lines,
-                        is_test=_is_test_path(norm_path),
+                        is_test=_is_test_path(norm_path, workspace=workspace),
                         exempt_scanner=_is_exempt_harness_scanner_path(norm_path, workspace),
                     )
                 )
@@ -4002,7 +4009,7 @@ def inspect_git_diff(
     # Check added test blocks per test function for calendar time-bombs & tests for stale negative assertions
     _test_fn_boundary_re = re.compile(r"^\s*(?:async\s+)?def\s+test_|^\s*(?:it|test)\s*\(")
     for norm_path, added_lines in file_added_lines.items():
-        if not _is_test_path(norm_path) or not added_lines:
+        if not _is_test_path(norm_path, workspace=workspace) or not added_lines:
             continue
         fn_chunks: List[List[str]] = [[]]
         for ln in added_lines:
@@ -4055,7 +4062,7 @@ def inspect_git_diff(
         for sc_path, sc_obj in sorted(auth_scopes.items()):
             if not sc_obj.is_scoped:
                 continue
-            if not _is_test_path(sc_path) and Path(sc_path).name not in TestBoundaryGuard.KNOWN_CONFIG_NAMES:
+            if not _is_test_path(sc_path, workspace=workspace) and Path(sc_path).name not in TestBoundaryGuard.KNOWN_CONFIG_NAMES:
                 continue
             if sc_path in deleted_all_files:
                 findings.append(
@@ -4072,7 +4079,7 @@ def inspect_git_diff(
                 old_sc_status == "missing"
                 and st_sc == "ok"
                 and new_sc_src is not None
-                and _is_test_path(sc_path)
+                and _is_test_path(sc_path, workspace=workspace)
                 and sc_path in file_is_new
                 and sc_path not in file_is_partial
             ):
@@ -4269,7 +4276,7 @@ def _collect_workspace_diff_status_ex(workspace: Path, conv_id: str = "") -> Tup
                 has_any_untracked = bool(rel_paths)
                 for idx_u, rel in enumerate(rel_paths):
                     norm_rel = rel.replace("\\", "/")
-                    is_inscope = _is_test_path(norm_rel) or norm_rel.lower().endswith(_INSCOPE_UNTRACKED_CODE_EXTS)
+                    is_inscope = _is_test_path(norm_rel, workspace=workspace) or norm_rel.lower().endswith(_INSCOPE_UNTRACKED_CODE_EXTS)
                     if idx_u >= _UNTRACKED_MAX_FILES:
                         if is_inscope:
                             chunks.append(
@@ -4279,7 +4286,7 @@ def _collect_workspace_diff_status_ex(workspace: Path, conv_id: str = "") -> Tup
                     fpath = workspace / rel
                     try:
                         if fpath.is_symlink():
-                            if (not _is_test_path(norm_rel)) and norm_rel.lower().endswith(_UI_SLOP_EXTENSIONS):
+                            if (not _is_test_path(norm_rel, workspace=workspace)) and norm_rel.lower().endswith(_UI_SLOP_EXTENSIONS):
                                 chunks.append(
                                     f"--- /dev/null\n+++ b/{norm_rel}\n@@ -0,0 +1,1 @@\n+# __AGY_UNINSPECTED_UNTRACKED__:symlink\n"
                                 )
@@ -4790,13 +4797,13 @@ def _compute_workspace_excluded_test_paths(
     conv_touched: set[str] = prov.get("conv_touched") or set()
     boundary_excluded: set[str] = set()
     for sp in prov.get("sibling_touched") or set():
-        if _is_test_path(sp) and sp not in conv_touched:
+        if _is_test_path(sp, workspace=workspace) and sp not in conv_touched:
             boundary_excluded.add(sp)
     diff_paths = _extract_diff_paths(ws_diff) if ws_diff.strip() else []
     untouched_tests = [
         p
         for p in diff_paths
-        if _is_test_path(p) and p not in conv_touched and p not in boundary_excluded
+        if _is_test_path(p, workspace=workspace) and p not in conv_touched and p not in boundary_excluded
     ]
     pre_stash = str(prov.get("conv_pre_edit_stash") or "")
     if prov.get("conv_has_writes") and pre_stash and untouched_tests:
@@ -4867,6 +4874,7 @@ def _should_use_session_base_head(
     ws_base_head: str,
     conv_id: str,
     prov: Dict[str, Any],
+    workspace: Optional[Path] = None,
 ) -> bool:
     if not ws_base_head:
         return False
@@ -4877,7 +4885,7 @@ def _should_use_session_base_head(
     from guard.test_boundary import TestBoundaryGuard
 
     for t in prov.get("conv_touched") or set():
-        if _is_test_path(t) or Path(str(t)).name in TestBoundaryGuard.KNOWN_CONFIG_NAMES:
+        if _is_test_path(t, workspace=workspace) or Path(str(t)).name in TestBoundaryGuard.KNOWN_CONFIG_NAMES:
             return True
     return False
 
@@ -4973,11 +4981,11 @@ def _inspect_non_git_touched_files(
                     fp = cur_d / fname
                     rel_w = fp.relative_to(workspace).as_posix()
                     low_w = rel_w.lower()
-                    is_ui_w = (not _is_test_path(rel_w)) and low_w.endswith(_UI_SLOP_EXTENSIONS)
+                    is_ui_w = (not _is_test_path(rel_w, workspace=workspace)) and low_w.endswith(_UI_SLOP_EXTENSIONS)
                     if fp.is_symlink() and not is_ui_w:
                         continue
-                    if _is_test_path(rel_w) or Path(low_w).suffix in _NON_GIT_SCAN_EXTS:
-                        if fname.lower() in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES and not _is_test_path(rel_w):
+                    if _is_test_path(rel_w, workspace=workspace) or Path(low_w).suffix in _NON_GIT_SCAN_EXTS:
+                        if fname.lower() in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES and not _is_test_path(rel_w, workspace=workspace):
                             try:
                                 if fp.lstat().st_size > _NON_GIT_MAX_FILE_BYTES:
                                     continue
@@ -5013,7 +5021,7 @@ def _inspect_non_git_touched_files(
         return findings
 
     def _is_oversized_exempt_lockfile(rel_p: str) -> bool:
-        if not rel_p or rel_p.startswith("<") or _is_test_path(rel_p):
+        if not rel_p or rel_p.startswith("<") or _is_test_path(rel_p, workspace=workspace):
             return False
         if rel_p.replace("\\", "/").rsplit("/", 1)[-1].lower() not in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES:
             return False
@@ -5029,7 +5037,7 @@ def _inspect_non_git_touched_files(
             res_rel = res_p.relative_to(ws_resolved).as_posix()
             return (
                 res_p.name.lower() in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES
-                and not _is_test_path(res_rel)
+                and not _is_test_path(res_rel, workspace=workspace)
             )
         except (OSError, RuntimeError, ValueError):
             return False
@@ -5056,7 +5064,7 @@ def _inspect_non_git_touched_files(
             continue
         disk_path = workspace / rel
         lower = rel.lower()
-        is_test = _is_test_path(rel)
+        is_test = _is_test_path(rel, workspace=workspace)
         is_ui_rel = (not is_test) and lower.endswith(_UI_SLOP_EXTENSIONS)
         if is_ui_rel:
             ui_bytes, ui_status = _StopQualityRules.read_workspace_bytes_safe(
@@ -5096,8 +5104,8 @@ def _inspect_non_git_touched_files(
                     if (
                         rel.replace("\\", "/").rsplit("/", 1)[-1].lower() in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES
                         and resolved.name.lower() in _StopQualityRules.NON_GIT_EXEMPT_LOCKFILES
-                        and not _is_test_path(rel)
-                        and not _is_test_path(resolved_rel)
+                        and not _is_test_path(rel, workspace=workspace)
+                        and not _is_test_path(resolved_rel, workspace=workspace)
                     ):
                         continue
                     findings.append(
@@ -5411,6 +5419,8 @@ _NON_NORMAL_STOP_REASONS = frozenset({
     "max_token_budget_exceeded",
     "terminal_custom_hook",
     "max_steps_exceeded",
+    # TERMINAL_STEP_TYPE and INJECTED_RESPONSE remain intentionally Stop-gated
+    # (see tests/fixtures/host/stop_termination_reasons.json).
 })
 
 def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -5528,7 +5538,7 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                 all_modified_diff_paths.extend(_extract_diff_paths(scoped_diff))
             ws_base_head = _session_flight_base_head(ws, conv_id) if (is_git_ws and not ws_git_error) else ""
             ws_pre_stash = str(prov.get("conv_pre_edit_stash") or "")
-            tb_base_ref = ws_base_head if _should_use_session_base_head(ws_base_head, conv_id, prov) else ""
+            tb_base_ref = ws_base_head if _should_use_session_base_head(ws_base_head, conv_id, prov, workspace=ws) else ""
             if scoped_diff.strip() and (not require_base_head or ws_base_head):
                 ws_findings.extend(
                     inspect_git_diff(scoped_diff, workspace=ws, base_ref=ws_base_head, pre_edit_stash=ws_pre_stash)
@@ -5611,7 +5621,7 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                     scoped_ws_diff = _filter_diff_excluding_paths(ws_diff, diff_excl) if diff_excl else ws_diff
                     if scoped_ws_diff.strip():
                         all_modified_diff_paths.extend(_extract_diff_paths(scoped_ws_diff))
-                    tb_ws_ref = ws_bh if _should_use_session_base_head(ws_bh, conv_id, prov) else ""
+                    tb_ws_ref = ws_bh if _should_use_session_base_head(ws_bh, conv_id, prov, workspace=ws) else ""
                     if scoped_ws_diff.strip():
                         for item in inspect_git_diff(
                             scoped_ws_diff, workspace=ws, base_ref=ws_bh, pre_edit_stash=ws_pre_stash

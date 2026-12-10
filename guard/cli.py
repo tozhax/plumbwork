@@ -2538,7 +2538,7 @@ def build_parser() -> argparse.ArgumentParser:
     init_layout.add_argument(
         "--flat-skills",
         action="store_true",
-        help="Install or revert to Flat Layout: all 19 canonical skills under skills/ and restore retired MCP entries",
+        help="Install or revert to Flat Layout: all 20 canonical skills under skills/ and restore retired MCP entries",
     )
     p.add_argument("--no-lock", action="store_true", help="Do not write-protect governance seams after initialization")
     p.add_argument("--uninstall", action="store_true", help="Remove ~/.gemini/config governance profile, hooks, and receipt-tracked entries")

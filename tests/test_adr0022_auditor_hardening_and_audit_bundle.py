@@ -399,7 +399,7 @@ class TestADR0022AuditorConsolidationOptionAAndFreezes(unittest.TestCase):
     def test_nine_agents_consolidated_and_option_a_enforced_across_all_seven_auditors(self) -> None:
         agent_files = sorted((REPO_ROOT / "agents").glob("*.md"))
         agent_stems = [p.stem for p in agent_files]
-        self.assertEqual(len(agent_files), 9, agent_stems)
+        self.assertEqual(len(agent_files), 10, agent_stems)
         self.assertIn("spec-consistency-auditor", agent_stems)
         self.assertNotIn("consistency-auditor", agent_stems)
         self.assertNotIn("specification-gap-auditor", agent_stems)

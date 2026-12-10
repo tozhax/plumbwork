@@ -1255,6 +1255,7 @@ _READONLY_SUBAGENT_TYPES = frozenset({
     "contract-change-auditor",
     "test-adequacy-auditor",
     "simplicity-auditor",
+    "game-visual-auditor",
     "build-error-resolver",
 })
 

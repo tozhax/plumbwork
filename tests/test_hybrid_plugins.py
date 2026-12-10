@@ -85,7 +85,7 @@ class TestPluginCatalogAndAdr0016(unittest.TestCase):
         self.assertEqual(HARNESS_PLUGIN_NAMES, frozenset(PLUGIN_CATALOG.keys()))
         self.assertEqual(
             PLUGIN_OWNED_SKILL_SLUGS,
-            frozenset({"ui-refinery", "vibecoder", "rustify", "rust-harden", "media-studio", "game-engineering"}),
+            frozenset({"ui-refinery", "vibecoder", "rustify", "rust-harden", "media-studio", "game-engineering", "game-director"}),
         )
         self.assertEqual(
             PLUGIN_SKILL_TO_PACK,
@@ -96,6 +96,7 @@ class TestPluginCatalogAndAdr0016(unittest.TestCase):
                 "rust-harden": "rust-suite",
                 "media-studio": "media-studio",
                 "game-engineering": "game-engineering",
+                "game-director": "game-engineering",
             },
         )
         self.assertEqual(
@@ -107,7 +108,10 @@ class TestPluginCatalogAndAdr0016(unittest.TestCase):
             (("templates/vulkan.SKILL.template.md", "skills/rust-harden/assets/vulkan.SKILL.template.md"),),
         )
         self.assertEqual(PLUGIN_CATALOG["media-studio"].extra_files, ())
-        self.assertEqual(PLUGIN_CATALOG["game-engineering"].extra_files, ())
+        self.assertEqual(
+            PLUGIN_CATALOG["game-engineering"].extra_files,
+            (("templates/GAME_SPEC.template.md", "skills/game-director/assets/GAME_SPEC.template.md"),),
+        )
 
     def test_plugin_assets_dir_resolves_meipass_when_frozen(self) -> None:
         self.assertEqual(_plugin_assets_dir(REPO_ROOT), REPO_ROOT / "guard" / "plugin_assets")
@@ -1023,7 +1027,7 @@ class TestHybridInstallAndRoundTrip(_IsolatedHybridEnvMixin, unittest.TestCase):
         self.assertEqual(rc_flat, 0)
 
         flat_skills = {p.name for p in (self.cfg / "skills").iterdir() if p.is_dir()}
-        self.assertEqual(len(flat_skills - {"my-custom-skill"}), 19)
+        self.assertEqual(len(flat_skills - {"my-custom-skill"}), 20)
         for slug in PLUGIN_OWNED_SKILL_SLUGS:
             self.assertIn(slug, flat_skills)
         for pack in PLUGIN_CATALOG:
@@ -2086,7 +2090,7 @@ class TestPorterAndMetaAuditHybridParity(_IsolatedHybridEnvMixin, unittest.TestC
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         exported_skills = {p.name for p in (export_dir / ".claude" / "skills").iterdir() if p.is_dir()}
-        self.assertEqual(len(exported_skills), 19)
+        self.assertEqual(len(exported_skills), 20)
         for slug in PLUGIN_OWNED_SKILL_SLUGS:
             self.assertIn(slug, exported_skills)
 
@@ -2155,7 +2159,7 @@ class TestPorterAndMetaAuditHybridParity(_IsolatedHybridEnvMixin, unittest.TestC
 
         analyzer = SuitabilityAnalyzer(self.cfg)
         repo_skills = {p.name.lower() for p in (REPO_ROOT / "skills").iterdir() if p.is_dir() and (p / "SKILL.md").is_file()}
-        self.assertEqual(len(repo_skills), 19)
+        self.assertEqual(len(repo_skills), 20)
         for slug in sorted(repo_skills):
             self.assertIn(slug, analyzer.known_skills, f"Missing skill `{slug}` in hybrid SuitabilityAnalyzer")
         for consolidated in (
@@ -3885,8 +3889,8 @@ class TestW3PlumbworkCutoverSeams(unittest.TestCase):
         from guard.plugins import PLUGIN_AUTHOR, PLUGIN_HOMEPAGE, PLUGIN_REPOSITORY
         from porter import __version__ as porter_version
 
-        self.assertEqual(guard_version, "3.3.1")
-        self.assertEqual(porter_version, "3.3.1")
+        self.assertEqual(guard_version, "3.3.2")
+        self.assertEqual(porter_version, "3.3.2")
         self.assertEqual(APP_NAME, "plumbwork")
         self.assertEqual(CONSTITUTION_RULE_REL, "rules/plumbwork-constitution.md")
         self.assertEqual(PLUGIN_REPOSITORY, "https://github.com/tozhax/plumbwork")

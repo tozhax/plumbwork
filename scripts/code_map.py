@@ -2645,13 +2645,30 @@ _AUDIT_CONTRACT_DIFF_RE = re.compile(
 _AUDIT_SPEC_PATH_RE = re.compile(
     r"(?i)(?:^|/)("
     r"docs/adr/|specs?/|rfc/|GEMINI\.md$|DESIGN\.md$|ARCHITECTURE\.md$|SECURITY_POSTURE\.md$|"
-    r"REPOSTATE\.md$|DECISIONS\.md$|SKILL\.md$|agents/[^/]+\.md$|implementation_plan\.md$|"
+    r"REPOSTATE\.md$|DECISIONS\.md$|GAME_SPEC\.md$|SKILL\.md$|agents/[^/]+\.md$|implementation_plan\.md$|"
     r".*protocol.*|.*state[_-]?machine.*|.*fsm.*|.*safety.*"
     r")"
 )
 _AUDIT_SPEC_CONTENT_RE = re.compile(
     r"\b(?:MUST\s+NOT|MUST|SHALL|FORBIDDEN|ADR-\d{4}|AC-\d+|Mutual\s+Exclusion|StateMachine|invariant)\b"
 )
+_AUDIT_GAME_PATH_RE = re.compile(
+    r"(?i)(?:^|/)(?:project\.godot|GAME_SPEC\.md|GAME\.md)$|"
+    r"\.(?:gd|tscn|tres|gdshader|unity|prefab|mat|anim|controller|hlsl|shader|wgsl|glsl|vert|frag|tmx|tmj|aseprite)$"
+)
+_AUDIT_GAME_CONTENT_RE = re.compile(
+    r"\b(?:stepTick|__stepTick|FIXED_DT|_physics_process|FixedUpdate|move_and_slide|"
+    r"bevy::prelude|Phaser\.Game|PIXI\.Application|THREE\.WebGLRenderer)\b"
+)
+_AUDIT_GAME_ENGINE_CODE_EXTS: Set[str] = {
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cs", ".rs", ".cpp", ".cc", ".hpp", ".html", ".htm",
+}
+_AUDIT_GAME_ASSET_TUNING_PATH_RE = re.compile(
+    r"(?i)(?:\.(?:png|webp|jpg|jpeg|svg|ogg|wav|mp3|flac|glb|gltf|obj|fbx|tmx|tmj|tres|aseprite|asset|ttf|otf|woff2)$|"
+    r"(?:^|/)(?:assets|levels|maps|stages|waves|loot|tables|balance|tuning|sprites|audio|sfx|music|models|textures|tilesets|content|data)/"
+    r"(?:[^/]+/)*[^/]+\.(?:json|toml|ya?ml)$)"
+)
+_AUDIT_GAME_STRICT_ASSET_EXT_RE = re.compile(r"(?i)\.(?:tmx|tmj|tres|glb|gltf|aseprite)$")
 
 
 def _strip_dot_slash(rel_path: str) -> str:
@@ -3566,6 +3583,7 @@ def _classify_diff_profile(
         "contract": [],
         "spec": [],
         "governance": [],
+        "game": [],
     }
 
     def _add_reason(flag: str, msg: str) -> None:
@@ -3578,6 +3596,7 @@ def _classify_diff_profile(
         if u.get("status") in ("included", "included_truncated")
     }
     doc_files_touched: List[str] = []
+    all_game_asset_or_tuning = bool(touched_files_list)
 
     for rel in touched_files_list:
         is_test = _is_test_file_path(rel, test_def_files)
@@ -3585,11 +3604,18 @@ def _classify_diff_profile(
         if is_doc and not is_test:
             doc_files_touched.append(rel)
 
-        if is_harness_checkout and _is_governance_rel_path(rel):
+        is_gov_path = is_harness_checkout and _is_governance_rel_path(rel)
+        if is_gov_path:
             _add_reason("governance", f"path:{rel}")
 
         if _AUDIT_SPEC_PATH_RE.search(rel):
             _add_reason("spec", f"path:{rel}")
+
+        if not is_gov_path and _AUDIT_GAME_PATH_RE.search(rel):
+            _add_reason("game", f"path:{rel}")
+
+        if not _AUDIT_GAME_ASSET_TUNING_PATH_RE.search(rel):
+            all_game_asset_or_tuning = False
 
         if not is_test and not is_doc:
             if _AUDIT_SECURITY_PATH_RE.search(rel):
@@ -3606,6 +3632,8 @@ def _classify_diff_profile(
             changed_text = "\n".join(raw_changed)
             if changed_text and _AUDIT_SECURITY_CONTENT_RE.search(changed_text):
                 _add_reason("security", f"content:{rel}")
+            if not is_gov_path and changed_text and _AUDIT_GAME_CONTENT_RE.search(changed_text):
+                _add_reason("game", f"content:{rel}")
             diff_text = "\n".join(diff_lines_by_file.get(rel, ()))
             if not diff_text and rel in untracked_by_path:
                 diff_text = "\n".join(f"+{ln}" for ln in untracked_by_path[rel])
@@ -3627,15 +3655,35 @@ def _classify_diff_profile(
     spec = bool(reasons["spec"])
     governance = bool(reasons["governance"])
 
+    has_game_repo_marker = (
+        (repo_root / "GAME_SPEC.md").is_file()
+        or (repo_root / "GAME.md").is_file()
+        or (repo_root / "project.godot").is_file()
+        or (repo_root / "ProjectSettings" / "ProjectVersion.txt").is_file()
+        or any(_AUDIT_GAME_STRICT_ASSET_EXT_RE.search(p) for p in touched_files_list)
+    )
+    if has_game_repo_marker and not is_harness_checkout:
+        for rel in touched_files_list:
+            if not _is_test_file_path(rel, test_def_files) and Path(rel).suffix.lower() in _AUDIT_GAME_ENGINE_CODE_EXTS:
+                _add_reason("game", f"game-repo-code:{rel}")
+    game_content_only = bool(
+        all_game_asset_or_tuning
+        and has_game_repo_marker
+        and not (security or contract or spec or governance)
+    )
+    if game_content_only and not reasons["game"]:
+        _add_reason("game", f"content-batch:{len(touched_files_list)}_files")
+    game = bool(reasons["game"])
+
     touched_count = len(touched_files_list)
     changed_lines = added_lines + deleted_lines
     net_lines = added_lines - deleted_lines
 
     if touched_count == 0:
         tier = "None"
-    elif touched_count > 8 or any(r.startswith("path:docs/adr/") for r in reasons["spec"]):
+    elif (touched_count > 8 and not game_content_only) or any(r.startswith("path:docs/adr/") for r in reasons["spec"]):
         tier = "Tier 3"
-    elif touched_count >= 3 or changed_lines >= 20 or security or contract or spec or governance:
+    elif touched_count >= 3 or changed_lines >= 20 or security or contract or spec or governance or game:
         tier = "Tier 2"
     else:
         tier = "Tier 1"
@@ -3649,6 +3697,8 @@ def _classify_diff_profile(
         conditional.append("spec-consistency-auditor")
     if governance:
         conditional.append("meta-auditor")
+    if game:
+        conditional.append("game-visual-auditor")
 
     tier3_mandatory = list(_TIER3_CORE_AUDITORS) + conditional
 
@@ -3673,6 +3723,8 @@ def _classify_diff_profile(
             _add_rec("spec-consistency-auditor")
         if governance:
             _add_rec("meta-auditor")
+        if game:
+            _add_rec("game-visual-auditor")
         if net_lines > 150:
             _add_rec("simplicity-auditor")
         recommended = rec_set
@@ -3689,6 +3741,8 @@ def _classify_diff_profile(
         "contract": contract,
         "spec": spec,
         "governance": governance,
+        "game": game,
+        "game_content_only": game_content_only,
         "trigger_reasons": reasons,
         "tier3_core_auditors": list(_TIER3_CORE_AUDITORS),
         "conditional_lenses": conditional,
@@ -3886,7 +3940,8 @@ def format_audit_bundle_markdown(bundle: Dict[str, Any]) -> str:
         (
             f"- **Diff Profile Flags:** `security={str(prof['security']).lower()}`, "
             f"`contract={str(prof['contract']).lower()}`, `spec={str(prof['spec']).lower()}`, "
-            f"`governance={str(prof['governance']).lower()}`"
+            f"`governance={str(prof['governance']).lower()}`, `game={str(prof.get('game', False)).lower()}`"
+            + (" (`game_content_only=true`)" if prof.get("game_content_only") else "")
         ),
         f"- **Recommended Auditors:** {', '.join(_md_inline_code(a) for a in rec_auditors) or 'none (Tier 1 fast path / empty diff)'}",
     ]
@@ -3894,7 +3949,7 @@ def format_audit_bundle_markdown(bundle: Dict[str, Any]) -> str:
         lines.append(f"- **Tier-3 Mandatory Auditors:** {', '.join(_md_inline_code(a) for a in t3_auditors)}")
     lines.extend(["", "## 1. Diff Profile Triggers"])
     any_trigger = False
-    for flag in ("security", "contract", "spec", "governance"):
+    for flag in ("security", "contract", "spec", "governance", "game"):
         items = prof["trigger_reasons"].get(flag) or []
         if items:
             any_trigger = True

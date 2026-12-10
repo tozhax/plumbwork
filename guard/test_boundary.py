@@ -1893,6 +1893,7 @@ class TestBoundaryGuard:
     SPEC_ONLY_DIR_NAMES: Set[str] = {"spec", "specs"}
     SPEC_FIXTURE_DIR_NAMES: Set[str] = {"fixtures", "fixture", "testdata", "snapshots", "__snapshots__", "golden"}
     PROSE_DOC_EXTENSIONS: Set[str] = {".md", ".mdx", ".markdown"}
+    HARNESS_NON_TEST_PATHS: Set[str] = {"guard/test_boundary.py"}
     TEST_FILE_PATTERNS = [
         re.compile(r"^test_.*\.py$", re.IGNORECASE),
         re.compile(r"^.*_test\.py$", re.IGNORECASE),
@@ -1925,8 +1926,7 @@ class TestBoundaryGuard:
     # Discovery
     # ------------------------------------------------------------------
     @classmethod
-    def is_test_path(cls, rel_path: str) -> bool:
-        """Canonical case-insensitive multi-language test-path classifier (SSOT) with lexical `..` collapse."""
+    def _collapse_rel_parts(cls, rel_path: str) -> List[str]:
         norm = str(rel_path or "").replace("\\", "/")
         parts: List[str] = []
         for seg in norm.split("/"):
@@ -1939,8 +1939,139 @@ class TestBoundaryGuard:
                     parts.append(seg)
             else:
                 parts.append(seg)
+        return parts
+
+    @staticmethod
+    def _read_baseline_or_disk_text(
+        workspace: Path,
+        rel_path: str,
+        *,
+        base_ref: str = "",
+        max_bytes: int = 8 * 1024 * 1024,
+    ) -> Optional[str]:
+        """Reads `rel_path` from committed git baseline (`base_ref` or `HEAD`) in git repos, else non-symlink disk file."""
+        if (workspace / ".git").exists():
+            ref = (base_ref or "HEAD").strip()
+            if not ref or ref.startswith("-") or "\x00" in ref:
+                return None
+            try:
+                proc = subprocess.run(
+                    ["git", "-C", str(workspace), "show", f"{ref}:{rel_path}"],
+                    capture_output=True,
+                    timeout=5,
+                    stdin=subprocess.DEVNULL,
+                )
+                if proc.returncode != 0 or len(proc.stdout) > max_bytes:
+                    return None
+                return proc.stdout.decode("utf-8", errors="replace")
+            except (OSError, subprocess.SubprocessError):
+                return None
+        target = workspace / rel_path
+        try:
+            if target.is_symlink() or not target.is_file():
+                return None
+            resolved = target.resolve()
+            if not is_within(resolved, workspace.resolve()) or resolved.stat().st_size > max_bytes:
+                return None
+            return resolved.read_text(encoding="utf-8", errors="replace")
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+    @classmethod
+    def _is_verified_plumbwork_checkout(cls, workspace: Path, *, base_ref: str = "") -> bool:
+        """Verifies Plumbwork checkout provenance from committed baseline (in git) or non-symlink content (non-git)."""
+        mf_text = cls._read_baseline_or_disk_text(workspace, ".harness/manifest.json", base_ref=base_ref)
+        if mf_text is not None:
+            try:
+                mf_data = json.loads(mf_text)
+                if (
+                    isinstance(mf_data, dict)
+                    and isinstance(mf_data.get("schema_version"), str)
+                    and isinstance(mf_data.get("constitution"), dict)
+                ):
+                    return True
+            except ValueError:
+                pass
+        hooks_text = cls._read_baseline_or_disk_text(workspace, "guard/agy_hooks.py", base_ref=base_ref)
+        san_text = cls._read_baseline_or_disk_text(workspace, "porter/sanitizer.py", base_ref=base_ref)
+        if hooks_text is not None and san_text is not None:
+            if (
+                ("Plumbwork" in hooks_text or "dispatch_hook" in hooks_text)
+                and ("Plumbwork" in san_text or "sanitize" in san_text)
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _is_non_test_guard_module_source(source: str) -> bool:
+        """Verifies baseline `guard/test_boundary.py` defines `class TestBoundaryGuard` with `__test__ = False` and zero `def test_*`."""
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError, RecursionError):
+            return False
+        has_guard_cls_optout = False
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.lower().startswith("test_"):
+                return False
+            if isinstance(node, ast.ClassDef) and node.name == "TestBoundaryGuard":
+                for stmt in node.body:
+                    if isinstance(stmt, ast.Assign):
+                        for tgt in stmt.targets:
+                            if (
+                                isinstance(tgt, ast.Name)
+                                and tgt.id == "__test__"
+                                and isinstance(stmt.value, ast.Constant)
+                                and stmt.value.value is False
+                            ):
+                                has_guard_cls_optout = True
+        return has_guard_cls_optout
+
+    @classmethod
+    def is_harness_non_test_path(
+        cls,
+        rel_path: str,
+        workspace: Optional[Union[Path, str]],
+        *,
+        base_ref: str = "",
+        _collapsed: Optional[str] = None,
+    ) -> bool:
+        """True strictly for verified Plumbwork production guard modules (`guard/test_boundary.py`) whose filename matches `test_*.py`."""
+        if workspace is None:
+            return False
+        collapsed = _collapsed
+        if collapsed is None:
+            parts = cls._collapse_rel_parts(rel_path)
+            if not parts:
+                return False
+            collapsed = "/".join(parts)
+        if collapsed not in cls.HARNESS_NON_TEST_PATHS:
+            return False
+        ws = Path(workspace)
+        if not cls._is_verified_plumbwork_checkout(ws, base_ref=base_ref):
+            return False
+        src = cls._read_baseline_or_disk_text(ws, collapsed, base_ref=base_ref)
+        if src is None:
+            return False
+        return cls._is_non_test_guard_module_source(src)
+
+    @classmethod
+    def is_test_path(
+        cls,
+        rel_path: str,
+        *,
+        workspace: Optional[Union[Path, str]] = None,
+        base_ref: str = "",
+    ) -> bool:
+        """Canonical case-insensitive multi-language test-path classifier (SSOT) with lexical `..` collapse."""
+        parts = cls._collapse_rel_parts(rel_path)
         if not parts:
             return False
+        if workspace is not None:
+            collapsed = "/".join(parts)
+            if collapsed in cls.HARNESS_NON_TEST_PATHS and cls.is_harness_non_test_path(
+                collapsed, workspace, base_ref=base_ref, _collapsed=collapsed
+            ):
+                return False
         name = parts[-1]
         lower_dirs = {part.lower() for part in parts[:-1]}
         matched_dirs = lower_dirs & cls.TEST_DIR_NAMES
@@ -1955,7 +2086,7 @@ class TestBoundaryGuard:
         return any(p.match(name) for p in cls.TEST_FILE_PATTERNS)
 
     def is_test_file(self, rel_path: str) -> bool:
-        return self.is_test_path(rel_path)
+        return self.is_test_path(rel_path, workspace=self.workspace_dir)
 
     def _tracked(self, rel_path: str) -> bool:
         parts = Path(rel_path).parts
@@ -3576,13 +3707,16 @@ class TestBoundaryGuard:
         baseline_keys = {
             k
             for k in baseline
-            if k in current
-            or self._tracked(k)
-            or not (
-                Path(k).suffix.lower() in self.PROSE_DOC_EXTENSIONS
-                and any(p.lower() in self.SPEC_ONLY_DIR_NAMES for p in Path(k).parts[:-1])
-                and not self.is_test_path(k)
+            if (
+                k in current
+                or self._tracked(k)
+                or not (
+                    Path(k).suffix.lower() in self.PROSE_DOC_EXTENSIONS
+                    and any(p.lower() in self.SPEC_ONLY_DIR_NAMES for p in Path(k).parts[:-1])
+                    and not self.is_test_path(k, workspace=self.workspace_dir)
+                )
             )
+            and not self.is_harness_non_test_path(k, self.workspace_dir, base_ref=base_ref or "")
         }
         current_keys = set(current)
         added = sorted(current_keys - baseline_keys)

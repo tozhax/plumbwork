@@ -6,7 +6,7 @@ every 72 hours (3 days), the tracked community skill repositories.
 
 Hook mode (no arguments): reads the hook payload (JSON) on stdin and writes a JSON
 response on stdout. Triggered once per session on `SessionStart` (and backward-compatible
-with legacy `PreInvocation` payloads, where only `invocationNum == 1` is inspected). A
+with legacy `PreInvocation` payloads, inspecting 0-based `invocationNum == 0` while tolerating `1`). A
 change set is surfaced as ONE short operator notice: once per conversation when the
 payload carries a conversation or session id, otherwise at most once per cooldown window.
 The notice is addressed to the human operator and never asks the agent to do anything.
@@ -114,24 +114,6 @@ HEX_SHA_RE = re.compile(r"[0-9a-fA-F]{7,40}")
 SUBPATH_RE = re.compile(r"[A-Za-z0-9_./-]+")
 TAG_NAME_RE = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
 MAX_API_RESPONSE_BYTES = 262_144
-KNOWN_BUILTIN_SKILLS = (
-    "agy-customizations",
-    "antigravity_guide",
-    "automation",
-    "conversations",
-    "generative_ui",
-    "mcp-app-development",
-    "migrate-agent-settings",
-    "migrate-workflows",
-    "native_swarm",
-    "permissioned-github",
-    "plugin",
-    "run-workflow",
-    "swarm_monitor",
-    "swarm_narrator",
-    "swarm_pane",
-    "ui-plugin-navigation",
-)
 
 
 # ----------------------------------------------------------------------
@@ -170,10 +152,12 @@ def get_builtin_skills_list():
 
 from guard.upstream import (
     BUILTIN_CHECKSUM_RE as _BUILTIN_CHECKSUM_RE,
+    KNOWN_BUILTIN_SKILLS,
     MAX_COMPACTION_CEILING,
     RETIRED_TRACKED_REPOSITORIES,
     _clean_compaction_ceilings,
     compute_seed_digest as _compute_seed_digest,
+    normalize_builtin_bundle_checksum as _normalize_builtin_bundle_checksum,
     prune_retired_tracked_repositories as _prune_retired_tracked_repositories,
     read_builtin_bundle_checksum_checked as _guard_read_builtin_bundle_checksum_checked,
     short_checksum as _short_checksum,
@@ -534,17 +518,26 @@ def _reconcile_with_seed(state: dict, seed: dict) -> bool:
         if clean_mcc:
             state["model_compaction_ceilings"] = clean_mcc
             changed = True
-    raw_seed_bundle_cs = seed.get("builtin_bundle_checksum")
-    if isinstance(raw_seed_bundle_cs, str) and _BUILTIN_CHECKSUM_RE.fullmatch(raw_seed_bundle_cs.strip()):
-        seed_bundle_cs = raw_seed_bundle_cs.strip()
+    raw_state_bundle_cs = state.get("builtin_bundle_checksum")
+    state_bundle_schema_ok = raw_state_bundle_cs is None or (
+        isinstance(raw_state_bundle_cs, str)
+        and (not raw_state_bundle_cs.strip() or bool(_normalize_builtin_bundle_checksum(raw_state_bundle_cs)))
+    )
+    seed_bundle_cs = _normalize_builtin_bundle_checksum(seed.get("builtin_bundle_checksum"))
+    if seed_bundle_cs and state_bundle_schema_ok:
         if (seed_changed or (not has_prev_digest and seed_newer_than_ack) or "builtin_bundle_checksum" not in state) and state.get("builtin_bundle_checksum") != seed_bundle_cs:
             state["builtin_bundle_checksum"] = seed_bundle_cs
             changed = True
     kpm_schema_ok = state.get("known_placeholder_models") is None or isinstance(state.get("known_placeholder_models"), dict)
     mcc_schema_ok = state.get("model_compaction_ceilings") is None or isinstance(state.get("model_compaction_ceilings"), dict)
     tracked_schema_ok = not seed_tracked or raw_state_tracked is None or isinstance(raw_state_tracked, dict)
+    raw_cur_bundle_cs = state.get("builtin_bundle_checksum")
+    bundle_cs_schema_ok = raw_cur_bundle_cs is None or (
+        isinstance(raw_cur_bundle_cs, str)
+        and (not raw_cur_bundle_cs.strip() or bool(_normalize_builtin_bundle_checksum(raw_cur_bundle_cs)))
+    )
     if not seed_tracked and not seed_newer and not seed_changed:
-        if tracked_schema_ok and kpm_schema_ok and mcc_schema_ok and state.get("_reconciled_seed_digest") != seed_digest:
+        if tracked_schema_ok and kpm_schema_ok and mcc_schema_ok and bundle_cs_schema_ok and state.get("_reconciled_seed_digest") != seed_digest:
             state["_reconciled_seed_digest"] = seed_digest
             return True
         return changed
@@ -656,7 +649,12 @@ def _reconcile_with_seed(state: dict, seed: dict) -> bool:
     tracked_schema_ok = not seed_tracked or isinstance(state.get("tracked_repositories"), dict)
     kpm_schema_ok = state.get("known_placeholder_models") is None or isinstance(state.get("known_placeholder_models"), dict)
     mcc_schema_ok = state.get("model_compaction_ceilings") is None or isinstance(state.get("model_compaction_ceilings"), dict)
-    if tracked_schema_ok and kpm_schema_ok and mcc_schema_ok and state.get("_reconciled_seed_digest") != seed_digest:
+    raw_final_bundle_cs = state.get("builtin_bundle_checksum")
+    bundle_cs_schema_ok = raw_final_bundle_cs is None or (
+        isinstance(raw_final_bundle_cs, str)
+        and (not raw_final_bundle_cs.strip() or bool(_normalize_builtin_bundle_checksum(raw_final_bundle_cs)))
+    )
+    if tracked_schema_ok and kpm_schema_ok and mcc_schema_ok and bundle_cs_schema_ok and state.get("_reconciled_seed_digest") != seed_digest:
         state["_reconciled_seed_digest"] = seed_digest
         changed = True
     return changed
@@ -951,9 +949,18 @@ def collect_reasons(
 
     current_bundle_cs, bundle_cs_err = read_builtin_bundle_checksum_checked()
     raw_rec_bundle = state.get("builtin_bundle_checksum")
-    recorded_bundle_cs = raw_rec_bundle.strip() if isinstance(raw_rec_bundle, str) else ""
+    recorded_bundle_cs = ""
+    recorded_bundle_malformed = False
+    if raw_rec_bundle is not None and not isinstance(raw_rec_bundle, str):
+        recorded_bundle_malformed = True
+    elif isinstance(raw_rec_bundle, str) and raw_rec_bundle.strip():
+        recorded_bundle_cs = _normalize_builtin_bundle_checksum(raw_rec_bundle)
+        if not recorded_bundle_cs:
+            recorded_bundle_malformed = True
     if bundle_cs_err:
         reasons.append(f"Antigravity builtin/.checksum error ({_sanitize_notice_fragment(bundle_cs_err)})")
+    elif recorded_bundle_malformed:
+        reasons.append("Upstream state field 'builtin_bundle_checksum' is malformed (run /audit-upstream --platform)")
     elif recorded_bundle_cs and current_bundle_cs and current_bundle_cs != recorded_bundle_cs:
         reasons.append(
             f"Delta detected in Antigravity builtin bundle (builtin/.checksum: "
@@ -1179,19 +1186,26 @@ def _payload_model(payload: dict) -> str:
 
 
 def run_hook(payload: dict) -> dict:
-    """SessionStart hook (backward-compatible with PreInvocation invocationNum == 1): returns JSON for the host."""
+    """SessionStart hook (backward-compatible with legacy 0-based PreInvocation invocationNum == 0, tolerating 1): returns JSON for the host."""
     if not isinstance(payload, dict):
         payload = {}
     event_name = str(payload.get("hookEventName") or payload.get("hook_event_name") or "").strip().lower()
     if event_name not in ("sessionstart", "session_start", "session-start"):
-        raw_inv = payload.get("invocationNum")
-        if raw_inv is None:
-            raw_inv = payload.get("invocation_num", 1)
-        try:
-            invocation_num = int(raw_inv)
-        except (TypeError, ValueError):
-            invocation_num = 1
-        if invocation_num > 1:
+        if "invocationNum" in payload and payload["invocationNum"] is not None:
+            raw_inv = payload["invocationNum"]
+        elif "invocation_num" in payload and payload["invocation_num"] is not None:
+            raw_inv = payload["invocation_num"]
+        else:
+            raw_inv = 0
+        if isinstance(raw_inv, bool):
+            return {}
+        if isinstance(raw_inv, int):
+            invocation_num = raw_inv
+        elif isinstance(raw_inv, str) and re.fullmatch(r"\s*[+-]?\d+\s*", raw_inv):
+            invocation_num = int(raw_inv.strip())
+        else:
+            return {}
+        if invocation_num not in (0, 1):
             return {}
 
     with _state_file_lock():

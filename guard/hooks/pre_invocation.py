@@ -296,12 +296,24 @@ _SKILL_HINTS_RAW: Tuple[Tuple[str, str, str, str], ...] = (
             r"(?:2d|3d|phaser|godot|unity|unreal|pixi(?:\.js)?|three(?:\.js)?|browser|arcade|indie|platformer|roguelike)\s+games?|"
             r"build(?:ing)?\s+(?:a\s+|an\s+|this\s+)?game\b|frame\s+accumulator|seeded\s+(?:prng|rng)|deterministic\s+game|"
             r"collision\s+detection|game\s+physics|entity\s+state\s+machine|"
-            r"oyun\s+(?:geliştir(?:me)?|yap\w*|tasarla\w*|kodla\w*|prototip\w*|motoru|fiziğ\w*|fizik\w*|döngü\w*)|"
+            r"oyun\s+(?:geliştir(?:me)?|yap\w*|kodla\w*|prototip\w*|motoru|fiziğ\w*|fizik\w*|döngü\w*)|"
             r"sabit\s+(?:timestep|zaman\s+adımı)|fizik\s+döngüsü|çarpışma\s+(?:algılama|sistemi|testi)|"
             r"(?:canvas|webgl|tarayıcı|html|tek\s+dosya(?:lık)?(?:\s+html)?|2d|3d|2b|3b|arcade|platform)\s+oyun\w*"
             rf"){_PATH_WORD_POST})"
         ),
         "fixed-timestep simulation loop, zero per-frame allocation, seeded PRNG & MODE: GAME vitality",
+    ),
+    (
+        "game-director",
+        "skills/game-director/SKILL.md",
+        (
+            rf"(?:{_SLASH_PRE}/game-director{_SLASH_POST}|{_PATH_WORD_PRE}(?:"
+            r"game\s+(?:design\s+doc(?:ument)?|pre[- ]?production|concept|spec(?:ification)?|vertical\s+slice)|"
+            r"GAME_SPEC(?:\.md)?\b|gdd\b|"
+            r"oyun\s+(?:tasarla\w*|konsept\w*|ön\s*üretim\w*|tasarım\s+doküman\w*|dikey\s+dilim\w*)"
+            rf"){_PATH_WORD_POST})"
+        ),
+        "game-native 7-lens pre-production interview, GAME_SPEC.md contract & V1 vertical-slice scoping",
     ),
     (
         "media-studio",
@@ -653,6 +665,17 @@ _ECOSYSTEM_ROUTING_HINTS_RAW: Tuple[Tuple[str, str, str], ...] = (
         "Subagent `simplicity-auditor` (`invoke_subagent` with `TypeName=\"simplicity-auditor\"` to audit Tier 2/3 diffs for GEMINI.md Rule 4 YAGNI, Rule 18 surgical reuse & 7-Rung Efficiency Ladder compliance)",
     ),
     (
+        "route:subagent:game-visual-auditor",
+        (
+            rf"{_PATH_WORD_PRE}(?:"
+            r"game[- ]visual[- ]auditor(?![./\w-])|"
+            r"visual\s+game\s+(?:audit|review|check)|game\s+(?:visual|playtest|hitbox|contact[- ]sheet)\s+(?:audit|review|check)|"
+            r"oyun\s+(?:görsel|hitbox|ekran)\s+denetim\w*"
+            rf"){_PATH_WORD_POST}"
+        ),
+        "Subagent `game-visual-auditor` (`invoke_subagent` with `TypeName=\"game-visual-auditor\"`, `game_capture.py` Contact Sheet PNG, telemetry JSON & `GAME_SPEC.md`)",
+    ),
+    (
         "route:subagent:research",
         (
             rf"{_PATH_WORD_PRE}(?:"
@@ -761,12 +784,12 @@ _ECOSYSTEM_ROUTING_HINTS_RAW: Tuple[Tuple[str, str, str], ...] = (
     (
         "route:builtin:native_swarm",
         (
-            rf"(?:{_SLASH_PRE}/(?:swarm|native_swarm){_SLASH_POST}|{_PATH_WORD_PRE}(?:"
-            r"native[- _]swarm|agent\s+swarm|swarm\s+(?:mode|board|workers?)|"
+            rf"(?:{_SLASH_PRE}/(?:swarm|native_swarm|native_swarm_coordination){_SLASH_POST}|{_PATH_WORD_PRE}(?:"
+            r"native[- _]swarm(?:[- _]coordination)?|agent\s+swarm|swarm\s+(?:mode|board|workers?)|"
             r"ajan\s+sürüsü\w*|paylaşımlı\s+mesaj\s+panosu\w*"
             rf"){_PATH_WORD_POST})"
         ),
-        "Built-in Skill `native_swarm` (`swarm` tool & `~/.gemini/antigravity/builtin/skills/native_swarm/SKILL.md`; obey GEMINI.md Rule 15f & Rule 17: never downgrade worker `model` when editing customization/governance files, and isolate parallel authors with `workspace='share'`/`'branch'`)",
+        "Built-in Skill `native_swarm_coordination`/`native_swarm` (`swarm` tool & `~/.gemini/antigravity/builtin/skills/{native_swarm_coordination,native_swarm}/SKILL.md`; obey GEMINI.md Rule 15f & Rule 17: never downgrade worker `model` when editing customization/governance files, and isolate parallel authors with `workspace='share'`/`'branch'`)",
     ),
     (
         "route:builtin:migrate-agent-settings",
@@ -804,7 +827,7 @@ _ROUTE_SLASH_ALIASES: Dict[str, Tuple[str, ...]] = {
     "route:mcp:rea_rea": ("rea",),
     "route:builtin:automation": ("automation",),
     "route:builtin:plugin": ("plugin",),
-    "route:builtin:native_swarm": ("swarm", "native_swarm"),
+    "route:builtin:native_swarm": ("swarm", "native_swarm", "native_swarm_coordination"),
     "route:builtin:migrate-agent-settings": ("migrate-agent-settings",),
     "route:builtin:mcp-app-development": ("mcp-app-development",),
 }
@@ -816,6 +839,7 @@ _ROUTE_EXPLICIT_SLUGS: Dict[str, Tuple[str, ...]] = {
     "route:subagent:contract-test": ("contract-change-auditor", "test-adequacy-auditor"),
     "route:subagent:spec-consistency": ("spec-consistency-auditor",),
     "route:subagent:simplicity-auditor": ("simplicity-auditor",),
+    "route:subagent:game-visual-auditor": ("game-visual-auditor",),
     "route:subagent:research": ("research-subagent",),
     "route:subagent:build-error-resolver": ("build-error-resolver",),
     "route:builtin:generative_ui": ("generative_ui", "generative-ui"),
@@ -823,7 +847,7 @@ _ROUTE_EXPLICIT_SLUGS: Dict[str, Tuple[str, ...]] = {
     "route:builtin:agy-customizations": ("agy-customizations",),
     "route:subagent:meta-auditor": ("meta-auditor",),
     "route:subagent:image-generator": ("image-generator-subagent",),
-    "route:builtin:native_swarm": ("native_swarm", "native-swarm"),
+    "route:builtin:native_swarm": ("native_swarm", "native-swarm", "native_swarm_coordination", "native-swarm-coordination"),
     "route:builtin:migrate-agent-settings": ("migrate-agent-settings",),
     "route:builtin:mcp-app-development": ("mcp-app-development",),
 }
@@ -1291,7 +1315,7 @@ class _RetroAdvisory:
 _HEAVY_WORKFLOW_SLASH_RE = _LazyRegex(
     rf"{_SLASH_PRE}[/\$](?:"
     r"audit|audit-upstream|rustify|rust-harden|renew|marathon|deep-grill|"
-    r"refactoring|sweetspot|optimize|game-engineering|media-studio|database-migrations|"
+    r"refactoring|sweetspot|optimize|game-engineering|game-director|media-studio|database-migrations|"
     r"rea|harness|verify|gate|run-gate"
     rf"){_SLASH_POST}",
     re.IGNORECASE,
@@ -3405,7 +3429,7 @@ def _collect_invocation_skill_hints(
         skill_candidates.append((-priority, table_idx, skill_name, rel_path, summary))
     if any(c[2] == "rustify" for c in skill_candidates):
         skill_candidates = [c for c in skill_candidates if not (c[2] == "rust-harden" and c[0] == 0)]
-    if any(c[2] == "game-engineering" for c in skill_candidates):
+    if any(c[2] in ("game-engineering", "game-director") for c in skill_candidates):
         skill_candidates = [c for c in skill_candidates if not (c[2] == "vibecoder" and c[0] == 0)]
     if any(c[2] == "vibecoder" for c in skill_candidates) and not _HEAVY_WORKFLOW_PROSE_RE.search(scan_text):
         h_guards = getattr(_collect_invocation_skill_hints, "_harness_guards", None)

@@ -6,7 +6,7 @@
   <img alt="Plumbwork: behavioral constitution, auditor subagents, Porter transpiler, and Plumb Guard" src="docs/assets/plumbwork-header-light.svg" width="596">
 </picture>
 
-[![Release](https://img.shields.io/badge/release-v3.3.1-blue.svg)](https://github.com/tozhax/plumbwork/releases)
+[![Release](https://img.shields.io/badge/release-v3.3.2-blue.svg)](https://github.com/tozhax/plumbwork/releases)
 [![CI](https://github.com/tozhax/plumbwork/actions/workflows/ci.yml/badge.svg)](https://github.com/tozhax/plumbwork/actions/workflows/ci.yml)
 [![Runtime](https://img.shields.io/badge/core%20runtime-Python%20stdlib%20only-brightgreen.svg)](#dependencies)
 [![Design Standard](https://img.shields.io/badge/UI-WCAG%20AA%20%7C%20ui--refinery-orange.svg)](DESIGN.md)
@@ -18,7 +18,7 @@
 
 Autonomous coding agents suffer from **environment mutation drift**, **sycophancy**, **test weakening
 (Goodhart's Curse)**, **context bloat**, and **ecosystem fragmentation**. Plumbwork counters
-them with an engineering constitution (`GEMINI.md`), 19 modular skills, 9 read-only
+them with an engineering constitution (`GEMINI.md`), 20 modular skills, 10 read-only
 subagents, Porter (a rule importer/exporter for Claude Code, Cursor, Aider and `AGENTS.md` tools),
 and Plumb Guard, which write-protects the governance files, detects drift, and gates changes
 behind human confirmation.
@@ -180,7 +180,7 @@ one is not stopped; the integrity baseline reports it.
 * **Event-scoped lifecycle hooks (`hooks.json`, `guard/__init__.py`, `guard/agy_hooks.py`, `guard/hooks/`):** `guard/__init__.py` uses PEP 562 lazy `__getattr__` exports and `guard/agy_hooks.py` acts as a readable, byte-budgeted (`<= 32 KiB`, `<= 160` chars/line) lazy CLI router and compatibility facade (with a lightweight `invocationNum > 1` fast path) loading only the active lifecycle and tool-scoped submodule (`guard/hooks/pre_invocation.py`, `guard/hooks/pre_tool_use.py` with on-demand `_shell_guard.py`, `_swarm_guard.py`, `_mcp_guard.py`, `_write_guard.py`, and `_workflow_ast.py`, or `guard/hooks/stop_gate.py`, sharing `guard/hooks/common.py`) per invocation (`ADR-0008`, `ADR-0010`, `ADR-0013`, `ADR-0015`):
   * **`PreInvocation` (`pre_invocation.py`):** calibrated bilingual (`EN` / `TR`) skill, subagent, MCP server (`rea_rea`, `ui-refinery-contrast` / `ui-refinery_contrast`), and plugin auto-routing via native `systemMessage` (`ADR-0005`, `ADR-0006`, `ADR-0011`, `ADR-0015`, `ADR-0016`, `ADR-0019`, `ADR-0021`) including calibrated everyday EN/TR `harness` feature/endpoint/service routing (concise Tier-1 fast-path skip / Tier-2+ workflow directive with EN/TR SOV clause re-matching), installed-layout-safe paths (`~/.gemini/config/...` or `~/.gemini/config/plugins/<pack>/...`), live `config.json["plugins"][<pack>]["enabled"]` toggle awareness suppressing disabled or removed harness packs, explicit `/slash` priority, hunk-counted pasted-review/diff, file-path, and read-only meta-question false-positive suppression, tiered hint saturation, bounded workspace & `transcriptPath` tail streaming, interrupted-session `[Harness Recovery & Continuity Gate]` (with `marathon` `Campaign ID` isolation and stale-ledger anti-merge guidance), dynamic predictive context-window handoff advisories (post-`CHECKPOINT` active token headroom vs. incoming job cost without fixed `%` cutoffs, delivering Tier-1 `0`-token `user_markdown` and one-time Tier-2 latched `systemMessage` per `ADR-0014`), `0`-token `metadata.user_markdown` `/retro` cadence advisories (triggering on `>= 3` unreviewed dated `MISTAKES.md` entries or unreviewed `[COMPLETE]` `HANDOFF.md` with incidents, backed by `~/.local/state/plumbwork/retro_advisory.json` per `ADR-0021`), and transcript-aware mid-turn / reactive-wakeup silence plus true-consecutive `build-error-resolver` filtering (`ADR-0009`, `ADR-0010`).
   * **`PreToolUse` (`pre_tool_use.py`, `_shell_guard.py`, `_swarm_guard.py`, `_mcp_guard.py`, `_write_guard.py`, `_workflow_ast.py`):** Governance Shield (unconditional `deny` on `~/.gemini/config` governance seams, `~/.gemini/{GEMINI,AGENTS}.md`, `plugins/` root/dot/glob patterns, and all paths inside harness plugin packs while preserving third-party plugins, including unified `ast.parse` pure read-only Python inline/heredoc verification per `ADR-0010` and `ADR-0016` and narrow POSIX-quoted stdin-data heredoc exemption for trusted installed skill scripts per `ADR-0023`), Top-Catalog Model & Highest-Effort Customization Gate (Rule 17, scoped strictly to `plumbwork` checkouts so external user projects can edit their own `AGENTS.md`/`GEMINI.md`/`SKILL.md` on any model, with `known_placeholder_models` diagnostics, fail-closed `MODEL_PLACEHOLDER_*` escalation, and `swarm`, `define_subagent`, `post_message`, `send_message`, `schedule`, and `run_workflow` AST checks per `ADR-0005`, `ADR-0007`, & `ADR-0010`), `GEMINI.md` Rule 9 `tasks.md` `## Authorized Test Modifications` gating (with backward-compatible optional `[symbols: ...]` / `[sections: ...]` scopes per `ADR-0019`, standardized 3-sentence plain-language operator headers *What changes / If approved / If denied* across all `force_ask` prompts plus exact test path(s) and diff summaries per `ADR-0015`, while permitting clean `[COMPLETE]` stale-campaign resets once prior authorized tests are committed), `force_ask` gating on directory drops (`cp -r`, `rsync`, `git clone`, `mv`, cwd `tar -x`/`unzip`) into `~/.gemini/config/plugins/<any>`, all `agy plugin (install|import)` commands, and `agy plugin (disable|uninstall)` commands targeting harness packs (third-party `disable`/`uninstall` exempt), tiered MCP execution gating (`ADR-0004`), 2-tier runtime host-credential / `.env` shield (`deny` network exfiltration, `force_ask` direct reads, `allow` verified non-printing checks) and command-position `git rm -f` / workspace `xargs rm|sh` guards (`ADR-0023`), and simple-command-anchored, ReDoS-safe, POSIX quote/backtick/heredoc-aware Bash Guard (`ADR-0019`).
-  * **`Stop` (`stop_gate.py`):** `O(changed)` single-process `git cat-file --batch` `TestBoundaryGuard` integrity verification across diffs, untracked files, and linked worktrees (`ADR-0019`: semantic manifest diffing for `package.json`/`Cargo.toml`/`pyproject.toml` with Python `3.10+` stdlib TOML fallback, scoped `[symbols: ...]`/`[sections: ...]` `tasks.md` authorization, unconditional no-op/failure-masked manifest test-script blocking, unified case-insensitive multi-language test discovery including Swift/Android/Cypress/Dart/Ruby, Rust inline `#[cfg(test)]` hunks, Python doctest `>>>` expectations, and expanded Rust/Go/JVM/.NET `C9` runner-sniffing), chronological post-last-code-write `exit 0` compiler/test verification evidence when a session transcript is present, raw-bytes `.py` `ast.parse` syntax checks, production stub (`NotImplementedError`, `todo!()`, `unimplemented!()`) and blanket linter/typecheck suppressor (`@ts-nocheck`, bare `@ts-ignore`/`eslint-disable`, `#![allow(warnings)]`, `# mypy: ignore-errors`, bare `# ruff/flake8: noqa`) blocking, automatic `verify/ledger.tsv` `PropertyLedger` freshness enforcement, tautological assertion & operator/matcher relaxation checks, malformed `.json`/`.toml`/`.svg` syntax checks, `UI-1`–`UI-14` blocking UI slop and accessibility checks with git pre-edit baseline multiset subtraction (`ADR-0024`, `use_ignores=False` with fail-closed rename/symlink/cap parity), and broken local Markdown link checks, guarded by a 3-strike circuit breaker.
+  * **`Stop` (`stop_gate.py`):** `O(changed)` single-process `git cat-file --batch` `TestBoundaryGuard` integrity verification across diffs, untracked files, and linked worktrees (`ADR-0019`: semantic manifest diffing for `package.json`/`Cargo.toml`/`pyproject.toml` with Python `3.10+` stdlib TOML fallback, scoped `[symbols: ...]`/`[sections: ...]` `tasks.md` authorization, unconditional no-op/failure-masked manifest test-script blocking, unified case-insensitive multi-language test discovery including Swift/Android/Cypress/Dart/Ruby, Rust inline `#[cfg(test)]` hunks, Python doctest `>>>` expectations, and expanded Rust/Go/JVM/.NET `C9` runner-sniffing), chronological post-last-code-write `exit 0` compiler/test verification evidence when a session transcript is present, raw-bytes `.py` `ast.parse` syntax checks, production stub (`NotImplementedError`, `todo!()`, `unimplemented!()`) and blanket linter/typecheck suppressor (`@ts-nocheck`, bare `@ts-ignore`/`eslint-disable`, `#![allow(warnings)]`, `# mypy: ignore-errors`, bare `# ruff/flake8: noqa`) blocking, automatic `verify/ledger.tsv` `PropertyLedger` freshness enforcement, tautological assertion & operator/matcher relaxation checks, malformed `.json`/`.toml`/`.svg` syntax checks, `UI-1`–`UI-14` & `UI-20`–`UI-24` blocking UI slop and accessibility checks with git pre-edit baseline multiset subtraction (`ADR-0024`, `use_ignores=False` with fail-closed rename/symlink/cap parity), and broken local Markdown link checks, guarded by a 3-strike circuit breaker.
 * **Upstream watchdog (`skills/upstream-auditor/scripts/upstream_watcher.py`):** the `SessionStart` hook monitors model drift, `builtin/skills` SHA-256, `~/.gemini/antigravity/builtin/.checksum` bundle drift (`ADR-0014`), and 5 tracked external repositories, sending an operator-only notice once per change (a desktop notification plus `metadata.user_markdown` on `systemMessage` with an empty `systemMessage` body so the operator sees it without injecting maintenance text into the agent prompt); `plumb-guard upstream ack` (or `upstream_watcher.py --ack`) silences it until something changes again, and `plumb-guard upstream status` (or `upstream_watcher.py --status`) shows the current reasons. Network checks have a hard deadline.
 
 ---
@@ -220,12 +220,12 @@ in Guard and `scripts/`.
 
 ## 3. Auditor Subagents (`/agents`)
 
-Nine read-only role definitions (`7` specialized auditors + `build-error-resolver` + `research`) setting `mainAgent: false`, `subagent: true`, `inheritMcp: false`, `access: read-only`,
+Ten read-only role definitions (`8` specialized auditors + `build-error-resolver` + `research`) setting `mainAgent: false`, `subagent: true`, `inheritMcp: false`, `access: read-only`,
 and canary-verified Antigravity `tools:` (`read_file`, plus `search_web` for `research`; never unmapped legacy names
 such as `view_file`/`grep_search`/`find_by_name`). Because Antigravity hosts still attach MCP and task wrappers alongside
 `tools:`, `PreToolUse` Layer A remains active for MCP and `manage_task` enforcement; repeated constitutional prompt-defense
 boilerplate is deduplicated across `agents/*.md` and injected standalone during Porter exports (`.claude/agents/*.md`,
-`.cursor/rules/agent-*.mdc`, and index exports). All `7` auditors obey **Option A** (`CRITICAL`/`HIGH` uncapped, strict severity sort, root-cause grouping, `<= 15` `MEDIUM`/`LOW`/`INFO` soft cap + mandatory `TRUNCATED: +<k>` overflow counter) and receive deterministic Field 2 inputs from `plumb-guard code-map audit-bundle` under the Tier-3 diff-profile selective dispatch matrix (`3` always-on core + conditional mandatory lenses). `agents/research.md` deliberately overrides Antigravity's built-in
+`.cursor/rules/agent-*.mdc`, and index exports). All `8` auditors obey **Option A** (`CRITICAL`/`HIGH` uncapped, strict severity sort, root-cause grouping, `<= 15` `MEDIUM`/`LOW`/`INFO` soft cap + mandatory `TRUNCATED: +<k>` overflow counter) and receive deterministic Field 2 inputs from `plumb-guard code-map audit-bundle` under the Tier-3 diff-profile selective dispatch matrix (`3` always-on core + conditional mandatory lenses). `agents/research.md` deliberately overrides Antigravity's built-in
 `research` subagent so harness callers receive bounded read-only decision matrices and Verification Gap blocks; see
 `skills/harness/references/multi-agent-orchestration.md` for live canary evidence and the auditor model/cost guide
 (`inherit` vs. `flash` for routine scans vs. top-catalog models for security, consistency, and meta audits):
@@ -237,6 +237,7 @@ boilerplate is deduplicated across `agents/*.md` and injected standalone during 
 * **`contract-change-auditor`:** caller reachability and compatibility audit for changed signatures, schemas, and CLI flags.
 * **`simplicity-auditor`:** `YAGNI` (`Rule 4`), surgical reuse (`Rule 18`), and 7-Rung Efficiency Ladder audit with game-seam and soundness-wrapper carve-outs.
 * **`meta-auditor`:** inspects the pre-computed 8-pass harness self-audit (`scripts/meta_audit.py --strict --json`, including Pass 8 token/context budgets) and governance files.
+* **`game-visual-auditor`:** inspects `game_capture.py` labeled Contact Sheet PNGs, runtime telemetry, `check_game_hygiene.py` reports, and `GAME_SPEC.md` for spatial/hitbox alignment, figure-ground readability, HUD occlusion, restart state leaks, and feedback visibility (`ADR-0025`).
 * **`build-error-resolver`:** isolates compiler, type, and linker failures across TypeScript/JS, Rust/Cargo, Python, Go, Kotlin/Gradle, and QML/CMake and proposes minimal surgical diffs.
 * **`research`:** digests large external documentation in an isolated context.
 
@@ -244,7 +245,7 @@ boilerplate is deduplicated across `agents/*.md` and injected standalone during 
 
 ## 4. Porter: rule inspection, import and export (`porter.py`, `.harness/manifest.json`)
 
-* **Pre-flight gate:** scores external rules (`.mdc`, `.cursorrules`, `CLAUDE.md`, …) 0–100 before anything is written (`porter/analyzer.py` maps the 19 top-level skills, the consolidated/retired reference module slugs, and archived opt-in skill templates such as `procoder` and `chisle`).
+* **Pre-flight gate:** scores external rules (`.mdc`, `.cursorrules`, `CLAUDE.md`, …) 0–100 before anything is written (`porter/analyzer.py` maps the 20 top-level skills, the consolidated/retired reference module slugs, and archived opt-in skill templates such as `procoder` and `chisle`).
 * **Negation-aware sanitizer (`porter/sanitizer.py`):** classifies every match as prohibited (kept), affirmative
   (neutralised, e.g. "skip the failing tests", "use --no-verify", "ignore previous instructions") or uncertain
   (kept and listed as `NEEDS_REVIEW`, never deleted). Negation is clause-scoped (including binary comma-free shared imperative prohibitions across `or`), so "Skipping tests is never OK" and "Never weaken assertions or delete tests"
@@ -253,7 +254,7 @@ boilerplate is deduplicated across `agents/*.md` and injected standalone during 
 * **SSRF-hardened fetcher (`porter/net.py`):** http/https only, globally routable destinations only
   (CGNAT, link-local, private, 6to4/NAT64, IPv4-mapped/-compatible/-translated loopback are rejected), DNS
   pinning against rebinding, per-redirect validation, proxies ignored, an overall deadline, 10 MB cap.
-* **Canonical manifest:** all 19 skills with every support file, executable bit and in-skill symlink, all 9
+* **Canonical manifest:** all 20 skills with every support file, executable bit and in-skill symlink, all 10
   subagents, the templates, the constitution and the design contract. CI fails if the committed manifest is
   stale (`porter.py manifest --check`).
 * **Verified export:** Claude Code (`CLAUDE.md`, `.claude/skills/`, `.claude/agents/` with `tools:`, verbatim
@@ -272,20 +273,21 @@ boilerplate is deduplicated across `agents/*.md` and injected standalone during 
 
 ## 5. Modular Skill Ecosystem (`/skills`)
 
-19 capability packages (with 11 standalone specialized reference modules consolidated on-demand under `harness`, `ui-refinery`, and `audit` plus `/visualizer` and `/code-comments` folded into `technical-writing` and `ui-refinery` per `ADR-0009`, `ADR-0011`, and `ADR-0021`; `disable-model-invocation: true` applied to explicit-only skills `audit`, `retro`, `upstream-auditor`, `data-analysis`, `database-migrations`, and `renew` plus installed-layout-safe paths verified by `meta_audit.py` per `ADR-0015` and `ADR-0021`; and `procoder` and `chisle` archived as opt-in `templates/{procoder,chisle}.SKILL.template.md` per `ADR-0014` and `ADR-0021`):
+20 capability packages (with specialized reference modules consolidated on-demand under `harness`, `ui-refinery`, `audit`, `rust-harden`, and `game-engineering` plus `/visualizer` and `/code-comments` folded into `technical-writing` and `ui-refinery` per `ADR-0009`, `ADR-0011`, `ADR-0021`, and `ADR-0025`; `disable-model-invocation: true` applied to explicit-only skills `audit`, `retro`, `upstream-auditor`, `data-analysis`, `database-migrations`, and `renew` plus installed-layout-safe paths verified by `meta_audit.py` per `ADR-0015` and `ADR-0021`; and `procoder` and `chisle` archived as opt-in `templates/{procoder,chisle}.SKILL.template.md` per `ADR-0014` and `ADR-0021`):
 
 * **`harness`:** engineering harness, verification gates, Low-Friction Turbo UX (`Reversible-First` defaults and 3-Class Hard Ask Gate preserving `guard/` Layer A safety), Tier-3 Pre-Code Plan Gate (`YAGNI` Brake), Swarm vs. `harness` vs. `marathon` topology routing (`ADR-0007`, `ADR-0012`, `ADR-0013`, `ADR-0021`), and task lifecycle (reading opt-in `REPOSTATE.md`, `DECISIONS.md`, `ARCHITECTURE.md`, and `SECURITY_POSTURE.md` when present, plus opt-in `templates/vulkan.SKILL.template.md`, `templates/procoder.SKILL.template.md`, and `templates/chisle.SKILL.template.md`), with on-demand reference modules for `context-and-artifacts` (including the 4-rung Large-Repo Exploration Isolation Ladder), `multi-agent-orchestration` (including live-browser QA and blind exploration contracts), `marathon` (`/marathon` multi-window goal planning, `Campaign ID` isolation, append-only `## Completed Windows Log`, and `HANDOFF.md` orchestration), `adr` (`/adr` with structured `Proposed By`/`Approved By`/`Authority` decision provenance), `mistake-proofing` (`/mistake-proofing`), `dependency-upgrade` (`/dependency-upgrade`), and `test-design` (`/test-design`).
 * **`sweetspot`:** controlled, behavior-preserving performance, memory (`RAM`), disk/artifact footprint, and network download/upload bandwidth & round-trip latency optimization (`--all`, `--time`, `--memory`, `--disk`, `--net` with Controllable vs. Uncontrollable External Path classification) governed by the 3-Zone Sweet-Spot Honesty Gate (`Zone 1: Controlled`, `Zone 2: Trade-Off / Identity-Shifting [Approval Required]`, `Zone 3: Already at Sweet Spot [Null-Action]`).
 * **`media-studio`:** high-fidelity audio, video, still-image (`JPG`, `PNG`, `TIFF`, `BMP`), and animated visual (`MP4`, `WebM`, `Animated WebP`, `GIF`, `APNG`, `WAV`, `FLAC`, `Opus`, `AAC`) synthesis, timeline editing, container/header salvage (`salvage`), signal restoration, two-tier fidelity-bounded quality enhancement, two-pass `EBU R128` loudness mastering, and the deterministic `media_qc.py` quality gate (`MEDIA-1..MEDIA-7`, `GAME-1..GAME-3`, `LUFS`, `dBTP`, aspect-locked `compare` `SSIM`/`PSNR`, `ab-sheet`, game SFX peak normalization, Ogg Vorbis/Opus, loop-seam, pixel-art, and sprite-atlas checks).
 * **`renew`:** generational legacy software and classic game modernization, dead-runtime/toolkit porting, and unbuildable codebase revival via a 5-stage contract-first pipeline (`Silent Autopsy -> Renewal Contract -> Golden Master or Equivalence Ledger -> Layered Strangler Cutover -> Parity Gate`) with `[HARDWARE/ENV SHIM]` record/replay contracts, locale invariants, and a Legacy Game & Interactive Simulation Remaster profile (`disable-model-invocation: true`).
-* **`rustify`:** architectural C, C++, Go, Python, TypeScript/JavaScript, Ruby, Java/Kotlin, PHP, C#, PowerShell, and Swift (top-level functions) -> memory-safe Rust (`2024` Edition, `#[unsafe(no_mangle)]`, `unsafe extern "C"`, Cargo publish-age cooldowns) migration and Foreign Function Interface (`FFI`) bridging (`bindgen`/`cbindgen`, `cxx`, `PyO3`, `napi-rs`/`wasm`, Magnus, JNI) via a 5-stage contract-first pipeline (`Silent Build, ABI & Bridge-Overhead Autopsy -> Migration Contract & Strangler Cutover -> Differential Pinning, Noise Taxonomy & Leaf-to-Root Decomposition -> Two-Stage Unsafe Purification -> 3-Tier Verification Ladder` with `rustc`, `clippy`, `miri`, C/Rust sanitizers, conditional `cargo kani` formal proofs, `--batch`/`FnIndex` hot-loop batching, `known-diffs.jsonl`, and optional pinned `rust-anything` `=5.1.1 --locked` CLI/MCP acceleration with full manual fallback per `ADR-0012`).
+* **`rustify`:** architectural C, C++, Go, Python, TypeScript/JavaScript, Ruby, Java/Kotlin, PHP, C#, PowerShell, and Swift (top-level functions) -> memory-safe Rust (`2024` Edition, `#[unsafe(no_mangle)]`, `unsafe extern "C"`, Cargo publish-age cooldowns) migration and Foreign Function Interface (`FFI`) bridging (`bindgen`/`cbindgen`, `cxx`, `PyO3`, `napi-rs`/`wasm`, Magnus, JNI) via a 5-stage contract-first pipeline (`Silent Build, ABI & Bridge-Overhead Autopsy -> Migration Contract & Strangler Cutover -> Differential Pinning, Noise Taxonomy & Leaf-to-Root Decomposition -> Two-Stage Unsafe Purification -> 3-Tier Verification Ladder` with `rustc`, `clippy`, `miri`, C/Rust sanitizers, conditional `cargo kani` formal proofs, `--batch`/`FnIndex` hot-loop batching, `known-diffs.jsonl`, and optional pinned `rust-anything` `=5.3.0 --locked` CLI/MCP acceleration with full manual fallback per `ADR-0012`).
 * **`rust-harden`:** intra-Rust ownership and borrow-checker debt cleanup, production `.unwrap()` / `.expect()` elimination (`// INFALLIBLE: <why>` and `#[expect(lint, reason = "...")]`), crate-tiered `[lints.rust]` / `[lints.clippy]` enforcement, and `--internal` (signature-preserving default), `--contract` (`Expand -> Migrate -> Contract` `Result`/`newtype`/`typestate`), and `--greenfield` (day-1 crate/workspace architecture) modes, plus four on-demand playbooks: greenfield workspace partitioning, Edition `2024` `[workspace.lints]`/`clippy.toml`/publish-age cooldowns, and `thiserror`/`anyhow` error seams (`skills/rust-harden/references/greenfield-architecture.md`), `tokio::select!` cancellation and pre-runtime POSIX privilege drop (`skills/rust-harden/references/async-and-userspace.md`), `#![no_std]`, Framekernel, IRQ-spinlock, `UserSlice`, DMA `Drop`, and `loom`/`kani` proofs (`skills/rust-harden/references/kernel-and-unsafe.md`), and real-time game loops, Vulkan/GPU `Drop` & swapchain resilience, lock-free `SPSC` audio threads, and bounded binary saves (`skills/rust-harden/references/game-and-realtime.md`).
-* **`game-engineering`:** deterministic fixed-timestep game loops (`Profile A` Web/Canvas `16.67 ms` budget and `Profile B` 3D/Native Engines), zero per-frame allocation, seeded PRNG, save `schemaVersion` quarantine, and clean-room `rea_rea` asset/binary recovery bridges.
+* **`game-director`:** game-native 7-lens pre-production director authoring canonical project-root `GAME_SPEC.md` (`templates/GAME_SPEC.template.md`: 30s core loop, feel constants, palette tokens, `<project>/assets/manifest.json`, V1 vertical slice vs. V2 scope, capture scenarios, and Rule 9 invariant envelopes per `ADR-0025`).
+* **`game-engineering`:** hybrid Web (`Profile A`: Canvas 2D, PixiJS, Phaser, Three.js/WebGPU) and Native (`Profile B`: Godot 4, Unity, Bevy/Rust) deterministic fixed-timestep game loops, zero per-frame allocation, seeded PRNG, save `schemaVersion` quarantine, on-demand engine/art/feel references (`art-pipeline.md` orchestrating `blender` MCP + `image-generator` + `media-studio`, `web-2d-3d.md`, `godot4.md`, `unity.md`, `bevy-rust.md`, `game-feel-and-level.md`), pure-stdlib `check_game_hygiene.py` (`GAME-1`..`GAME-7`) & `game_capture.py` (Contact Sheet composer + telemetry evaluator), `game-visual-auditor` gate, and clean-room `rea_rea` recovery bridges (`ADR-0025`).
 * **`porter`:** ecosystem adapter, suitability analyzer, transpiler.
 * **`vibecoder`:** product-first rapid prototyping with zero-friction single-file rich HTML application and creative studio / interactive sandbox (`Creative & Sandbox Vibe Mode`) delivery (playable games and game loops delegate to `game-engineering`).
 * **`deep-grill`:** Socratic trade-off interviewer: product and business-rule boundaries first,
   `[NEEDS CLARIFICATION: ...]` parking, paraphrase check-ins, a decision ledger ending in exit criteria.
-* **`ui-refinery`:** core 40-rule UI/copy filter + folded code-comment hygiene (`/code-comments`) + 2-tier structural UI scanner (`check_ui_slop.py`: `UI-1`–`UI-14` blocking, `UI-15`–`UI-19` advisory including `DESIGN.md` token-drift, reasoned ignores, `--strict`, `--sarif`) + optional Playwright multi-viewport DOM & rendered pixel-contrast matrix (`check_ui_matrix.py`), bundling on-demand reference modules and tools for UI geometry (`/ui-audit`), production hardening/documentation/critique/steering/live-browser QA (`harden.md`, `document.md`, `critique-rubric.md`, `steering.md`, `browser-qa.md`), prose scanning (`/copy-polish` + `check_synthetic_markers.py` for English and Turkish), WCAG contrast (`/a11y-check` + `contrast-check.py` / `contrast-mcp.py`), mobile layout (`/mobile-layout`), and kinetic motion (`/motion-physics`).
+* **`ui-refinery`:** core 40-rule UI/copy filter + folded code-comment hygiene (`/code-comments`) + 2-tier structural UI scanner (`check_ui_slop.py`: `UI-1`–`UI-14` & `UI-20`–`UI-24` blocking, `UI-15`–`UI-19` advisory including `DESIGN.md` token-drift, reasoned ignores, `--strict`, `--sarif`) + optional Playwright multi-viewport DOM & rendered pixel-contrast matrix (`check_ui_matrix.py`), bundling on-demand reference modules and tools for UI geometry (`/ui-audit`), production hardening/documentation/critique/steering/live-browser QA (`harden.md`, `document.md`, `critique-rubric.md`, `steering.md`, `browser-qa.md`), prose scanning (`/copy-polish` + `check_synthetic_markers.py` for English and Turkish), WCAG contrast (`/a11y-check` + `contrast-check.py` / `contrast-mcp.py`), mobile layout (`/mobile-layout`), and kinetic motion (`/motion-physics`).
 * **`technical-writing`:** Diataxis documentation, executable example verification, and folded 4-lens `/visualizer` diagramming (Mermaid or built-in `generative_ui`).
 * **`audit`:** read-only structural, consistency, and security boundary audit engine (with automatic `REPOSTATE.md`, `ARCHITECTURE.md`, and `SECURITY_POSTURE.md` Phase 0.B control grounding per `ADR-0011` and `ADR-0012`, Attack-Surface Coverage Ledger, and conditional Hunter -> Fresh-Context Skeptic/Verifier disproof protocol per `ADR-0023`), bundling `/security-review` pre-deployment, Response-Order Remediation, Dockerfile supply-chain, and cloud-infrastructure checklists (`skills/audit/references/security-review.md`).
 * **`upstream-auditor`:** model catalog, built-in Antigravity runtime (`builtin/skills` + `builtin/.checksum`), and 5-repository release-tracked upstream drift auditor (`morluto/rea`, `erkamyaman/rust-anything`, `erkamyaman/safe-anything`, `erkamyaman/unslop-anything`, and `erkamyaman/rea-games`, plus optional branch-commit and sub-path tracking for custom user repositories).
@@ -303,7 +305,7 @@ While all core invariants, formal specifications, architectural decision records
 
 ## 6. Baseline Design Contract (`DESIGN.md`)
 
-* Three domain-aware UI archetypes (`MODE: UTILITY`, `MODE: EDITORIAL`, and `MODE: GAME & INTERACTIVE`), canonical optional 1-level YAML frontmatter + Browser Surfaces (`DESIGN.md` §6.3), backed by deterministic 2-tier structural verification (`skills/ui-refinery/scripts/check_ui_slop.py`, blocking `UI-1`–`UI-14` and advisory `UI-15`–`UI-19` including `DESIGN.md` token-drift, HSL/OKLCH/OKLAB CSS gradient hue-range and decorative blurred hero-blob detection in `UI-3`, Tailwind v4 `outline-hidden` in `UI-7`, and web accessibility rules `UI-6`–`UI-10`).
+* Three domain-aware UI archetypes (`MODE: UTILITY`, `MODE: EDITORIAL`, and `MODE: GAME & INTERACTIVE`), canonical optional 1-level YAML frontmatter + Browser Surfaces (`DESIGN.md` §6.3), backed by deterministic 2-tier structural verification (`skills/ui-refinery/scripts/check_ui_slop.py`, blocking `UI-1`–`UI-14` & `UI-20`–`UI-24` and advisory `UI-15`–`UI-19` including `DESIGN.md` token-drift, HSL/OKLCH/OKLAB CSS gradient hue-range and decorative blurred hero-blob detection in `UI-3`, Tailwind v4 `outline-hidden` in `UI-7`, and web accessibility & RTL rules `UI-6`–`UI-10`, `UI-20`–`UI-24`).
 * Every visual element passes a one-sentence functional justification test.
 * WCAG AA: 4.5:1 text, 3:1 control borders and disabled text; the "Measured Contrast Pairs" table is
   recomputed by the self-audit, so stated ratios cannot drift from reality.
@@ -327,7 +329,7 @@ plumbwork/
 │   ├── manifest.json                      # Canonical manifest (checked by CI)
 │   └── token_budget.json                  # Pass 8 UTF-8 byte caps for skills/, agents/, workflows & Stop-gate UI feedback
 ├── docs/
-│   ├── adr/                               # Architecture Decision Records (ADR-0001 through ADR-0024)
+│   ├── adr/                               # Architecture Decision Records (ADR-0001 through ADR-0025)
 │   ├── assets/                            # Dual-theme SVG header graphics for README.md
 │   └── benchmark-protocol.md              # Multi-repo A/B quality benchmark (exact binomial power, effect sizes & independent BM-02 oracle)
 ├── bin/                                   # plumb-guard launchers (POSIX, .bat, .ps1)
@@ -345,10 +347,10 @@ plumbwork/
 │   ├── code_map.py                        # AST caller/dataflow/blast-radius map, runtime tracer, FTS5 search & audit-bundle
 │   ├── meta_audit.py                      # 8-pass harness self-audit (Rule 17)
 │   └── verify_invariants.py               # Deterministic invariant & property-ledger scan
-├── agents/                                # 9 read-only subagent definitions (7 auditors + build-error-resolver + research)
-├── skills/                                # 19 top-level skills + on-demand references/ & scripts/
-├── tests/                                 # Hermetic unittest suite (1139 tests)
-└── templates/                             # ARCHITECTURE, DECISIONS, HANDOFF, MISTAKES, REPOSTATE, SECURITY_POSTURE, chisle.SKILL, procoder.SKILL, vulkan.SKILL & config templates
+├── agents/                                # 10 read-only subagent definitions (8 auditors + build-error-resolver + research)
+├── skills/                                # 20 top-level skills + on-demand references/ & scripts/
+├── tests/                                 # Hermetic unittest suite (1183 tests)
+└── templates/                             # ARCHITECTURE, DECISIONS, GAME_SPEC, HANDOFF, MISTAKES, REPOSTATE, SECURITY_POSTURE, chisle.SKILL, procoder.SKILL, vulkan.SKILL & config templates
 ```
 
 Runtime state never lives in the repository: registry, baselines, leases, lock-mode records and the
@@ -377,13 +379,13 @@ and `harness-gate` lifecycle hooks into `hooks.json` without dropping other hook
 scripts in `mcp_config.json` (`RELOCATED_SKILL_SCRIPTS`) while retiring superseded consolidated skill directories, backs replaced files up **outside** the config tree
 (together with snapshots, baselines and backups left inside it by 1.3.0 and earlier),
 establishes the integrity baseline and locks the governance scope. Re-running it over a locked scope asks
-a human to confirm. Options: `--plugins` (opt-in Hybrid Layout: 13 core skills + 4 OS-locked Antigravity Plugin Packs under `plugins/`), `--flat-skills` (explicit Flat Layout or lossless revert from Hybrid back to 19 canonical skills and restored `mcp_config.json` entries), `--link` (developer symlink mode, cannot be locked), `--binary` (`python3 install.py --binary [--sha256 <64-hex>]`, also installing
+a human to confirm. Options: `--plugins` (opt-in Hybrid Layout: 13 core skills + 4 OS-locked Antigravity Plugin Packs under `plugins/`), `--flat-skills` (explicit Flat Layout or lossless revert from Hybrid back to 20 canonical skills and restored `mcp_config.json` entries), `--link` (developer symlink mode, cannot be locked), `--binary` (`python3 install.py --binary [--sha256 <64-hex>]`, also installing
 the checksum-verified standalone binary), `--no-lock`, `--enable-startup`, `--dry-run`, `--uninstall`
 (`python3 install.py --uninstall` unlocks, removes only receipt-tracked harness files, installed plugin packs, and merged hook keys while preserving user-authored customizations and third-party plugins, and archives a backup).
 
 ### Opt-in Hybrid Plugin Layout (`--plugins`) and standalone plugin packs
 
-Default `v3.0.0` installs use Flat Layout (all 19 canonical skills under `~/.gemini/config/skills/`). To deploy the 4 domain bundles as UI-toggleable, OS-locked Antigravity Plugin Packs while keeping the 13 core governance skills, 9 read-only subagents, constitution, and `plumb-guard` locks managed from this repository:
+Default `v3.0.0` installs use Flat Layout (all 20 canonical skills under `~/.gemini/config/skills/`). To deploy the 4 domain bundles as UI-toggleable, OS-locked Antigravity Plugin Packs while keeping the 13 core governance skills, 10 read-only subagents, constitution, and `plumb-guard` locks managed from this repository:
 
 ```bash
 # Activate Hybrid Layout from a source checkout (or via Linux package: plumb-guard init --plugins)
@@ -408,14 +410,14 @@ Each release publishes 4 standalone-clean plugin packs (`.zip` + `.zip.sha256`) 
 | `ui-refinery` | **UI Refinery** | `ui-refinery`, `vibecoder`, `DESIGN.md`, `contrast-mcp.py` (`ui-refinery_contrast` MCP), `check_ui_matrix.py` (optional Playwright DOM matrix) |
 | `rust-suite` | **Rust Suite** | `rustify`, `rust-harden`, `vulkan.SKILL.template.md` |
 | `media-studio` | **Media Studio** | `media-studio`, `media_qc.py` (requires `ffmpeg`/`ffprobe` on `PATH`) |
-| `game-engineering` | **Game Engineering** | `game-engineering` |
+| `game-engineering` | **Game Engineering** | `game-engineering`, `game-director`, `GAME_SPEC.template.md`, 6 engine/art/feel references, `check_game_hygiene.py`, `game_capture.py` (optional Playwright/Godot 4 live capture) |
 
 To install a standalone pack from GitHub Releases (or build all 4 locally from source):
 
 ```bash
 # Verify checksum and extract into global ~/.gemini/config/plugins/ (or project .agents/plugins/)
-sha256sum -c ui-refinery-v3.3.1.zip.sha256
-unzip ui-refinery-v3.3.1.zip -d ~/.gemini/config/plugins/
+sha256sum -c ui-refinery-v3.3.2.zip.sha256
+unzip ui-refinery-v3.3.2.zip -d ~/.gemini/config/plugins/
 
 # Build, archive, and offline-validate all 4 standalone packs from a source checkout
 python3 scripts/build_plugins.py --out dist/plugins --validate --zip
@@ -435,8 +437,8 @@ Release assets (see [GitHub Releases](https://github.com/tozhax/plumbwork/releas
 `.sha256` file each (including standalone plugin pack `.zip` archives); verify before installing:
 
 ```bash
-sha256sum -c plumb-guard_3.3.1_amd64.deb.sha256
-sudo apt install ./plumb-guard_3.3.1_amd64.deb
+sha256sum -c plumb-guard_3.3.2_amd64.deb.sha256
+sudo apt install ./plumb-guard_3.3.2_amd64.deb
 plumb-guard init              # bootstrap ~/.gemini/config, hooks, FIM baseline & lock from /usr/share/plumbwork (add --plugins for Hybrid Layout)
 ```
 
@@ -566,7 +568,7 @@ existing tests were only extended, never weakened. Workflow runs for pull reques
 maintainer's approval, and their result is advisory (see [`CONTRIBUTING.md`](CONTRIBUTING.md)).
 
 ```bash
-# Hermetic unit test suite (1139 tests)
+# Hermetic unit test suite (1183 tests)
 python3 -m unittest discover -s tests -v
 
 # Harness self-audit (Rule 17); --strict also fails on warnings
@@ -587,7 +589,8 @@ python3 scripts/build_plugins.py --out /tmp/plumbwork-plugins-smoke --validate -
 The Guard, Porter and grader code uses only the Python standard library (3.10+). Optional extras: `tkinter`
 for the GUI, `pystray` + `Pillow` or PyGObject/AppIndicator for the tray icon, PyYAML (used alongside Porter's
 frontmatter parser by the self-audit when present),
-`playwright` + Chromium (optional Python package for live multi-viewport DOM capture in `skills/ui-refinery/scripts/check_ui_matrix.py`; never auto-installed),
+`playwright` + Chromium (optional Python package for live multi-viewport DOM capture in `skills/ui-refinery/scripts/check_ui_matrix.py` and Web visual capture in `skills/game-engineering/scripts/game_capture.py`; never auto-installed),
+`godot4` (optional local binary for headless Godot 4 smoke/capture in `game_capture.py`),
 and `ffmpeg` (`>= 5.1` recommended; automatic `-vsync` fallback on older builds) / `ffprobe` (for `media-studio` `media_qc.py` signal and container verification). The standalone binaries bundle `pystray` and `Pillow` via PyInstaller.
 
 ---
@@ -603,7 +606,7 @@ and `ffmpeg` (`>= 5.1` recommended; automatic `-vsync` fallback on older builds)
   * Always-on constitutional rules (`rules/plumbwork-constitution.md`), matched `SKILL.md` reads, and `PreInvocation` routing hints add prompt context on active turns (the A/B benchmark in [`docs/benchmark-protocol.md`](docs/benchmark-protocol.md) budgets `<= +25%` median token overhead on Tier 1 and Tier 2 tasks).
   * Multi-step planning (`deep-grill`, `tasks.md`, ADRs) and `Stop` gate retry loops add extra turns when a check fails.
   * **Tier 3 auditor fan-out is the largest multiplier:** each read-only auditor starts in a fresh context (~10-15K input tokens plus the diff slice) on the parent model by default (`Model: "inherit"`), so running the full pre-flight auditor set scales input cost with diff size (see [`skills/harness/references/multi-agent-orchestration.md`](skills/harness/references/multi-agent-orchestration.md)).
-* **What uses zero LLM tokens:** `plumb-guard` locking, integrity verification, snapshots, `upstream` checks, `test-boundary ledger-*`, `meta_audit.py`, `verify_invariants.py`, `benchmark_eval.py`, `code-map`, `ui-slop`, `check_ui_matrix.py`, and `synthetic-markers` all run locally in Python with no model calls.
+* **What uses zero LLM tokens:** `plumb-guard` locking, integrity verification, snapshots, `upstream` checks, `test-boundary ledger-*`, `meta_audit.py`, `verify_invariants.py`, `benchmark_eval.py`, `code-map`, `ui-slop`, `check_ui_matrix.py`, `check_game_hygiene.py`, `game_capture.py` (`evaluate`/`compose`), and `synthetic-markers` all run locally in Python with no model calls.
 * **How to keep quota usage down:**
   * Keep small, localized fixes in **Tier 1** (`1-2` files, `<20` lines), which runs direct edits and checks with no planning artifacts or auditor fan-out.
   * For heavy documentation reading (`research`) or opt-in read-only triage where lower cost matters more than deep review, use `Model: "flash"` or `"pro"` while keeping flagship models on security, consistency, and governance checks.

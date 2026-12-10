@@ -13,9 +13,9 @@ Complex requests compose domain skills strictly in sequential phases; never mix 
   2. *Deterministic Port (`renew` + domain adapter):* Capture offline oracle / `[HARDWARE/ENV SHIM]` replay fixtures first, then pair with `game-engineering` (classic games), `rustify` (C/C++/PyO3 native kernels), `database-migrations` (legacy schemas), and `media-studio` (corrupt audio/video/spritesheet assets) through the Stage 5 `100%` Parity Gate.
   3. *Post-Parity Tuning (`sweetspot` or `diagnosing-bugs`):* Hand off ONLY after parity is green: optimize hot paths/bundles via `sweetspot` or isolate newly surfaced runtime bugs via `diagnosing-bugs`.
 * **New Game / Interactive Simulation Composition:**
-  1. *Spec & Simulation Core (`deep-grill` -> `game-engineering`):* Lock core mechanics, fixed-timestep loop (`FIXED_DT`), zero per-frame allocations, and headless tick verification first.
-  2. *Assets & HUD Polish (`media-studio` + `ui-refinery`):* Generate/normalize audio & sprite sheets via `media-studio` and enforce `DESIGN.md` (`MODE: GAME & INTERACTIVE`) + `ui-refinery-contrast` (`check_contrast`) on HUD overlays.
-  3. *Frame-Pacing & Bundle Pass (`sweetspot`):* Profile and trim frame spikes or delivery size after gameplay behavior is verified.
+  1. *Pre-Production & Simulation Core (`game-director` -> `game-engineering`):* Lock `GAME_SPEC.md` (30s core loop, palette, `<project>/assets/manifest.json`, capture scenarios, V1/V2 scope) via `game-director`, then build the fixed-timestep loop (`FIXED_DT`), zero-allocation hot paths, and `1,000+`-tick invariant tests under `game-engineering`.
+  2. *Assets, Hygiene & Visual Audit (`art-pipeline.md` + `media-studio` + `ui-refinery` + `game-visual-auditor`):* Produce/QC sprites, 3D meshes (`blender` MCP), and audio stems, enforce `MODE: GAME & INTERACTIVE`, run `check_game_hygiene.py` + `game_capture.py`, and verify the Contact Sheet via `game-visual-auditor`.
+  3. *Frame-Pacing & Bundle Pass (`sweetspot`):* Profile and trim frame spikes or delivery size after gameplay behavior and visual gates pass.
 * **Anti-Mixing Sequencing Rule:** Never apply `refactoring` or `sweetspot` micro-optimizations while a legacy parity port (`renew` / `rustify`) or active fault diagnosis (`diagnosing-bugs`) is still failing; restore a green oracle or bug-free baseline before crossing phases.
 
 ---

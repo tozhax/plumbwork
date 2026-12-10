@@ -550,6 +550,7 @@ class TestExportParityExtended(unittest.TestCase):
             [
                 "ARCHITECTURE.template.md",
                 "DECISIONS.template.md",
+                "GAME_SPEC.template.md",
                 "HANDOFF.template.md",
                 "MISTAKES.template.md",
                 "REPOSTATE.template.md",
@@ -600,6 +601,7 @@ class TestExportParityExtended(unittest.TestCase):
             "contract-change-auditor": "Read, Grep, Glob",
             "simplicity-auditor": "Read, Grep, Glob",
             "meta-auditor": "Read, Grep, Glob",
+            "game-visual-auditor": "Read, Grep, Glob",
             "build-error-resolver": "Read, Grep, Glob",
         }
         emitter = EMITTERS["claude"]

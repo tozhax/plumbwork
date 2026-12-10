@@ -30,7 +30,7 @@ Evaluate only what is observable in code or rendered views, citing `file:line` o
 End every Mode 2 critique with an explicit **Verdict Pass** so the user sees what must change versus what already works:
 
 1. **Triage Verdict:** `Pass — Healthy (No-Op)` | `Targeted Fix` | `Overhaul`.
-2. **Blocking Defects (`Hard Gate` / `HIGH`):** Numbered list with `file:line` (or viewport + selector), rule (`R-XX` / `UI-1`–`UI-14` / `pixelContrast`), observed proof, and minimal surgical fix.
+2. **Blocking Defects (`Hard Gate` / `HIGH`):** Numbered list with `file:line` (or viewport + selector), rule (`R-XX` / `UI-1`–`UI-14`, `UI-20`–`UI-24` / `pixelContrast`), observed proof, and minimal surgical fix.
 3. **Advisory Polish (`Purpose-Gate` = `MEDIUM`, `Quality Locks` = `LOW`):** Numbered items citing `UI-15`–`UI-19` or extended matrix checks; label optional stylistic trade-offs strictly as options, not flaws.
 4. **Preserve Untouched:** Explicitly list the healthy layout structure, tokens, copy, or interaction patterns that already work well and must not be disturbed during remediation.
 5. **Verification Gap:** Name any check that could not run (for example, live Playwright viewport rendering when Playwright is not installed).

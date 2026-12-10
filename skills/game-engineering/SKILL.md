@@ -13,9 +13,11 @@ description: >-
 
 Standard web CRUD habits break real-time games. Coupling physics to display refresh rates, allocating objects inside 60–120 Hz loops, scattering boolean flags (`isJumping && !isDead && isDashing`) across update handlers, leaking GPU/audio handles on scene transitions, and wrapping game HUDs in SaaS admin cards produce jittery, buggy prototypes. This skill enforces deterministic simulation architecture across two execution profiles, compile-time entity safety, asset verification, and tactile game feel ("juice").
 
-### Execution Profiles (Select Before Implementation)
-* **Profile A — Web / `<canvas>` / WebGL / WebGPU:** Browser single-page apps, modular TypeScript games, or single-file HTML game prototypes (including legacy pre-ADR-0021 promoted builds). Enforces fixed-step `requestAnimationFrame` accumulators, `globalThis.__stepTick`, DOM/canvas separation, offline display fonts, and `check_ui_slop.py --mode game` on HTML/JSX/TSX/CSS layers.
-* **Profile B — 3D & Native / Compiled Game Engines (Godot, Unity, Unreal, Bevy, SDL2/Raylib):** Map simulation determinism onto the engine's fixed tick hook (`_physics_process`, `FixedUpdate`, `FixedUpdate` schedule in Bevy, or explicit sub-stepping) while keeping core rules/math pure so headless simulation tests run without spawning a GPU window. HTML-only `check_ui_slop.py` does **not** scan native engine scripts (`.gd`, `.cs`, `.cpp`, `.rs`); verify engine UI legibility, input remapping, and explicit GPU/native resource disposal (`queue_free`, `Destroy`/`Dispose`, manual mesh/texture/shader/audio-buffer release on scene unload) directly in engine gates.
+### Execution Profiles & Progressive Reference Routing (Select Before Implementation)
+* **Pre-Production Contract (`GAME_SPEC.md`):** For new games or major mechanics expansions without a locked spec, run `~/.gemini/config/skills/game-director/SKILL.md` first to lock `GAME_SPEC.md` (core 30s loop, feel constants, palette tokens, `<project>/assets/manifest.json`, capture scenarios, V1/V2 scope).
+* **Profile A — Web / `<canvas>` / WebGL / WebGPU:** Browser single-page apps, modular TypeScript games, or single-file HTML game prototypes (including legacy pre-ADR-0021 promoted builds). Load [web-2d-3d.md](./references/web-2d-3d.md). Enforces fixed-step `requestAnimationFrame` accumulators, `globalThis.__stepTick`, `globalThis.__gameDebugState`, `globalThis.__setDebugOverlay`, DOM/canvas separation, offline display fonts, and `check_ui_slop.py --mode game` on HTML/JSX/TSX/CSS layers.
+* **Profile B — 3D & Native / Compiled Game Engines (Godot, Unity, Unreal, Bevy, SDL2/Raylib):** Load ONLY the active engine playbook: [godot4.md](./references/godot4.md), [unity.md](./references/unity.md), or [bevy-rust.md](./references/bevy-rust.md). Map simulation determinism onto the engine's fixed tick hook (`_physics_process`, `FixedUpdate`, `FixedUpdate` schedule in Bevy, or explicit sub-stepping) while keeping core rules/math pure so headless simulation tests run without spawning a GPU window. HTML-only `check_ui_slop.py` does **not** scan native engine scripts (`.gd`, `.cs`, `.cpp`, `.rs`); run `check_game_hygiene.py` and verify engine UI legibility, input remapping, and explicit GPU/native resource disposal (`queue_free`, `Destroy`/`Dispose`, manual mesh/texture/shader/audio-buffer release on scene unload) directly in engine gates.
+* **On-Demand Production Modules:** Load [art-pipeline.md](./references/art-pipeline.md) when orchestrating `blender` MCP, `image-generator`, or `media-studio` assets behind `<project>/assets/manifest.json`, and [game-feel-and-level.md](./references/game-feel-and-level.md) for juice recipes, Rule 9 invariant-envelope testing, level solvability graphs, and Monte Carlo economy balancing.
 
 ---
 
@@ -80,26 +82,29 @@ A mechanically working game still feels like AI programmer art if inputs have no
 
 ---
 
-## 6. Headless Verification & Delivery Gate
+## 6. Headless Verification, Visual Capture & Delivery Gate
 
-Before declaring any game or interactive simulation task complete, run the four core verification checks below (plus check 5 for cross-engine ports and remakes):
+Before declaring any game or interactive simulation task complete, run the verification checks below (plus check 6 for cross-engine ports and remakes):
 
-1. **Headless Tick Invariant Test (`1,000+` Ticks):** Write and run a unit/simulation test that steps the headless loop for at least `1,000` ticks across seeded scenarios (`idle`, `continuous movement`, `combat/collision saturation`, `boundary edges`) and asserts:
+1. **Headless Tick Invariant Test (`1,000+` Ticks — Rule 9 Envelope Discipline):** Write behavioral envelope tests ([game-feel-and-level.md](./references/game-feel-and-level.md) §2 — avoiding brittle literal floats that break during balance tuning) stepping `1,000+` ticks across seeded scenarios (`idle`, `continuous movement`, `combat/collision saturation`, `boundary edges`) and asserting:
    * Zero `NaN` or `Infinity` values in any entity position, velocity, health, or score field.
-   * All bounded entities remain within legal world/arena bounds (no collision tunneling out of bounds).
-   * Deterministic replay: running the same seed and input sequence twice yields identical state snapshots.
+   * All bounded entities remain within legal world/arena bounds (no collision tunneling out of bounds) and every level passes reachability (`spawn -> goal`).
+   * Deterministic replay: running the same seed and input sequence twice yields identical state snapshots, and `resetWorld()` leaves zero leaked post-restart state.
    * Pool/entity cap holds: active entity count never exceeds the configured pool ceiling.
 2. **State Machine Transition Coverage:** Verify every legal transition and confirm illegal transitions (for example, moving or attacking while in `"dead"` or `"gameover"` state) are rejected.
-3. **Structural UI Slop Gate (`check_ui_slop.py` — Profile A / Web Overlays Only):** For HTML/JSX/TSX/CSS game builds and DOM overlays, run the deterministic UI slop scanner in game mode (native C#/GDScript/C++/Rust engine projects without web markup skip this step):
+3. **Multi-Engine Hygiene & Structural UI Slop Gate:** Run `check_game_hygiene.py` across Profile A and B code plus `<project>/assets/manifest.json` (`0` blocking `GAME-1`/`GAME-2`/`GAME-4`/`GAME-5` findings), and run `check_ui_slop.py --mode game` on HTML/JSX/TSX/CSS overlays (`0` `UI-1`–`UI-10` and `UI-11`–`UI-14` blocking findings):
    ```bash
-   plumb-guard ui-slop <paths> --mode game
-   # Or from installed global config:
-   python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py <paths> --mode game
+   python3 ~/.gemini/config/skills/game-engineering/scripts/check_game_hygiene.py <paths> --profile auto
+   plumb-guard ui-slop <web_paths> --mode game
    ```
-   Zero `UI-1`–`UI-10` findings are permitted on delivery.
-4. **Type, Lint, Asset QC & Test Suite:** Pass the project's standard typecheck, lint, `media_qc.py` external asset checks (when applicable), and unit/headless simulation test gates with zero errors (`~/.gemini/config/skills/harness/SKILL.md` §3B).
-   * **Single-File HTML Game Prototype Carve-Out:** When building a single-file HTML game prototype under Profile A, execute the `1,000+` tick invariant and state-transition checks via an ephemeral CLI one-liner or `<appDataDir>/brain/<conversation-id>/scratch/` probe against `globalThis.__stepTick` / `globalThis.stepTick` and run `check_ui_slop.py --mode game` without creating persisted unit test files or requiring multi-file `harness` §3B test suites.
-5. **Cross-Engine Behavioral Equivalence (`rea-games` `v1.2.1` Protocol — Ports & Remakes):** When porting or recreating an existing game across engines or languages (co-loaded with `~/.gemini/config/skills/renew/SKILL.md` when modernizing legacy runtimes):
+4. **Visual Contact-Sheet Capture & `game-visual-auditor` Gate:** Capture lifecycle scenarios (`title`, `play_start`, `mid_action`, `hitbox_overlay` via debug collider toggle, `gameover`, `post_restart`) into a labeled Contact Sheet PNG + JSON telemetry, then dispatch read-only `game-visual-auditor` (`0 CRITICAL`/`HIGH` findings):
+   ```bash
+   python3 ~/.gemini/config/skills/game-engineering/scripts/game_capture.py evaluate \
+     --telemetry .capture/telemetry.json --frames-dir .capture/frames --sheet-out .capture/contact_sheet.png --json
+   ```
+5. **Type, Lint, Asset QC & Test Suite:** Pass the project's standard typecheck, lint, `media_qc.py` external asset checks (when applicable), and unit/headless simulation test gates with zero errors (`~/.gemini/config/skills/harness/SKILL.md` §3B).
+   * **Single-File HTML Game Prototype Carve-Out:** When building a single-file HTML game prototype under Profile A, execute the `1,000+` tick invariant and state-transition checks via an ephemeral CLI one-liner or `<appDataDir>/brain/<conversation-id>/scratch/` probe against `globalThis.__stepTick` / `globalThis.stepTick` and run `check_game_hygiene.py` + `check_ui_slop.py --mode game` without creating persisted unit test files or requiring multi-file `harness` §3B test suites.
+6. **Cross-Engine Behavioral Equivalence (`rea-games` `v1.2.1` Protocol — Ports & Remakes):** When porting or recreating an existing game across engines or languages (co-loaded with `~/.gemini/config/skills/renew/SKILL.md` when modernizing legacy runtimes):
    * Pin rules, fixed tick rate, state transitions, and RNG draw order in a project-local `GAME.md` specification before porting.
    * Drive reference and target builds from an **external non-mutating harness** across `>= 1,000` ticks with a deterministic **fake clock (`dt`)** and a **recorded gameplay RNG draw tape** (raising fail-fast `RngTapeMismatch` with tick and draw index on draw-count or tape-exhaustion divergence), isolating particles, screenshake, and audio pitch variation onto a **separate cosmetic RNG stream** so visual polish never breaks simulation parity. Stage golden recordings atomically into a temporary directory before swapping in (refusing mixed `.json` and `.json.gz` leftovers for the same case), run external port runners in dedicated process groups so child helpers terminate cleanly on timeout/abort, and preserve the original load error if cleanup fails.
    * For opaque-state builds where internal memory cannot be read directly, record normalized **draw-call traces** (sprite/mesh IDs, coordinates quantized to `<= 0.5 px` or `<= 1e-3` world units, transforms, HUD counters) as the behavioral oracle.

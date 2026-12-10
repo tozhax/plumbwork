@@ -44,6 +44,7 @@ _PLUGIN_SKILL_TO_PACK: Dict[str, str] = {
     "rust-harden": "rust-suite",
     "media-studio": "media-studio",
     "game-engineering": "game-engineering",
+    "game-director": "game-engineering",
 }
 _HARNESS_PLUGIN_NAMES = frozenset(_PLUGIN_SKILL_TO_PACK.values())
 
@@ -689,6 +690,7 @@ _AUXILIARY_READONLY_ROLE_NAMES = frozenset({
     "contract-change-auditor",
     "test-adequacy-auditor",
     "simplicity-auditor",
+    "game-visual-auditor",
     "build-error-resolver",
 })
 

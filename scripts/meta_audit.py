@@ -55,7 +55,7 @@ KNOWN_EXTERNAL_MD = {
     "MISTAKES.md", "GEMINI.md", "DESIGN.md", "README.md", "CHANGELOG.md", "SECURITY.md",
     "ARCHITECTURE.md", "SECURITY_POSTURE.md", "REPOSTATE.md", "DECISIONS.md",
     "CONTRIBUTING.md", "task.md", "spec.md", "todo.md", "backlog.md", "sprint.md", "ADR.md",
-    "RELEASE.md", "template.md", "GLOSSARY.md", "PRODUCT.md", "GAME.md", "plumbwork-constitution.md",  # files created in user/config dirs
+    "RELEASE.md", "template.md", "GLOSSARY.md", "PRODUCT.md", "GAME.md", "GAME_SPEC.md", "plumbwork-constitution.md",  # files created in user/config dirs
 }
 # `.claude` holds local agent worktrees (full repository copies) and is never harness content.
 SKIP_DIRS = {".git", "node_modules", "export", "__pycache__", "dist", "build", ".harness", ".claude"}
@@ -1500,7 +1500,7 @@ class MetaAuditEngine:
         r"agents/[a-z0-9][a-z0-9_-]*\.md|"
         r"porter/[A-Za-z0-9_./-]+\.py|"
         r"guard/(?:agy_hooks\.py|hooks/[A-Za-z0-9_.-]+\.py|[a-z_]+\.py)|"
-        r"scripts/(?:meta_audit|code_map|verify_invariants|benchmark_eval|check_ui_slop|check_ui_matrix|check_synthetic_markers|contrast-check|contrast-mcp|media_qc|upstream_watcher)\.(?:py|sh)"
+        r"scripts/(?:meta_audit|code_map|verify_invariants|benchmark_eval|check_ui_slop|check_ui_matrix|check_game_hygiene|game_capture|check_synthetic_markers|contrast-check|contrast-mcp|media_qc|upstream_watcher)\.(?:py|sh)"
         r")"
     )
 

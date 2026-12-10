@@ -41,20 +41,24 @@ _PY_INTERP_OPTS = r"(?:-(?![A-Za-z0-9]*[mc]\b)(?:[WXx]\s+\S+|\d+(?:\.\d+)?(?:-\d
 _SINGLE_WRAPPER_PAT = (
     r"(?:[^\s;|&`=-][^\s;|&`=]*/)?"
     r"(?:"
-    r"timeout(?:\s+(?:-[ks]\s+\S+|--(?:signal|kill-after)(?:=\S+|\s+\S+)|-(?!(?:[ks]|-(?:signal|kill-after))\b)[A-Za-z0-9-]+))*\s+\d+(?:\.\d+)?[smhd]?|"
-    r"nice(?:\s+(?:-n\s+-?\d+|--adjustment(?:=-?\d+|\s+-?\d+)|-\d+))*|"
-    r"ionice(?:\s+(?:-[cnpPu]\s+\S+|--[a-z-]+(?:=\S+|\s+\S+)|-(?![cnpPu]\b)[A-Za-z0-9]+))*|"
+    r"timeout(?:\s+(?:-[ks]\s+[^\s;|&`()]+|--(?:signal|kill-after)(?:=[^\s;|&`()]+|\s+[^\s;|&`()]+)|-(?!(?:[ks]|-(?:signal|kill-after))\b)[A-Za-z0-9-]+))*\s+\d+(?:\.\d+)?[smhd]?|"
+    r"nice(?:\s+(?:-n\s+-?\d+|--adjustment(?:=-?\d+|\s+-?\d+)|-\d+|--))*|"
+    r"ionice(?:\s+(?:-[cnpPu]\s+[^\s;|&`()]+|--[a-z-]+(?:=[^\s;|&`()]+|\s+[^\s;|&`()]+)|-(?![cnpPu]\b)[A-Za-z0-9]+))*|"
     r"chrt(?:\s+-[A-Za-z0-9-]+)*(?:\s+\d+)?|"
-    r"taskset(?:\s+(?!-c[0-9]|--cpu-list=)-[A-Za-z0-9-]+)*\s+(?:-c[0-9]\S*|--cpu-list=\S+|[^\s-]\S*)(?:\s+(?!-c[0-9]|--cpu-list=)-[A-Za-z0-9-]+)*|"
-    r"stdbuf(?:\s+(?:-[ioe]\S*|--(?:input|output|error)(?:=\S+|\s+\S+)))+|"
+    r"taskset(?:\s+(?!-c[0-9]|--cpu-list=)-[A-Za-z0-9-]+)*\s+(?:-c[0-9][^\s;|&`()]*|--cpu-list=[^\s;|&`()]+|[^\s;|&`()-][^\s;|&`()]*)(?:\s+(?!-c[0-9]|--cpu-list=)-[A-Za-z0-9-]+)*|"
+    r"stdbuf(?:\s+(?:-[ioe][^\s;|&`()]*|--(?:input|output|error)(?:=[^\s;|&`()]+|\s+[^\s;|&`()]+)))+|"
     r"setsid(?:\s+-[A-Za-z0-9-]+)*|"
-    r"nohup|"
-    r"time(?:\s+-[pP])*|"
-    r"sudo(?:\s+(?:-[uUgCp]\s+\S+|--(?:user|group|chdir|other-user)(?:=\S+|\s+\S+)|-(?!(?:[uUgCp]|-(?:user|group|chdir|other-user))\b)[A-Za-z0-9-]+))*|"
-    r"env(?:\s+(?:-[uC]\s+\S+|--(?:unset|chdir|split-string)(?:=\S+|\s+\S+)|-(?!(?:[uC]|-(?:unset|chdir|split-string))\b)[A-Za-z0-9-]+))*|"
-    r"exec(?:\s+(?:-a\s+\S+|-[cl]))*|"
-    r"command(?:\s+-p)*(?!\s+-[A-Za-z]*[vV]\b)|"
-    r"xargs(?:\s+(?:(?-i:-[InLPsdE](?:\S+|\s+\S+)|-i\S*|-(?![IinLPsdE])[A-Za-z0-9]+)|--[a-z-]+(?:=\S+|\s+\S+)))*"
+    r"nohup(?:\s+--)?|"
+    r"time(?:\s+(?:-[pP]|--))*|"
+    r"sudo(?:\s+(?:-[uUgCp]\s+[^\s;|&`()]+|--(?:user|group|chdir|other-user)(?:=[^\s;|&`()]+|\s+[^\s;|&`()]+)|-(?!(?:[uUgCp]|-(?:user|group|chdir|other-user))\b)[A-Za-z0-9-]+|--))*|"
+    r"doas(?:\s+(?:-u\s+[^\s;|&`()]+|-[A-Za-z]+|--))*|"
+    r"env(?:\s+(?:-[uCS]\s+[^\s;|&`()]+|--(?:unset|chdir|split-string)(?:=[^\s;|&`()]+|\s+[^\s;|&`()]+)|-(?!(?:[uCS]|-(?:unset|chdir|split-string))\b)[A-Za-z0-9-]+|--))*|"
+    r"exec(?:\s+(?:-a\s+[^\s;|&`()]+|-[cl]|--))*|"
+    r"command(?:\s+(?:-p|--))*(?!\s+-[A-Za-z]*[vV]\b)|"
+    r"builtin(?:\s+--)?|"
+    r"unbuffer(?:\s+-p)?|"
+    r"eval(?:\s+--)?|"
+    r"xargs(?:\s+(?:(?-i:-[InLPsdE](?:[^\s;|&`()]+|\s+[^\s;|&`()]+)|-i[^\s;|&`()]*|-(?![IinLPsdE])[A-Za-z0-9]+)|--[a-z-]+(?:=[^\s;|&`()]+|\s+[^\s;|&`()]+)))*"
     r")"
 )
 
@@ -681,6 +685,32 @@ def _extract_shell_c_payloads(cmd: str, max_depth: int = 5) -> List[str]:
                 _record(inner_p.strip(), next_frontier)
             for fm in _FIND_EXEC_EXTRACT_RE.finditer(joined_item):
                 _record(fm.group(1).strip(), next_frontier)
+            for hm in _ShellLex.HERE_STRING_EXTRACT_RE.finditer(joined_item):
+                inner_h = (
+                    hm.group(1)
+                    if hm.group(1) is not None
+                    else (
+                        _unescape_dq_payload(hm.group(2))
+                        if hm.group(2) is not None
+                        else (
+                            hm.group(3)
+                            if hm.group(3) is not None
+                            else (
+                                hm.group(4)
+                                if hm.group(4) is not None
+                                else (
+                                    _unescape_dq_payload(hm.group(5))
+                                    if hm.group(5) is not None
+                                    else (hm.group(6) or "")
+                                )
+                            )
+                        )
+                    )
+                )
+                _record(inner_h.strip(), next_frontier)
+            for em in _ShellLex.ENV_SPLIT_STRING_EXTRACT_RE.finditer(joined_item):
+                inner_e = em.group(1) if em.group(1) is not None else _unescape_dq_payload(em.group(2) or "")
+                _record(inner_e.strip(), next_frontier)
             for dp_inner in _extract_dollar_paren_payloads(joined_item):
                 _record(dp_inner, next_frontier)
             for ind_inner in _extract_indirect_exec_payloads(joined_item):
@@ -1259,6 +1289,213 @@ def _expand_simple_shell_vars(cmd: str) -> str:
         return cmd
     return _SkillAndCredShellGuard._expand_var_map(cmd, var_map)
 
+class _ShellLex:
+    """Shared fail-closed shell quote, heredoc, here-string, and command-position verb primitives."""
+
+    HERE_STRING_EXTRACT_RE = _LazyRegex(
+        r"(?:"
+        r"(?:[^\s;|&`()'\"/]*/)?(?:ba|z|da|k|a)?sh(?:\.exe)?\b[^\n;|&`]*?<<<\s*(?:'([^']*)'|\"((?:\\.|[^\"\\])*)\"|([^\s;|&`()]+))"
+        r"|<<<\s*(?:'([^']*)'|\"((?:\\.|[^\"\\])*)\"|([^\s;|&`()]+))\s+[^\n;|&`]*?(?:[^\s;|&`()'\"/]*/)?(?:ba|z|da|k|a)?sh(?:\.exe)?\b"
+        r")",
+        re.IGNORECASE,
+        any_tokens=("<<<",),
+    )
+    ENV_SPLIT_STRING_EXTRACT_RE = _LazyRegex(
+        r"\benv\b[^\n;|&`]*?\s(?:-S\s*|--split-string(?:=|\s+))(?:'([^']*)'|\"((?:\\.|[^\"\\])*)\")",
+        re.IGNORECASE,
+        any_tokens=("env",),
+    )
+    EXACT_FILE_GLOB_TARGETS = frozenset({"install.py", "./install.py"})
+    SAFE_NON_SHELL_HEREDOC_LINE_RE = _LazyRegex(
+        r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*\s+)*"
+        r"(?:[^\s;|&`()'\"$<>]*/)?(?:python3?(?:\.\d+)?|py|cat|node|nodejs|bun|ruby|perl|php|lua|tee)(?:\.exe)?"
+        r"(?:\s+[^\s;|&`(){}$<>]+)*\s*<<-?\s*[^\n;|&`(){}$]+\s*$",
+        re.IGNORECASE,
+        any_tokens=("<<",),
+    )
+    VERB_MASK_SEP_RE = _LazyRegex(r"[;&|(){}`\r\n]")
+    QUOTED_MUTATING_VERB_END_RE = _LazyRegex(
+        r"[/\\](?:(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip|unlink|git)"
+        r"|git-(?:rm|mv|apply|checkout|restore|reset|clean|clone))(?:\.(?:exe|bat|cmd|com))?$",
+        re.IGNORECASE,
+    )
+    VERB_PREFIX_ITEM = (
+        rf"(?:{_SINGLE_WRAPPER_PAT}"
+        r"|[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;|&`()'\"\\]|\\.)*"
+        r"|!|[0-9]*[<>]{1,2}&?[^\s;|&`()'\"]+)"
+    )
+    VERB_CMD_START = (
+        rf"(?:^|[;&|(){{}}\n`]|(?<![^\s;&|(){{}}\n`])(?:then|do|else|elif|if|while|until|coproc)(?=\s))"
+        rf"\s*(?:{VERB_PREFIX_ITEM}\s+)*(?:[^\s;|&`()'\"]*[/\\]|\"[^\"\n;|&`]*[/\\]|'[^'\n;|&`]*[/\\])?"
+    )
+    MUTATING_VERB_CMD_PAT = (
+        rf"{VERB_CMD_START}(?:"
+        r"(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip|unlink)"
+        r"(?:\.(?:exe|bat|cmd|com|EXE|BAT|CMD|COM))?(?=$|[\s;|&`()'\">=<])"
+        r"|git-(?:rm|mv|apply|checkout|restore|reset|clean|clone)(?:\.(?:exe|EXE))?\b"
+        rf"|git(?:\.(?:exe|EXE))?{_GIT_GLOBAL_OPTS}\s+(?:clone|apply|checkout|restore|reset|clean|rm|mv)\b)"
+    )
+
+    @staticmethod
+    def find_closed_quote_end(text: str, pos: int) -> Optional[Tuple[int, int]]:
+        """Locates closing delimiter of `$'...'`, `'...'`, or `"..."` at `pos`, failing closed on unclosed or Windows drive `\\"`."""
+        n = len(text)
+        if pos >= n:
+            return None
+        ch = text[pos]
+        if ch == "$" and pos + 1 < n and text[pos + 1] == "'":
+            j = pos + 2
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == "'":
+                    return (pos + 2, j)
+                j += 1
+            return None
+        if ch == "'":
+            j = text.find("'", pos + 1)
+            return (pos + 1, j) if j != -1 else None
+        if ch == '"':
+            j = pos + 1
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    if text[j + 1] == '"' and re.match(r"^[A-Za-z]:[/\\]", text[pos + 1 : j + 1]):
+                        return None
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    return (pos + 1, j)
+                j += 1
+            return None
+        return None
+
+    @classmethod
+    def parse_heredoc_header(cls, text: str, pos: int) -> Optional[Tuple[int, bool, str]]:
+        """Parses POSIX `<<`/`<<-` header with composite unquoted/quoted/escaped delimiters."""
+        n = len(text)
+        if pos + 2 > n or text[pos : pos + 2] != "<<" or (pos + 2 < n and text[pos + 2] == "<"):
+            return None
+        j = pos + 2
+        strip_tabs = False
+        if j < n and text[j] == "-":
+            strip_tabs = True
+            j += 1
+        while j < n and text[j] in (" ", "\t"):
+            j += 1
+        if j >= n:
+            return None
+        delim_chars: List[str] = []
+        stop_chars = " \t\r\n;|&()<>"
+        while j < n and text[j] not in stop_chars:
+            c = text[j]
+            if c == "\\" and j + 1 < n and text[j + 1] not in ("\n", "\r"):
+                delim_chars.append(text[j + 1])
+                j += 2
+                continue
+            if c in ("'", '"') or (c == "$" and j + 1 < n and text[j + 1] == "'"):
+                qres = cls.find_closed_quote_end(text, j)
+                if qres is None:
+                    return None
+                q_inner, q_close = qres
+                delim_chars.append(text[q_inner:q_close])
+                j = q_close + 1
+                continue
+            delim_chars.append(c)
+            j += 1
+        delim = "".join(delim_chars)
+        if not delim or "\n" in delim or "\r" in delim:
+            return None
+        return (j, strip_tabs, delim)
+
+    @staticmethod
+    def find_heredoc_body_end(text: str, body_start: int, strip_tabs: bool, delim: str) -> Optional[int]:
+        """Returns offset past closing heredoc delimiter line, or `None` if unterminated (fail-closed)."""
+        n = len(text)
+        i = body_start
+        while i < n:
+            nl = text.find("\n", i)
+            line_end = n if nl == -1 else nl
+            cmp_line = text[i:line_end].rstrip("\r")
+            if strip_tabs:
+                cmp_line = cmp_line.lstrip("\t")
+            nxt = (nl + 1) if nl != -1 else n
+            if cmp_line == delim:
+                return nxt
+            i = nxt
+        return None
+
+    @classmethod
+    def scrub_quotes_for_mutation_indicator(cls, text: str) -> str:
+        """Replaces closed quoted spans while skipping heredoc bodies verbatim and preserving quoted mutating-verb paths."""
+        if not any(q in text for q in ("'", '"')):
+            return text
+        out: List[str] = []
+        pending_hd: List[Tuple[bool, str]] = []
+        n = len(text)
+        i = 0
+        arith_depth = 0
+        while i < n:
+            ch = text[i]
+            if ch == "\n":
+                out.append(ch)
+                i += 1
+                if pending_hd:
+                    cur_pending = pending_hd
+                    pending_hd = []
+                    scan_pos = i
+                    all_closed = True
+                    for strip_t, delim in cur_pending:
+                        end_pos = cls.find_heredoc_body_end(text, scan_pos, strip_t, delim)
+                        if end_pos is None:
+                            all_closed = False
+                            break
+                        scan_pos = end_pos
+                    if all_closed:
+                        out.append(text[i:scan_pos])
+                        i = scan_pos
+                continue
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i : i + 2])
+                i += 2
+                continue
+            if text[i : i + 3] == "$((" or (ch == "(" and i + 1 < n and text[i + 1] == "("):
+                arith_depth += 1
+                step = 3 if text[i : i + 3] == "$((" else 2
+                out.append(text[i : i + step])
+                i += step
+                continue
+            if arith_depth > 0 and ch == ")" and i + 1 < n and text[i + 1] == ")":
+                arith_depth -= 1
+                out.append("))")
+                i += 2
+                continue
+            if arith_depth == 0 and ch == "<" and i + 1 < n and text[i + 1] == "<" and not (i + 2 < n and text[i + 2] == "<"):
+                parsed_hd = cls.parse_heredoc_header(text, i)
+                if parsed_hd is not None:
+                    hd_end, strip_t, delim_val = parsed_hd
+                    pending_hd.append((strip_t, delim_val))
+                    out.append(text[i:hd_end])
+                    i = hd_end
+                    continue
+            if ch in ("'", '"') or (ch == "$" and i + 1 < n and text[i + 1] == "'"):
+                qres = cls.find_closed_quote_end(text, i)
+                if qres is None:
+                    out.append(text[i:])
+                    break
+                q_inner, q_close = qres
+                inner = text[q_inner:q_close]
+                if cls.QUOTED_MUTATING_VERB_END_RE.search(inner):
+                    out.append(text[i : q_close + 1])
+                else:
+                    out.append('"__QUOTED__"' if ch != "$" else "$'__QUOTED__'")
+                i = q_close + 1
+                continue
+            out.append(ch)
+            i += 1
+        return "".join(out)
+
+
 def _normalize_governance_globs(
     cmd: str,
     *,
@@ -1363,7 +1600,14 @@ def _normalize_governance_globs(
         matches: List[str] = []
         for cand in concrete_targets:
             c_parts = cand.split("/")
-            if len(parts) < len(c_parts):
+            if cand in _ShellLex.EXACT_FILE_GLOB_TARGETS:
+                if len(parts) != len(c_parts):
+                    continue
+                if len(parts) == 1 and parts[0] in ("*", "?", "**"):
+                    continue
+            elif len(parts) < len(c_parts):
+                continue
+            if c_parts[0] in (".", "~", "") and parts[0] != c_parts[0]:
                 continue
             if all(match_fn(cp, tp) for cp, tp in zip(c_parts, parts[: len(c_parts)])):
                 tail = parts[len(c_parts) :]
@@ -1372,11 +1616,107 @@ def _normalize_governance_globs(
                     matches.append(rewritten)
         return matches or [tok]
 
+    def _iter_unquoted_glob_tokens(text: str) -> List[Tuple[int, int, str]]:
+        """Yields glob-eligible shell tokens outside closed non-substituting quotes, comments, and proven non-shell heredoc bodies."""
+        toks: List[Tuple[int, int, str]] = []
+        pending_hd: List[Tuple[bool, str]] = []
+        n = len(text)
+        i = 0
+        line_start = 0
+        arith_depth = 0
+        word_delims = " \t\r\n;|&()"
+        while i < n:
+            ch = text[i]
+            if ch == "\n":
+                header_line = text[line_start:i]
+                i += 1
+                if pending_hd:
+                    can_skip_hd = (
+                        len(pending_hd) <= 8
+                        and bool(_ShellLex.SAFE_NON_SHELL_HEREDOC_LINE_RE.match(header_line))
+                    )
+                    cur_pending = pending_hd
+                    pending_hd = []
+                    if can_skip_hd:
+                        scan_pos = i
+                        all_closed = True
+                        for strip_t, delim in cur_pending:
+                            end_pos = _ShellLex.find_heredoc_body_end(text, scan_pos, strip_t, delim)
+                            if end_pos is None:
+                                all_closed = False
+                                break
+                            scan_pos = end_pos
+                        if all_closed:
+                            i = scan_pos
+                line_start = i
+                continue
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "#" and (i == 0 or text[i - 1] in " \t\r\n;|&()"):
+                nl = text.find("\n", i)
+                i = n if nl == -1 else nl
+                continue
+            if text[i : i + 3] == "$((" or (ch == "(" and i + 1 < n and text[i + 1] == "("):
+                arith_depth += 1
+                i += 3 if text[i : i + 3] == "$((" else 2
+                continue
+            if arith_depth > 0 and ch == ")" and i + 1 < n and text[i + 1] == ")":
+                arith_depth -= 1
+                i += 2
+                continue
+            if arith_depth == 0 and ch == "<" and i + 1 < n and text[i + 1] == "<" and not (i + 2 < n and text[i + 2] == "<"):
+                parsed_hd = _ShellLex.parse_heredoc_header(text, i)
+                if parsed_hd is not None:
+                    hd_end, strip_t, delim_val = parsed_hd
+                    pending_hd.append((strip_t, delim_val))
+                    i = hd_end
+                    continue
+            if ch in word_delims:
+                i += 1
+                continue
+            # Scan one contiguous shell word; handle pure quoted spans, `"$(...)"` substitutions, and adjacent quote+glob words (`$'install.p'*`)
+            w_start = i
+            unq_parts: List[str] = []
+            has_unquoted_glob = False
+            saw_unclosed = False
+            saw_dq_subst = False
+            while i < n and text[i] not in word_delims:
+                c = text[i]
+                if c == "\\" and i + 1 < n:
+                    unq_parts.append(text[i + 1])
+                    i += 2
+                    continue
+                if c in ("'", '"') or (c == "$" and i + 1 < n and text[i + 1] == "'"):
+                    qres = _ShellLex.find_closed_quote_end(text, i)
+                    if qres is None:
+                        saw_unclosed = True
+                        i += 2 if c == "$" else 1
+                        break
+                    q_inner, q_close = qres
+                    inner_txt = text[q_inner:q_close]
+                    if c == '"' and ("$(" in inner_txt or "`" in inner_txt):
+                        saw_dq_subst = True
+                        # Recurse on inner command-substitution content at original offsets
+                        for sub_s, sub_e, sub_t in _iter_unquoted_glob_tokens(inner_txt):
+                            toks.append((q_inner + sub_s, q_inner + sub_e, sub_t))
+                    else:
+                        unq_parts.append(inner_txt)
+                    i = q_close + 1
+                    continue
+                if c in "*?[":
+                    has_unquoted_glob = True
+                unq_parts.append(c)
+                i += 1
+            if not saw_unclosed and not saw_dq_subst and has_unquoted_glob:
+                toks.append((w_start, i, "".join(unq_parts)))
+        return toks
+
     token_matches: List[Tuple[int, int, List[str]]] = []
-    for m in re.finditer(r"[^\s;|&'\"()]+", out):
-        cands = _match_token_candidates(m.group(0))
-        if cands[0] != m.group(0) or len(cands) > 1:
-            token_matches.append((m.start(), m.end(), cands))
+    for s_pos, e_pos, raw_tok in _iter_unquoted_glob_tokens(out):
+        cands = _match_token_candidates(raw_tok)
+        if cands[0] != raw_tok or len(cands) > 1:
+            token_matches.append((s_pos, e_pos, cands))
 
     if not token_matches:
         return [out] if return_variants else out
@@ -1411,9 +1751,7 @@ def _normalize_governance_globs(
 _SHELL_MUTATION_INDICATOR_RE = _LazyRegex(
     r"(?:"
     r">{1,2}\|?|"
-    r"(?<![-.])\b(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip|unlink)\b(?!\.(?!(?:exe|bat|cmd|com|EXE|BAT|CMD|COM)\b)[A-Za-z0-9_-]|/)|"
-    r"\bgit-(?:rm|mv|apply|checkout|restore|reset|clean|clone)(?:\.(?:exe|EXE))?\b|"
-    rf"\bgit(?:\.(?:exe|EXE))?{_GIT_GLOBAL_OPTS}\s+(?:clone|apply|checkout|restore|reset|clean|rm|mv)\b|"
+    rf"{_ShellLex.MUTATING_VERB_CMD_PAT}|"
     r"\bfind\b[^\n;|&]*\s-(?:delete|exec|execdir|ok)\b|"
     r"\bsed(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s-(?:[A-Za-z]*[if]\S*|-(?:in-place|file)(?:=\S*)?)\b|(?:\s-e\s*|\s--expression=)(?:[^\s;|&]*[;{\n])?[wW]\S|\s[wW](?:\.|~|/)\S)|"
     r"\bcurl(?:\.(?:exe|EXE))?\b[^\n;|&]*(?:\s['\"]?-[A-Za-z]*[oO]\S*|\s['\"]?--(?:output|output-dir|remote-name|remote-name-all)(?:=|\s|$))|"
@@ -3792,7 +4130,7 @@ def _compiled_governance_root_patterns(root: str) -> Tuple[re.Pattern[str], ...]
         re.compile(rf">{{1,2}}\|?\s*['\"]?{escaped}", rx_flags),
         re.compile(rf"\b(?:cd|pushd)\s+(?:(?:/[dD]|-[LP]+|--)\s+)*['\"]?{escaped}", rx_flags),
         re.compile(
-            rf"(?:\b(?:rm|mv|cp|chmod|chattr|chown|tee|touch|mkdir|rmdir|ln|install|rsync|tar|dd|truncate|shred|patch|unzip|unlink)\b|\bgit-(?:rm|mv|apply|checkout|restore|reset|clean|clone)\b|\bgit{_GIT_GLOBAL_OPTS}\s+(?:clone|apply|checkout|restore|reset|clean|rm|mv)\b)(?:[^\n;|&]*|\s*\$\([\s\S]*?){escaped}",
+            rf"{_ShellLex.MUTATING_VERB_CMD_PAT}(?:[^\n;|&]*|\s*\$\([\s\S]*?){escaped}",
             rx_flags,
         ),
         re.compile(
@@ -3828,7 +4166,8 @@ def _command_mutates_governance(cmd: str) -> bool:
     ro_scrubbed_cmd, saw_unverified_interp, mutating_py_sources = _scrub_verified_readonly_python_invocations(
         cmd, allow_trusted_skill_heredoc=True
     )
-    unquoted_expanded = _normalize_shell_paths(_unquote_single_tokens(_expand_simple_shell_vars(ro_scrubbed_cmd)))
+    comment_free_ro = _strip_unquoted_shell_comments(ro_scrubbed_cmd)
+    unquoted_expanded = _normalize_shell_paths(_unquote_single_tokens(_expand_simple_shell_vars(comment_free_ro)))
     glob_rewritten = _normalize_governance_globs(unquoted_expanded)
     had_glob_rewrite = glob_rewritten != unquoted_expanded
     norm_cmd = _normalize_shell_paths(glob_rewritten)
@@ -4061,6 +4400,118 @@ def _command_mutates_governance(cmd: str) -> bool:
         for tok in roots
     ):
         return False
+    def _mask_quoted_for_verb(text: str) -> str:
+        """
+        Masks non-root quoted arguments so read-only search patterns never trip `rx_verb`, while
+        preserving heredoc bodies verbatim, quoted mutating-verb paths, and matched governance-root
+        substrings (including parenthesized roots like `Program Files (x86)` / `Work (1)`).
+        """
+        if not any(q in text for q in ("'", '"')):
+            return text
+        out_ch: List[str] = []
+        pending_hd: List[Tuple[bool, str]] = []
+        n = len(text)
+        i = 0
+        arith_depth = 0
+
+        def _mask_root_preserving_inner(inner: str) -> str:
+            if _ShellLex.QUOTED_MUTATING_VERB_END_RE.search(inner):
+                return inner
+            keep_spans: List[Tuple[int, int]] = []
+            inner_l = inner.lower()
+            has_any_root = "~" in inner or "$HOME" in inner or "${HOME}" in inner
+            for tok in roots:
+                if not tok:
+                    continue
+                is_win = len(tok) >= 3 and tok[1] == ":" and tok[0].isascii() and tok[0].isalpha() and tok[2] in ("/", "\\")
+                hay = inner_l if is_win else inner
+                needle = tok.lower() if is_win else tok
+                pos = hay.find(needle)
+                while pos != -1:
+                    has_any_root = True
+                    keep_spans.append((pos, pos + len(tok)))
+                    pos = hay.find(needle, pos + len(tok))
+            if not has_any_root:
+                return "_" * len(inner)
+            if not keep_spans:
+                return _ShellLex.VERB_MASK_SEP_RE.sub("_", inner)
+            keep_spans.sort()
+            merged: List[Tuple[int, int]] = []
+            for s, e in keep_spans:
+                if merged and s <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+                else:
+                    merged.append((s, e))
+            pieces: List[str] = []
+            cur = 0
+            for s, e in merged:
+                if cur < s:
+                    pieces.append(_ShellLex.VERB_MASK_SEP_RE.sub("_", inner[cur:s]))
+                pieces.append(inner[s:e])
+                cur = e
+            if cur < len(inner):
+                pieces.append(_ShellLex.VERB_MASK_SEP_RE.sub("_", inner[cur:]))
+            return "".join(pieces)
+
+        while i < n:
+            ch = text[i]
+            if ch == "\n":
+                out_ch.append(ch)
+                i += 1
+                if pending_hd:
+                    cur_pending = pending_hd
+                    pending_hd = []
+                    scan_pos = i
+                    all_closed = True
+                    for strip_t, delim in cur_pending:
+                        end_pos = _ShellLex.find_heredoc_body_end(text, scan_pos, strip_t, delim)
+                        if end_pos is None:
+                            all_closed = False
+                            break
+                        scan_pos = end_pos
+                    if all_closed:
+                        out_ch.append(text[i:scan_pos])
+                        i = scan_pos
+                continue
+            if ch == "\\" and i + 1 < n:
+                out_ch.append(text[i : i + 2])
+                i += 2
+                continue
+            if text[i : i + 3] == "$((" or (ch == "(" and i + 1 < n and text[i + 1] == "("):
+                arith_depth += 1
+                step = 3 if text[i : i + 3] == "$((" else 2
+                out_ch.append(text[i : i + step])
+                i += step
+                continue
+            if arith_depth > 0 and ch == ")" and i + 1 < n and text[i + 1] == ")":
+                arith_depth -= 1
+                out_ch.append("))")
+                i += 2
+                continue
+            if arith_depth == 0 and ch == "<" and i + 1 < n and text[i + 1] == "<" and not (i + 2 < n and text[i + 2] == "<"):
+                parsed_hd = _ShellLex.parse_heredoc_header(text, i)
+                if parsed_hd is not None:
+                    hd_end, strip_t, delim_val = parsed_hd
+                    pending_hd.append((strip_t, delim_val))
+                    out_ch.append(text[i:hd_end])
+                    i = hd_end
+                    continue
+            if ch in ("'", '"') or (ch == "$" and i + 1 < n and text[i + 1] == "'"):
+                qres = _ShellLex.find_closed_quote_end(text, i)
+                if qres is None:
+                    out_ch.append(text[i:])
+                    break
+                q_inner, q_close = qres
+                opener = "$'" if ch == "$" else ch
+                closer = "'" if ch == "$" else ch
+                out_ch.append(opener + _mask_root_preserving_inner(text[q_inner:q_close]) + closer)
+                i = q_close + 1
+                continue
+            out_ch.append(ch)
+            i += 1
+        return "".join(out_ch)
+
+    scrubbed_for_verb = _mask_quoted_for_verb(scrubbed)
     # Read-only commands are permitted only when not redirecting or running mutating flags/interpreters
     has_mut_ind: Optional[bool] = None
     for root in roots:
@@ -4077,14 +4528,14 @@ def _command_mutates_governance(cmd: str) -> bool:
         if rx_cd.search(scrubbed):
             if has_mut_ind is None:
                 has_mut_ind = (
-                    bool(_SHELL_MUTATION_INDICATOR_RE.search(_strip_benign_fd_null_redirections(scrubbed)))
+                    bool(_SHELL_MUTATION_INDICATOR_RE.search(_strip_benign_fd_null_redirections(scrubbed_for_verb)))
                     or _shell_has_unquoted_mutation(cmd)
                     or cm_has_w
                 )
             if has_mut_ind:
                 return True
         if (
-            rx_verb.search(scrubbed)
+            rx_verb.search(scrubbed_for_verb)
             or rx_xargs.search(scrubbed)
             or rx_find.search(scrubbed)
             or rx_sed.search(scrubbed)
@@ -4130,7 +4581,9 @@ def _command_mutates_customization_structure(cmd: str, *, harness_scope: bool = 
 
     ro_cmd = _neutralize_ro_exec_argv(ro_cmd)
     mut_py_cust = [_neutralize_ro_exec_argv(ms) for ms in mut_py_cust]
-    norm_cmd = _normalize_governance_globs(_normalize_shell_paths(_unquote_single_tokens(_expand_simple_shell_vars(ro_cmd))))
+    norm_cmd = _normalize_governance_globs(
+        _normalize_shell_paths(_unquote_single_tokens(_expand_simple_shell_vars(_strip_unquoted_shell_comments(ro_cmd))))
+    )
     masked_cmd = _mask_quoted_operators(norm_cmd)
     has_subshell_c = bool(re.search(r"\b(?:ba|z|da|k)?sh\s+-(?:[A-Za-z]*c)\b", norm_cmd))
     verb_haystack = norm_cmd if has_subshell_c else masked_cmd
@@ -5683,7 +6136,7 @@ def _shell_has_unquoted_mutation(sub_cmd: str, *, allow_readonly_js_eval: bool =
     expanded = _unquote_single_tokens(_strip_unquoted_shell_comments(sub_cmd))
     if _FlightShellClassifier._has_unquoted_ansi_c_quote(expanded):
         return True
-    scrubbed = _QUOTED_SPAN_RE.sub('"__QUOTED__"', _strip_benign_fd_null_redirections(expanded))
+    scrubbed = _ShellLex.scrub_quotes_for_mutation_indicator(_strip_benign_fd_null_redirections(expanded))
     if "$'" in scrubbed:
         return True
     has_indicator = bool(_SHELL_MUTATION_INDICATOR_RE.search(scrubbed)) or _JsEvalInspector.has_node_bun_eval_or_preload_flag(expanded)
@@ -5702,7 +6155,7 @@ def _shell_has_unquoted_mutation(sub_cmd: str, *, allow_readonly_js_eval: bool =
         exp_ro = _unquote_single_tokens(_strip_unquoted_shell_comments(work_cmd))
         if _FlightShellClassifier._has_unquoted_ansi_c_quote(exp_ro):
             return True
-        scrubbed_ro = _QUOTED_SPAN_RE.sub('"__QUOTED__"', _strip_benign_fd_null_redirections(exp_ro))
+        scrubbed_ro = _ShellLex.scrub_quotes_for_mutation_indicator(_strip_benign_fd_null_redirections(exp_ro))
         if "$'" in scrubbed_ro:
             return True
         return bool(_SHELL_MUTATION_INDICATOR_RE.search(scrubbed_ro)) or _JsEvalInspector.has_node_bun_eval_or_preload_flag(exp_ro)
@@ -7208,7 +7661,85 @@ def _iter_shell_segments_with_cwd(
     sub_cmd: str, initial_cwd: Optional[Path]
 ) -> List[Tuple[str, Optional[Path]]]:
     cleaned = _strip_unquoted_shell_comments(_join_shell_line_continuations(_expand_simple_shell_vars(sub_cmd)))
-    segments = re.split(r"(?:&&|\|\||;|\n|(?<![>&])&(?!>))", cleaned)
+    segments: List[str] = []
+    pending_hd: List[Tuple[bool, str]] = []
+    seg_start = 0
+    idx_s = 0
+    n_c = len(cleaned)
+    arith_depth = 0
+    while idx_s < n_c:
+        ch = cleaned[idx_s]
+        if ch == "\\" and idx_s + 1 < n_c:
+            idx_s += 2
+            continue
+        if cleaned[idx_s : idx_s + 3] == "$((" or (ch == "(" and idx_s + 1 < n_c and cleaned[idx_s + 1] == "("):
+            arith_depth += 1
+            idx_s += 3 if cleaned[idx_s : idx_s + 3] == "$((" else 2
+            continue
+        if arith_depth > 0 and ch == ")" and idx_s + 1 < n_c and cleaned[idx_s + 1] == ")":
+            arith_depth -= 1
+            idx_s += 2
+            continue
+        if arith_depth == 0 and ch == "<" and idx_s + 1 < n_c and cleaned[idx_s + 1] == "<" and not (idx_s + 2 < n_c and cleaned[idx_s + 2] == "<"):
+            parsed_hd = _ShellLex.parse_heredoc_header(cleaned, idx_s)
+            if parsed_hd is not None:
+                hd_end, strip_t, delim_val = parsed_hd
+                pending_hd.append((strip_t, delim_val))
+                idx_s = hd_end
+                continue
+        if ch in ("'", '"') or (ch == "$" and idx_s + 1 < n_c and cleaned[idx_s + 1] == "'"):
+            qres = _ShellLex.find_closed_quote_end(cleaned, idx_s)
+            if qres is not None:
+                idx_s = qres[1] + 1
+                continue
+            idx_s += 2 if ch == "$" else 1
+            continue
+        if ch == "\n":
+            if pending_hd:
+                cur_pending = pending_hd
+                pending_hd = []
+                scan_pos = idx_s + 1
+                all_closed = True
+                for strip_t, delim in cur_pending:
+                    end_pos = _ShellLex.find_heredoc_body_end(cleaned, scan_pos, strip_t, delim)
+                    if end_pos is None:
+                        all_closed = False
+                        break
+                    scan_pos = end_pos
+                if all_closed:
+                    segments.append(cleaned[seg_start:scan_pos])
+                    idx_s = scan_pos
+                    seg_start = idx_s
+                    continue
+            segments.append(cleaned[seg_start:idx_s])
+            idx_s += 1
+            seg_start = idx_s
+            continue
+        if ch == ";":
+            segments.append(cleaned[seg_start:idx_s])
+            idx_s += 1
+            seg_start = idx_s
+            continue
+        if ch == "|" and idx_s + 1 < n_c and cleaned[idx_s + 1] == "|":
+            segments.append(cleaned[seg_start:idx_s])
+            idx_s += 2
+            seg_start = idx_s
+            continue
+        if ch == "&":
+            if idx_s + 1 < n_c and cleaned[idx_s + 1] == "&":
+                segments.append(cleaned[seg_start:idx_s])
+                idx_s += 2
+                seg_start = idx_s
+                continue
+            prev_ch = cleaned[idx_s - 1] if idx_s > 0 else ""
+            next_ch = cleaned[idx_s + 1] if idx_s + 1 < n_c else ""
+            if prev_ch not in (">", "&") and next_ch != ">":
+                segments.append(cleaned[seg_start:idx_s])
+                idx_s += 1
+                seg_start = idx_s
+                continue
+        idx_s += 1
+    segments.append(cleaned[seg_start:])
     cur_cwd: Optional[Path] = initial_cwd
     dir_stack: List[Optional[Path]] = []
     out: List[Tuple[str, Optional[Path]]] = []
@@ -7834,6 +8365,9 @@ def _inspect_external_script_command(
                                 ]
                                 if len(items) >= 2:
                                     synth_list_cmds.append(" ".join(items))
+                            for ext_sc in _extract_shell_c_payloads(non_comment):
+                                if ext_sc not in synth_list_cmds:
+                                    synth_list_cmds.append(ext_sc)
                             if (
                                 re.search(_GUARD_API_TOKEN_PAT, non_comment)
                                 or _GUARD_ADMIN_RE.search(masked_src)

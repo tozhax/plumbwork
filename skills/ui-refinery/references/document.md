@@ -62,5 +62,5 @@ python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py src/ --desi
 python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py src/ --design-md DESIGN.md --check-unused-ignores
 ```
 
-- **Granular Reasoned Ignores:** When a single value intentionally diverges from `DESIGN.md` (for example, a partner brand mark or syntax-highlighting token), document the exact rule and rationale via `plumbwork-ui-ignore-next-line UI-19: <reason>` or project `.plumbwork-ui-ignore.json` `ignoreValues`. Never silence blocking `UI-1`–`UI-14` defects globally, and prune stale ignores whenever `--check-unused-ignores` reports them.
+- **Granular Reasoned Ignores:** When a single value intentionally diverges from `DESIGN.md` (for example, a partner brand mark or syntax-highlighting token), document the exact rule and rationale via `plumbwork-ui-ignore-next-line UI-19: <reason>` or project `.plumbwork-ui-ignore.json` `ignoreValues`. Never silence blocking `UI-1`–`UI-14` or `UI-20`–`UI-24` defects globally, and prune stale ignores whenever `--check-unused-ignores` reports them.
 - **Keep `DESIGN.md` Fresh:** Whenever you rotate a palette token, font family, or radius scale in CSS/Tailwind config, update both the YAML frontmatter and `Measured Contrast Pairs` in `DESIGN.md` in the same change so project diagnostics stay green.

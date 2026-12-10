@@ -24,6 +24,11 @@ Rule families:
   UI-17 Repetitive kicker / eyebrow   (eyebrow/kicker/uppercase pill immediately preceding <h1>-<h3>) [advisory]
   UI-18 Decorative pattern background (repeating-linear-gradient stripes or 2-axis CSS grid outside game mode) [advisory]
   UI-19 DESIGN.md token drift         (hardcoded CSS color/font/radius/font-size outside project DESIGN.md tokens) [advisory]
+  UI-20 Hidden at rest                (.reveal*/.fade-*/[data-reveal] opacity: 0 without .js root guard or @starting-style) [blocking]
+  UI-21 Hover without focus           (interactive :hover / hover: declared with zero :focus / :focus-visible / focus: rules in file) [blocking]
+  UI-22 Layout-property animation     (CSS transition or @keyframes animating width/height/top/left/right/bottom/margin/padding outside game mode) [blocking]
+  UI-23 Placeholder content           (pravatar/randomuser/via.placeholder/picsum URLs or Lorem ipsum/John Doe/Jane Doe/Acme Corp text, exempting input/textarea placeholder attrs) [blocking]
+  UI-24 RTL physical sides & tracking (physical left/right CSS/Tailwind sides or positive Arabic/Persian/Urdu letter-spacing in RTL files) [blocking]
 
 Usage:
   python3 skills/ui-refinery/scripts/check_ui_slop.py PATH [PATH ...]
@@ -217,6 +222,46 @@ RULES: Dict[str, RuleSpec] = {
         "DESIGN.md §3–4: reference declared DESIGN.md CSS variables/tokens or update DESIGN.md intentionally.",
         blocking=False,
     ),
+    "UI-20": RuleSpec(
+        "UI-20",
+        "hidden-at-rest",
+        "high",
+        "Scroll-reveal element hidden at rest (opacity: 0 without .js script guard or @starting-style)",
+        "R-40 / harden.md §3: gate scroll-reveal opacity: 0 under a script-applied root class (.js .reveal) or @starting-style so failed/late JS never ships a blank page.",
+        blocking=True,
+    ),
+    "UI-21": RuleSpec(
+        "UI-21",
+        "hover-no-focus",
+        "high",
+        "Interactive :hover or Tailwind hover: declared with zero :focus/:focus-visible/focus:/focus-visible: rules in file",
+        "R-26 / R-32: pair interactive hover states with visible keyboard :focus-visible / focus-visible: styles.",
+        blocking=True,
+    ),
+    "UI-22": RuleSpec(
+        "UI-22",
+        "animate-layout",
+        "medium",
+        "CSS transition or @keyframes animates layout-reflow property (width/height/top/left/right/bottom/margin/padding) outside game mode",
+        "R-19 / R-40 / harden.md §3: animate compositor-only transform/opacity instead of layout-reflow properties.",
+        blocking=True,
+    ),
+    "UI-23": RuleSpec(
+        "UI-23",
+        "placeholder-content",
+        "high",
+        "Stock placeholder avatar/image URL or dummy text (Lorem ipsum, John/Jane Doe, Acme Corp) in rendered content",
+        "R-17 / R-18: replace placeholder URLs and dummy copy with authentic domain data or explicit empty states.",
+        blocking=True,
+    ),
+    "UI-24": RuleSpec(
+        "UI-24",
+        "rtl-physical",
+        "high",
+        "Physical horizontal CSS/Tailwind side or positive cursive letter-spacing in an RTL file",
+        "R-03 / harden.md §2: use CSS/Tailwind logical properties (margin-inline/padding-inline/ms-/me-/ps-/pe-/text-start) and zero positive letter-spacing on Arabic/Persian/Urdu text.",
+        blocking=True,
+    ),
 }
 
 RULE_ORDER = {rid: idx for idx, rid in enumerate(RULES)}
@@ -362,8 +407,8 @@ TAILWIND_ARB_GRADIENT_RE = re.compile(
 _TW_BLOB_POS_TOKENS = frozenset({"absolute", "fixed"})
 _TW_BLOB_BLUR_RE = re.compile(r"^blur(?:-(?:sm|md|lg|xl|2xl|3xl|\[[^\]\s]+\]))?$", re.IGNORECASE)
 _TW_BLOB_CHROMATIC_BG_RE = re.compile(
-    r"^(?:bg-(?:purple|violet|indigo|pink|fuchsia|blue|cyan|sky|teal|emerald|green|amber|orange|rose|red|lime|yellow)-[0-9]{2,3}(?:/[0-9]{1,3})?"
-    r"|bg-(?:gradient|linear)-to-[a-z]+|bg-radial(?:-.*)?|from-(?:purple|violet|indigo|pink|fuchsia|blue|cyan|sky|teal|emerald|green|amber|orange|rose|red)-[0-9]{2,3}(?:/[0-9]{1,3})?)$",
+    r"^(?:bg-(?:purple|violet|indigo|pink|fuchsia|blue|cyan|sky|teal|emerald|green|amber|orange|rose|red|lime|yellow)(?:-[0-9]{2,3})?(?:/[0-9]{1,3})?"
+    r"|bg-(?:gradient|linear)-to-[a-z]+|bg-radial(?:-.*)?|from-(?:purple|violet|indigo|pink|fuchsia|blue|cyan|sky|teal|emerald|green|amber|orange|rose|red|lime|yellow)(?:-[0-9]{2,3})?(?:/[0-9]{1,3})?)$",
     re.IGNORECASE,
 )
 # Exported backward-compatible union matching both Tailwind classes and CSS linear-gradient stops
@@ -475,12 +520,12 @@ def _parse_rgb_func_to_hsl(inner: str) -> Optional[Tuple[float, float, float]]:
     rgb: List[float] = []
     for tok in parts:
         try:
-            if tok.endswith("%"):
-                rgb.append(float(tok[:-1]) / 100.0)
-            else:
-                rgb.append(float(tok) / 255.0)
+            val = float(tok[:-1]) / 100.0 if tok.endswith("%") else float(tok) / 255.0
         except ValueError:
             return None
+        if not math.isfinite(val):
+            return None
+        rgb.append(val)
     return _rgb_to_hsl_deg(rgb[0], rgb[1], rgb[2])
 
 
@@ -711,6 +756,75 @@ _ARIA_HIDDEN_TRUE_RE = re.compile(
     r"(?<![a-zA-Z0-9_-])aria-hidden\s*=\s*(?:[\"']true[\"']|\{\s*true\s*\})",
     re.IGNORECASE,
 )
+_ARIA_HIDDEN_BARE_RE = re.compile(r"(?<![a-zA-Z0-9_-])aria-hidden(?![a-zA-Z0-9_-])(?!\s*=)", re.IGNORECASE)
+_HIDDEN_TRUE_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])hidden\s*=\s*(?:[\"'](?:hidden|true|)[\"']|\{\s*true\s*\})",
+    re.IGNORECASE,
+)
+_HIDDEN_BARE_RE = re.compile(r"(?<![a-zA-Z0-9_-])hidden(?![a-zA-Z0-9_-])(?!\s*=)", re.IGNORECASE)
+_IMG_ELEMENT_TAGS = frozenset({
+    "img", "IMG", "Image", "NuxtImg", "nuxt-img", "NUXT-IMG", "v-img", "V-IMG", "ion-img", "ION-IMG",
+})
+
+
+def _mask_attr_values(attrs: str) -> str:
+    """Linear O(N) masker replacing quoted strings and `{...}` expressions in tag attrs with spaces."""
+    n = len(attrs)
+    out: List[str] = []
+    i = 0
+    quote: Optional[str] = None
+    brace_depth = 0
+    while i < n:
+        ch = attrs[i]
+        if quote is not None:
+            if ch == "\\" and brace_depth > 0 and i + 1 < n:
+                out.append("  ")
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            out.append("\n" if ch == "\n" else " ")
+            i += 1
+            continue
+        if ch in ("\"", "'") or (ch == "`" and brace_depth > 0):
+            quote = ch
+            out.append(" ")
+            i += 1
+            continue
+        if ch == "{":
+            brace_depth += 1
+            out.append(" ")
+            i += 1
+            continue
+        if ch == "}" and brace_depth > 0:
+            brace_depth -= 1
+            out.append(" ")
+            i += 1
+            continue
+        out.append(" " if brace_depth > 0 and ch != "\n" else ch)
+        i += 1
+    return "".join(out)
+
+
+def _has_hidden_or_aria_hidden(attrs: str) -> bool:
+    if _ARIA_HIDDEN_TRUE_RE.search(attrs) or _HIDDEN_TRUE_RE.search(attrs):
+        return True
+    bare_attrs = _mask_attr_values(attrs)
+    return bool(_ARIA_HIDDEN_BARE_RE.search(bare_attrs) or _HIDDEN_BARE_RE.search(bare_attrs))
+
+
+def _has_nonempty_aria_label(attrs: str) -> bool:
+    if not _HAS_ARIA_LABEL_ATTR_RE.search(attrs):
+        return False
+    for attr_name in ("aria-label", "aria-labelledby"):
+        static_val = _extract_attr_value(attrs, attr_name)
+        if static_val is not None:
+            if static_val.strip():
+                return True
+            continue
+        if _bound_attr_re((attr_name,)).search(attrs):
+            return True
+    return False
 
 
 def _bound_attr_re(names: Sequence[str], *, svelte_shorthand: Optional[str] = None) -> re.Pattern[str]:
@@ -734,6 +848,7 @@ _HAS_ROLE_OR_TABINDEX_RE = _bound_attr_re(("role", "tabindex"))
 _HAS_ALT_ATTR_RE = _bound_attr_re(("alt",), svelte_shorthand="alt")
 _HAS_PLACEHOLDER_ATTR_RE = _bound_attr_re(("placeholder",), svelte_shorthand="placeholder")
 _HAS_ACCESSIBLE_NAME_ATTR_RE = _bound_attr_re(("aria-label", "aria-labelledby", "title"))
+_HAS_ARIA_LABEL_ATTR_RE = _bound_attr_re(("aria-label", "aria-labelledby"))
 _LABEL_FOR_ATTR_RE = _bound_id_or_for_re(("for", "htmlFor"))
 _ELEM_ID_ATTR_RE = _bound_id_or_for_re(("id",))
 _NON_TEXT_INPUT_TYPES = frozenset({"hidden", "submit", "button", "reset", "image"})
@@ -993,16 +1108,117 @@ def _normalize_css_selector_base(sel: str) -> str:
     return " ".join(_CSS_PSEUDO_STRIP_RE.sub("", sel).lower().split())
 
 
-def _iter_css_rule_blocks(clean_css: str) -> Iterable[Tuple[str, List[Tuple[int, str]]]]:
+_MAX_CSS_NEST_DEPTH = 64
+_MAX_CSS_AT_CONTEXT = 16
+_MAX_CSS_SEL_PART_LEN = 256
+_MAX_CSS_SEL_TOTAL_LEN = 512
+_CSS_NOT_FOCUS_RE = re.compile(r":not\(\s*:focus(?:-visible|-within)?\s*\)", re.IGNORECASE)
+_TW_BARE_FOCUS_REPLACEMENT_RE = re.compile(
+    r"^(?:"
+    r"ring(?!-(?:0|none|\[0(?:px|rem|em)?\])$)(?:-(?:[a-z0-9/_-]+|\[[^\]\s]+\]))?|"
+    r"outline(?:-(?!none$|0$|hidden$|\[0(?:px|rem|em)?\]$)(?:[a-z0-9/_-]+|\[[^\]\s]+\]))?|"
+    r"outline-offset-(?:[a-z0-9/_-]+|\[[^\]\s]+\])|"
+    r"shadow-(?!none$)(?:[a-z0-9/_-]+|\[[^\]\s]+\])"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def _split_css_selector_list(sel: str) -> List[str]:
+    """Paren/bracket/quote-aware CSS selector comma splitter (preserves `:is(.a, .b)` intact)."""
+    parts: List[str] = []
+    start = 0
+    paren = 0
+    bracket = 0
+    quote: Optional[str] = None
+    n = len(sel)
+    i = 0
+    while i < n:
+        ch = sel[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("\"", "'"):
+            quote = ch
+        elif ch == "(":
+            paren += 1
+        elif ch == ")" and paren > 0:
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]" and bracket > 0:
+            bracket -= 1
+        elif ch == "," and paren == 0 and bracket == 0:
+            part = sel[start:i].strip()
+            if part:
+                parts.append(part)
+            start = i + 1
+        i += 1
+    tail = sel[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _resolve_nested_selector(parent_sel: str, child_sel: str) -> str:
+    if not parent_sel:
+        return child_sel[:_MAX_CSS_SEL_TOTAL_LEN]
+    p_parts = _split_css_selector_list(parent_sel)[:16]
+    c_parts = _split_css_selector_list(child_sel)[:16]
+    if not p_parts or not c_parts:
+        return child_sel[:_MAX_CSS_SEL_TOTAL_LEN]
+    out: List[str] = []
+    total_len = 0
+    for p in p_parts:
+        p_cap = p[:_MAX_CSS_SEL_PART_LEN]
+        for c in c_parts:
+            c_cap = c[:_MAX_CSS_SEL_PART_LEN]
+            combined = c_cap.replace("&", p_cap, 2) if "&" in c_cap else f"{p_cap} {c_cap}"
+            combined = combined[:_MAX_CSS_SEL_PART_LEN]
+            if out and total_len + 2 + len(combined) > _MAX_CSS_SEL_TOTAL_LEN:
+                return ", ".join(out)
+            out.append(combined)
+            total_len += len(combined) + (2 if len(out) > 1 else 0)
+            if len(out) >= 32:
+                return ", ".join(out)
+    return ", ".join(out)
+
+
+def _iter_css_blocks_ctx(
+    clean_css: str,
+) -> Iterable[Tuple[str, str, int, List[Tuple[int, str]], List[Tuple[int, str]], Tuple[str, ...], bool]]:
     """
-    Linear O(N) quote-aware brace-depth CSS scanner yielding `(selector, [(decl_offset, raw_decl), ...])`
-    for every non-at-rule block while keeping direct declarations separate from nested child rules.
+    Linear O(N) quote-aware brace-depth CSS scanner yielding
+    `(raw_selector, resolved_selector, selector_offset, decls, apply_directives, at_context, in_keyframes)`
+    with bounded nesting depth (<=64), O(1) per-frame context propagation, CSS Nesting Level 1
+    nested `@media`/`@supports`/`@container`/`@starting-style` direct-declaration support, and `@apply` capture.
     """
     n = len(clean_css)
-    stack: List[Tuple[str, bool, List[Tuple[int, str]]]] = []
+    # Stack item: (raw_hdr, resolved_hdr, hdr_offset, is_at_rule, can_hold_decls, decls, apply_directives, at_context, in_keyframes, nearest_style_sel)
+    stack: List[Tuple[str, str, int, bool, bool, List[Tuple[int, str]], List[Tuple[int, str]], Tuple[str, ...], bool, str]] = []
     stmt_start = 0
     quote: Optional[str] = None
+    overflow_depth = 0
     i = 0
+
+    def _record_stmt(chunk_start: int, raw: str) -> None:
+        if overflow_depth > 0 or not stack or not stack[-1][4]:
+            return
+        stripped = raw.lstrip()
+        if not stripped:
+            return
+        low = stripped.lower()
+        if low.startswith("@apply") and (len(low) == 6 or low[6] in " \t\r\n"):
+            lead_ws = len(raw) - len(stripped)
+            stack[-1][6].append((chunk_start + lead_ws, stripped.strip()))
+        elif ":" in raw:
+            stack[-1][5].append((chunk_start, raw))
+
     while i < n:
         ch = clean_css[i]
         if quote is not None:
@@ -1018,25 +1234,61 @@ def _iter_css_rule_blocks(clean_css: str) -> Iterable[Tuple[str, List[Tuple[int,
             i += 1
             continue
         if ch == ";":
-            if stack and not stack[-1][1]:
-                raw = clean_css[stmt_start:i]
-                if ":" in raw:
-                    stack[-1][2].append((stmt_start, raw))
+            _record_stmt(stmt_start, clean_css[stmt_start:i])
             stmt_start = i + 1
         elif ch == "{":
-            hdr = clean_css[stmt_start:i].strip()
-            is_wrapper = (not hdr) or hdr.startswith("@")
-            stack.append((hdr, is_wrapper, []))
+            if overflow_depth > 0 or len(stack) >= _MAX_CSS_NEST_DEPTH:
+                overflow_depth += 1
+                stmt_start = i + 1
+                i += 1
+                continue
+            raw_hdr_slice = clean_css[stmt_start:i]
+            lead_ws = len(raw_hdr_slice) - len(raw_hdr_slice.lstrip())
+            hdr_offset = stmt_start + lead_ws
+            hdr = raw_hdr_slice.strip()
+            is_at = (not hdr) or hdr.startswith("@")
+            if stack:
+                prev_at_ctx = stack[-1][7]
+                prev_in_kf = stack[-1][8]
+                parent_sel = stack[-1][9]
+            else:
+                prev_at_ctx = ()
+                prev_in_kf = False
+                parent_sel = ""
+            if is_at and hdr:
+                hdr_l = hdr.lower()
+                frame_at_ctx = prev_at_ctx + ((hdr_l,) if len(prev_at_ctx) < _MAX_CSS_AT_CONTEXT else ())
+                frame_in_kf = prev_in_kf or hdr_l.startswith(("@keyframes", "@-webkit-keyframes"))
+                can_hold_decls = bool(parent_sel) and not frame_in_kf
+                resolved_hdr = parent_sel if can_hold_decls else hdr
+                nearest_style_sel = parent_sel
+            elif is_at:
+                frame_at_ctx = prev_at_ctx
+                frame_in_kf = prev_in_kf
+                can_hold_decls = False
+                resolved_hdr = ""
+                nearest_style_sel = parent_sel
+            else:
+                frame_at_ctx = prev_at_ctx
+                frame_in_kf = prev_in_kf
+                can_hold_decls = True
+                resolved_hdr = hdr if frame_in_kf else _resolve_nested_selector(parent_sel, hdr)
+                nearest_style_sel = parent_sel if frame_in_kf else resolved_hdr
+            stack.append((hdr, resolved_hdr, hdr_offset, is_at, can_hold_decls, [], [], frame_at_ctx, frame_in_kf, nearest_style_sel))
             stmt_start = i + 1
         elif ch == "}":
+            if overflow_depth > 0:
+                overflow_depth -= 1
+                stmt_start = i + 1
+                i += 1
+                continue
             if stack:
-                hdr, is_wrapper, decls = stack.pop()
-                if not is_wrapper:
-                    tail = clean_css[stmt_start:i]
-                    if ":" in tail:
-                        decls.append((stmt_start, tail))
-                    if hdr and not _CSS_KEYFRAME_SEL_RE.match(hdr):
-                        yield hdr, decls
+                _record_stmt(stmt_start, clean_css[stmt_start:i])
+                hdr, resolved_hdr, hdr_offset, is_at, can_hold_decls, decls, apply_dirs, frame_at_ctx, frame_in_kf, _ = stack.pop()
+                if not is_at and hdr:
+                    yield hdr, resolved_hdr, hdr_offset, decls, apply_dirs, frame_at_ctx, frame_in_kf
+                elif is_at and can_hold_decls and resolved_hdr and (decls or apply_dirs):
+                    yield resolved_hdr, resolved_hdr, hdr_offset, decls, apply_dirs, frame_at_ctx, frame_in_kf
             stmt_start = i + 1
         i += 1
 
@@ -1086,16 +1338,58 @@ def _inline_style_chunks(style_str: str) -> List[Tuple[int, str]]:
     return chunks
 
 
+def _outline_shorthand_strips(val_l: str) -> Tuple[bool, bool]:
+    """Returns `(strips_outline, sets_visible_outline)` for a CSS `outline` shorthand value."""
+    tokens = val_l.split()
+    if not tokens or val_l in {"inherit", "initial", "unset"}:
+        return False, False
+    has_none = any(t in {"none", "hidden"} for t in tokens)
+    has_zero_w = any(_CSS_ZERO_WIDTH_PREFIX_RE.match(t) for t in tokens)
+    if has_none or has_zero_w:
+        return True, False
+    return False, True
+
+
 def _find_css_outline_none(decl_chunks: Sequence[Tuple[int, str]]) -> Optional[Tuple[int, str]]:
+    """Returns the effective outline-stripping declaration if the block ends with outline removed."""
+    style_strip: Optional[Tuple[int, str]] = None
+    width_strip: Optional[Tuple[int, str]] = None
     for decl_offset, prop_l, val_l, raw_decl in _parse_css_decls(decl_chunks):
-        if prop_l == "outline" and (val_l == "none" or _CSS_ZERO_WIDTH_PREFIX_RE.match(val_l)):
-            return decl_offset, raw_decl
-        if prop_l == "outline-style" and val_l == "none":
-            return decl_offset, raw_decl
-    return None
+        if prop_l == "outline":
+            strips, visible = _outline_shorthand_strips(val_l)
+            if strips:
+                tokens = val_l.split()
+                if any(t in {"none", "hidden"} for t in tokens):
+                    style_strip = (decl_offset, raw_decl)
+                if any(_CSS_ZERO_WIDTH_PREFIX_RE.match(t) for t in tokens):
+                    width_strip = (decl_offset, raw_decl)
+            elif visible:
+                style_strip = None
+                width_strip = None
+        elif prop_l == "outline-style":
+            if val_l in {"none", "hidden"}:
+                style_strip = (decl_offset, raw_decl)
+            elif val_l not in {"inherit", "initial", "unset"}:
+                style_strip = None
+        elif prop_l == "outline-width":
+            if _CSS_ZERO_WIDTH_PREFIX_RE.match(val_l):
+                width_strip = (decl_offset, raw_decl)
+            elif val_l not in {"inherit", "initial", "unset"}:
+                width_strip = None
+    if style_strip is not None and width_strip is not None:
+        return style_strip if style_strip[0] >= width_strip[0] else width_strip
+    return style_strip or width_strip
 
 
-def _css_block_has_focus_replacement(decl_chunks: Sequence[Tuple[int, str]], *, allow_border: bool = False) -> bool:
+def _css_block_has_focus_replacement(
+    decl_chunks: Sequence[Tuple[int, str]],
+    *,
+    allow_border: bool = False,
+    ignore_outline_prop: bool = False,
+) -> bool:
+    outline_style_vis = False
+    outline_style_none = False
+    outline_width_zero = False
     for _, prop_l, val_l, _ in _parse_css_decls(decl_chunks):
         if not val_l:
             continue
@@ -1103,14 +1397,32 @@ def _css_block_has_focus_replacement(decl_chunks: Sequence[Tuple[int, str]], *, 
             return True
         if prop_l == "outline-offset":
             return True
-        if (
-            prop_l == "outline"
-            and val_l not in {"none", "inherit", "initial", "unset"}
-            and not _CSS_ZERO_WIDTH_PREFIX_RE.match(val_l)
-        ):
-            return True
-        if prop_l == "outline-style" and val_l not in {"none", "hidden", "inherit", "initial", "unset"}:
-            return True
+        if not ignore_outline_prop:
+            if prop_l == "outline":
+                strips, visible = _outline_shorthand_strips(val_l)
+                if strips:
+                    tokens = val_l.split()
+                    if any(t in {"none", "hidden"} for t in tokens):
+                        outline_style_none = True
+                        outline_style_vis = False
+                    if any(_CSS_ZERO_WIDTH_PREFIX_RE.match(t) for t in tokens):
+                        outline_width_zero = True
+                elif visible:
+                    outline_style_vis = True
+                    outline_style_none = False
+                    outline_width_zero = False
+            elif prop_l == "outline-style":
+                if val_l in {"none", "hidden"}:
+                    outline_style_none = True
+                    outline_style_vis = False
+                elif val_l not in {"inherit", "initial", "unset"}:
+                    outline_style_vis = True
+                    outline_style_none = False
+            elif prop_l == "outline-width":
+                if _CSS_ZERO_WIDTH_PREFIX_RE.match(val_l):
+                    outline_width_zero = True
+                elif val_l not in {"inherit", "initial", "unset"}:
+                    outline_width_zero = False
         if (
             allow_border
             and prop_l in {"border", "border-color"}
@@ -1118,24 +1430,40 @@ def _css_block_has_focus_replacement(decl_chunks: Sequence[Tuple[int, str]], *, 
             and not _CSS_ZERO_WIDTH_PREFIX_RE.match(val_l)
         ):
             return True
+    return outline_style_vis and not outline_style_none and not outline_width_zero
+
+
+def _apply_tokens_have_focus_replacement(tokens: Sequence[str], *, in_focus_selector: bool) -> bool:
+    for tok in tokens:
+        if _TW_FOCUS_REPLACEMENT_RE.match(tok):
+            return True
+        if in_focus_selector and _TW_BARE_FOCUS_REPLACEMENT_RE.match(tok):
+            return True
     return False
 
 
 def _scan_css_ui7(css_text: str, base_offset: int, raw_hits: List[Tuple[str, int, str]]) -> bool:
-    """Scans a CSS stylesheet or <style> block for UI-7; returns whether a global *:focus-visible exists."""
+    """Scans a CSS stylesheet or <style> block for UI-7 with per-selector-block nesting scoping; returns whether a global *:focus-visible exists."""
     clean_css = _mask_css_comments(css_text)
-    blocks = list(_iter_css_rule_blocks(clean_css))
+    blocks = [
+        (resolved_hdr, decls, apply_dirs)
+        for hdr, resolved_hdr, _off, decls, apply_dirs, _at_ctx, in_kf in _iter_css_blocks_ctx(clean_css)
+        if not in_kf and not _CSS_KEYFRAME_SEL_RE.match(hdr)
+    ]
 
     has_global_focus_visible = False
     focus_visible_bases: set[str] = set()
-    for selector, decls in blocks:
-        if ":focus-visible" not in selector.lower():
+    for selector, decls, apply_dirs in blocks:
+        sel_no_not = _CSS_NOT_FOCUS_RE.sub("", selector.lower())
+        if ":focus-visible" not in sel_no_not:
             continue
-        if not _css_block_has_focus_replacement(decls, allow_border=True):
+        apply_tokens = [tok for _, raw_ap in apply_dirs for tok in raw_ap.split()[1:]]
+        has_apply_repl = _apply_tokens_have_focus_replacement(apply_tokens, in_focus_selector=True)
+        if not (has_apply_repl or _css_block_has_focus_replacement(decls, allow_border=True)):
             continue
-        for part in selector.split(","):
-            part_l = part.strip().lower()
-            if ":focus-visible" not in part_l or ":not(:focus-visible)" in part_l:
+        for part in _split_css_selector_list(selector):
+            part_l = _CSS_NOT_FOCUS_RE.sub("", part.lower())
+            if ":focus-visible" not in part_l:
                 continue
             base = _normalize_css_selector_base(part)
             if base in ("", "*"):
@@ -1143,33 +1471,38 @@ def _scan_css_ui7(css_text: str, base_offset: int, raw_hits: List[Tuple[str, int
             else:
                 focus_visible_bases.add(base)
 
-    for selector, decls in blocks:
-        outline_hit = _find_css_outline_none(decls)
-        if outline_hit is None:
-            continue
-        out_off, out_span = outline_hit
-        parts = [p.strip() for p in selector.split(",") if p.strip()]
+    for selector, decls, apply_dirs in blocks:
+        parts = _split_css_selector_list(selector)
         if not parts:
             continue
-        strips_focus_visible = any(
-            ":focus-visible" in p.lower() and ":not(:focus-visible)" not in p.lower()
+        strips_focus_visible = any(":focus-visible" in _CSS_NOT_FOCUS_RE.sub("", p.lower()) for p in parts)
+        in_focus_sel = any(":focus" in _CSS_NOT_FOCUS_RE.sub("", p.lower()) for p in parts)
+        apply_tokens = [tok for _, raw_ap in apply_dirs for tok in raw_ap.split()[1:]]
+        has_apply_repl = _apply_tokens_have_focus_replacement(apply_tokens, in_focus_selector=in_focus_sel)
+        all_protected = has_global_focus_visible or all(
+            ":not(:focus-visible)" in p.lower() or _normalize_css_selector_base(p) in focus_visible_bases
             for p in parts
         )
-        if _css_block_has_focus_replacement(decls, allow_border=strips_focus_visible):
-            continue
-        if strips_focus_visible:
-            raw_hits.append(("UI-7", base_offset + out_off, out_span))
-            continue
-        all_protected = True
-        for part in parts:
-            part_l = part.lower()
-            if ":not(:focus-visible)" in part_l or has_global_focus_visible:
-                continue
-            if _normalize_css_selector_base(part) not in focus_visible_bases:
-                all_protected = False
-                break
-        if not all_protected:
-            raw_hits.append(("UI-7", base_offset + out_off, out_span))
+        has_non_outline_repl = _css_block_has_focus_replacement(
+            decls, allow_border=strips_focus_visible, ignore_outline_prop=True
+        )
+        outline_hit = _find_css_outline_none(decls)
+        if outline_hit is not None:
+            out_off, out_span = outline_hit
+            if not (has_apply_repl or has_non_outline_repl):
+                if strips_focus_visible or not all_protected:
+                    raw_hits.append(("UI-7", base_offset + out_off, out_span))
+        if apply_dirs:
+            for ap_off, raw_ap in apply_dirs:
+                ap_toks = raw_ap.split()[1:]
+                tw_stripped = [tok for tok in ap_toks if _TW_OUTLINE_NONE_RE.match(tok)]
+                if not tw_stripped:
+                    continue
+                if has_apply_repl or has_non_outline_repl:
+                    continue
+                strips_fv = strips_focus_visible or any(t.lower().startswith("focus-visible:") for t in tw_stripped)
+                if strips_fv or not all_protected:
+                    raw_hits.append(("UI-7", base_offset + ap_off, raw_ap))
 
     return has_global_focus_visible
 
@@ -1272,13 +1605,14 @@ def _scan_a11y_rules(text: str, path: str, raw_hits: List[Tuple[str, int, str]])
                 ):
                     raw_hits.append(("UI-8", offset, whole))
 
-        # UI-9: <img> missing alt attribute (allowing alt="", aria-hidden="true", role="presentation"/"none", spread)
-        if raw_tag in ("img", "IMG"):
+        # UI-9: <img> / framework image component missing alt (allowing alt="", non-empty ARIA label, hidden/aria-hidden, role="presentation"/"none", spread)
+        if raw_tag in _IMG_ELEMENT_TAGS:
             role_val = (_extract_attr_value(attrs, "role") or "").strip().lower()
             if (
                 not _SPREAD_ATTR_RE.search(attrs)
                 and not _HAS_ALT_ATTR_RE.search(attrs)
-                and not _ARIA_HIDDEN_TRUE_RE.search(attrs)
+                and not _has_hidden_or_aria_hidden(attrs)
+                and not _has_nonempty_aria_label(attrs)
                 and role_val not in {"presentation", "none"}
             ):
                 raw_hits.append(("UI-9", offset, whole))
@@ -1363,6 +1697,227 @@ _CSS_WIDE_SHADOW_BLUR_RE = re.compile(
     r"(?:^|,)\s*(?:inset\s+)?-?\d+(?:\.\d+)?(?:px)?\s+-?\d+(?:\.\d+)?(?:px)?\s+(\d+(?:\.\d+)?)px\b",
     re.IGNORECASE,
 )
+_CSS_BLUR_FUNC_RE = re.compile(r"\bblur\s*\(\s*([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:px|rem|em|vw|vh|%)?\s*\)", re.IGNORECASE)
+_CSS_CHROMATIC_NAMED_RE = re.compile(
+    r"\b(?:purple|violet|blueviolet|darkviolet|darkorchid|mediumorchid|orchid|mediumpurple|rebeccapurple|"
+    r"indigo|slateblue|mediumslateblue|magenta|fuchsia|deeppink|hotpink|pink|crimson|red|coral|tomato|"
+    r"salmon|orange|darkorange|amber|gold|yellow|lime|green|emerald|teal|turquoise|cyan|aqua|sky|"
+    r"dodgerblue|royalblue|cornflowerblue|blue|darkblue|navy)\b",
+    re.IGNORECASE,
+)
+_JSX_BG_CLIP_TEXT_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])(?:WebkitBackgroundClip|webkitBackgroundClip|backgroundClip)\s*:\s*[\"']text[\"']",
+    re.IGNORECASE,
+)
+_JSX_GRADIENT_BG_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])(?:background|backgroundImage)\s*:\s*(?:\"[^\"]*gradient\(|'[^']*gradient\(|`[^`]*gradient\()",
+    re.IGNORECASE,
+)
+_JSX_OPACITY_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])opacity\s*:\s*(?:\"([^\"]*)\"|'([^']*)'|([0-9]+(?:\.[0-9]+)?|\.[0-9]+))",
+    re.IGNORECASE,
+)
+_TW_UNSHADED_AI_GRADIENT_STOP_RE = re.compile(
+    r"^(?:[a-z0-9_-]+:)*(?:from|via|to)-(?:purple|violet|indigo|pink|fuchsia)$",
+    re.IGNORECASE,
+)
+# UI-20..UI-24 patterns (unslop-anything v3.5.0 parity)
+_CSS_REVEAL_SEL_RE = re.compile(
+    r"(?:^|[\s>+~,(])(?:\.(?:reveal[a-z0-9_-]*|fade-[a-z0-9_-]*)|\[data-reveal(?:=[^\]]*)?\])(?=$|[\s.:#\[>+~,)])",
+    re.IGNORECASE,
+)
+_CSS_JS_GUARD_RE = re.compile(
+    r"(?:^|[\s,(])(?:html|:root|body)?(?:\.(?:js|has-js|js-enabled|js-ready|hydrated)|\[data-js(?:=[^\]]*)?\])\)?(?=[\s>+~])",
+    re.IGNORECASE,
+)
+_TW_REVEAL_CLASS_RE = re.compile(r"^(?:reveal[a-z0-9_-]*|fade-[a-z0-9_-]*)$", re.IGNORECASE)
+_DATA_REVEAL_ATTR_RE = re.compile(r"(?:^|\s)data-reveal(?:\s*=|\s|/|>|$)", re.IGNORECASE)
+_TW_ANY_FOCUS_RE = re.compile(r"^(?:[a-z0-9_-]+:)*(?:focus|focus-visible|focus-within):", re.IGNORECASE)
+_TW_HOVER_RE = re.compile(r"^(?:[a-z0-9_-]+:)*hover:", re.IGNORECASE)
+_INTERACTIVE_TAGS = frozenset({"a", "button", "input", "select", "textarea", "summary"})
+_INTERACTIVE_ROLES = frozenset({"button", "link", "tab", "menuitem", "option", "switch", "checkbox", "radio"})
+_HAS_TABINDEX_ATTR_RE = _bound_attr_re(("tabindex",))
+_CSS_INTERACTIVE_TAG_RE = re.compile(
+    r"(?<![.#a-zA-Z0-9_-])(?:a|button|input|select|textarea|summary|label)(?=$|[\s.:#\[>+~,)])",
+    re.IGNORECASE,
+)
+_CSS_INTERACTIVE_ATTR_RE = re.compile(
+    r"\[\s*(?:tabindex|role\s*=\s*[\"']?(?:button|link|tab|menuitem|option|switch|checkbox|radio)[\"']?)",
+    re.IGNORECASE,
+)
+_CSS_INTERACTIVE_CLASS_RE = re.compile(
+    r"\.(?:btn|button|cta|link|nav-|tab|action|toggle|menu-|menuitem|chip|close|submit|icon-btn|pill-btn|dropdown-item)[a-z0-9_-]*(?=$|[\s.:#\[>+~,)])",
+    re.IGNORECASE,
+)
+_CSS_CLASS_TOKEN_IN_SEL_RE = re.compile(r"\.([a-zA-Z_-][a-zA-Z0-9_-]*)")
+_CSS_LAYOUT_PROP_RE = re.compile(
+    r"^(?:(?:min-|max-)?(?:width|height)|top|left|right|bottom|margin(?:-[a-z-]+)?|padding(?:-[a-z-]+)?)$",
+    re.IGNORECASE,
+)
+_TW_ARB_TRANSITION_RE = re.compile(r"^(?:[a-z0-9_-]+:)*transition-\[([^\]\s]{1,120})\]$", re.IGNORECASE)
+_JSX_TRANSITION_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])(?:transition|transitionProperty)\s*:\s*(?:\"([^\"]*)\"|'([^']*)'|`([^`]*)`)",
+    re.IGNORECASE,
+)
+_PLACEHOLDER_IMG_URL_RE = re.compile(
+    r"(?:https?:)?//(?:[a-z0-9-]+\.)?(?:pravatar\.cc|randomuser\.me|via\.placeholder\.com|picsum\.photos)(?=[/?#\"'`\s>)]|$)",
+    re.IGNORECASE,
+)
+_PLACEHOLDER_COPY_RE = re.compile(
+    r"\b(?:lorem\s+ipsum|john\s+doe|jane\s+doe|acme\s+corp(?:oration)?)\b",
+    re.IGNORECASE,
+)
+_INPUT_PLACEHOLDER_ATTR_SPAN_RE = re.compile(
+    r"(?:^|\s)(?:(?::|v-bind:)?placeholder|\[(?:attr\.)?placeholder\])\s*=\s*"
+    r"(?:\"[^\"]*\"|'[^']*'|\{[^{}]*\})",
+    re.IGNORECASE | re.DOTALL,
+)
+_RTL_DIR_RE = re.compile(
+    r"(?:(?<![a-zA-Z0-9_-])dir\s*=\s*(?:[\"']rtl[\"']|\{\s*[\"']rtl[\"']\s*\})"
+    r"|\[\s*dir\s*=\s*[\"']?rtl[\"']?\s*\]"
+    r"|:dir\(\s*rtl\s*\)"
+    r"|(?<![a-zA-Z0-9_-])direction\s*:\s*[\"']?rtl[\"']?(?![a-zA-Z0-9_-]))",
+    re.IGNORECASE,
+)
+_RTL_CHAR_RE = re.compile(r"[\u0590-\u06FF]")
+_CURSIVE_RTL_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
+_CURSIVE_RTL_LANG_RE = re.compile(
+    r"(?:(?<![a-zA-Z0-9_-])lang\s*=\s*(?:[\"'](?:ar|fa|ur)(?:-[a-z0-9]+)?[\"']|\{\s*[\"'](?:ar|fa|ur)(?:-[a-z0-9]+)?[\"']\s*\})"
+    r"|:lang\(\s*(?:ar|fa|ur)\b"
+    r"|\[\s*lang(?:\^|\|)?=\s*[\"']?(?:ar|fa|ur)\b)",
+    re.IGNORECASE,
+)
+_RTL_PHYSICAL_SIDE_PROPS = frozenset({
+    "margin-left", "margin-right", "padding-left", "padding-right", "border-left", "border-right",
+})
+_RTL_ZERO_OR_NONE = frozenset({"0", "0px", "0rem", "0em", "none", "initial", "unset", "inherit"})
+_CSS_POS_LEN_RE = re.compile(r"^\+?([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:em|rem|px|ch|ex|%)$", re.IGNORECASE)
+_TW_RTL_PHYSICAL_RE = re.compile(
+    r"^(?:[a-z0-9_-]+:)*(?:-?(?:ml|mr|pl|pr)-(?!0(?:\.0)?$|\[0(?:px|rem|em)?\]$)(?:[a-z0-9/._-]+|\[[^\]\s]+\])"
+    r"|border-[lr](?:-(?!0$|\[0(?:px|rem|em)?\]$)(?:[a-z0-9/._-]+|\[[^\]\s]+\]))?"
+    r"|text-(?:left|right))$",
+    re.IGNORECASE,
+)
+_TW_POS_TRACKING_RE = re.compile(
+    r"^(?:[a-z0-9_-]+:)*tracking-(?:wide|wider|widest|\[\s*\+?([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:em|rem|px)\s*\])$",
+    re.IGNORECASE,
+)
+_JSX_RTL_SIDE_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])(marginLeft|marginRight|paddingLeft|paddingRight|borderLeft|borderRight)\s*:\s*(?:\"([^\"]*)\"|'([^']*)'|([0-9.+-]+))",
+)
+_JSX_TEXT_ALIGN_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])textAlign\s*:\s*[\"'](left|right)[\"']",
+    re.IGNORECASE,
+)
+_JSX_LETTER_SPACING_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])letterSpacing\s*:\s*(?:\"([^\"]*)\"|'([^']*)'|(\+?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)))",
+)
+
+
+def _css_val_is_chromatic_bg(val_l: str) -> bool:
+    if _CSS_CHROMATIC_NAMED_RE.search(val_l):
+        return True
+    for _h, sat, light in _extract_gradient_stop_hsls(val_l):
+        if sat >= 0.18 and 0.10 <= light <= 0.92:
+            return True
+    for m in _CSS_OKLCH_FUNC_RE.finditer(val_l):
+        parts = _split_css_color_channels(m.group(1))
+        if parts is not None:
+            chroma = _parse_css_channel_float(parts[1], pct_scale=0.004)
+            if chroma is not None and chroma >= 0.04:
+                return True
+    for m in _CSS_OKLAB_FUNC_RE.finditer(val_l):
+        parts = _split_css_color_channels(m.group(1))
+        if parts is not None:
+            a_v = _parse_css_channel_float(parts[1], pct_scale=0.004)
+            b_v = _parse_css_channel_float(parts[2], pct_scale=0.004)
+            if a_v is not None and b_v is not None and math.hypot(a_v, b_v) >= 0.04:
+                return True
+    return False
+
+
+def _is_plain_css_blob(parsed_decls: Sequence[Tuple[int, str, str, str]]) -> Optional[Tuple[int, str]]:
+    pos_abs = False
+    circle = False
+    blur_hit: Optional[Tuple[int, str]] = None
+    chromatic = False
+    for d_off, prop_l, val_l, raw_decl in parsed_decls:
+        if prop_l == "position" and val_l in ("absolute", "fixed"):
+            pos_abs = True
+        elif prop_l == "border-radius" and ("50%" in val_l or "9999px" in val_l or "100%" in val_l):
+            circle = True
+        elif prop_l == "filter" and any(float(m.group(1)) > 0.0 for m in _CSS_BLUR_FUNC_RE.finditer(val_l)):
+            blur_hit = (d_off, raw_decl)
+        elif prop_l in ("background", "background-color", "background-image") and _css_val_is_chromatic_bg(val_l):
+            chromatic = True
+    if pos_abs and circle and blur_hit is not None and chromatic:
+        return blur_hit
+    return None
+
+
+def _is_tw_decorative_blob(tokens_lower: Sequence[str]) -> bool:
+    return (
+        any(c in _TW_BLOB_POS_TOKENS for c in tokens_lower)
+        and "rounded-full" in tokens_lower
+        and any(_TW_BLOB_BLUR_RE.match(c) for c in tokens_lower)
+        and any(_TW_BLOB_CHROMATIC_BG_RE.match(c) for c in tokens_lower)
+    )
+
+
+def _transition_animates_layout(val_l: str) -> bool:
+    out: List[str] = []
+    depth = 0
+    for ch in val_l:
+        if ch == "(":
+            depth += 1
+            out.append(" ")
+        elif ch == ")":
+            if depth > 0:
+                depth -= 1
+            out.append(" ")
+        elif depth == 0:
+            out.append(ch)
+    for tok in re.split(r"[\s,]+", "".join(out)):
+        if tok and _CSS_LAYOUT_PROP_RE.match(tok):
+            return True
+    return False
+
+
+def _is_positive_css_length(val_l: str) -> bool:
+    m = _CSS_POS_LEN_RE.match(val_l.strip())
+    if not m:
+        return False
+    try:
+        return float(m.group(1)) > 0.0
+    except ValueError:
+        return False
+
+
+def _is_tw_pos_tracking(tok: str) -> bool:
+    m = _TW_POS_TRACKING_RE.match(tok)
+    if not m:
+        return False
+    if m.group(1) is None:
+        return True
+    try:
+        return float(m.group(1)) > 0.0
+    except ValueError:
+        return False
+
+
+def _selector_part_is_interactive(part: str, interactive_classes: Set[str]) -> bool:
+    stripped = _CSS_PSEUDO_STRIP_RE.sub("", part)
+    if _CSS_INTERACTIVE_TAG_RE.search(stripped):
+        return True
+    if _CSS_INTERACTIVE_ATTR_RE.search(stripped):
+        return True
+    if _CSS_INTERACTIVE_CLASS_RE.search(stripped):
+        return True
+    if interactive_classes:
+        for cm in _CSS_CLASS_TOKEN_IN_SEL_RE.finditer(stripped):
+            if cm.group(1).lower() in interactive_classes:
+                return True
+    return False
 _CSS_REPEATING_STRIPE_RE = re.compile(r"\brepeating-(?:linear|conic)-gradient\s*\(", re.IGNORECASE)
 _CSS_GRID_GRADIENT_PAIR_RE = re.compile(
     r"linear-gradient\s*\([^)]{0,160}?\b(?:to\s+right|90deg)\b[^)]{0,160}\)[^;]{0,80}linear-gradient\s*\([^)]{0,160}?\b(?:to\s+bottom|180deg)\b|"
@@ -1398,7 +1953,7 @@ _DESIGN_BOTH_HEADING_RE = re.compile(
 _DESIGN_HEX_RE = re.compile(r"(?<![0-9a-fA-F])#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b")
 _DESIGN_BACKTICK_FONT_RE = re.compile(r"`([A-Z][A-Za-z0-9 -]{2,36})`")
 _INLINE_IGNORE_DIRECTIVE_RE = re.compile(
-    r"\bplumbwork-ui-ignore-(next-line|file)\s+(UI-(?:[1-9]|1[0-9]))\s*:\s*([^\n*<>]{3,160})",
+    r"\bplumbwork-ui-ignore-(next-line|file)\s+(UI-(?:[1-9]|1[0-9]|2[0-4]))\s*:\s*([^\n*<>]{3,160})",
     re.IGNORECASE,
 )
 
@@ -1962,21 +2517,113 @@ def _extract_inline_ignores(text: str, line_starts: Sequence[int], *, is_js_like
 
 
 def _css_block_scan_extended(
-    css_text: str,
+    clean_css: str,
     base_offset: int,
     effective_mode: str,
     design_tokens: Optional[DesignTokens],
     raw_hits: List[Tuple[str, int, str]],
-) -> None:
-    """Runs CSS checks for UI-11, UI-12, UI-14, UI-15, UI-16, UI-18, and UI-19."""
-    clean_css = _mask_css_comments(css_text)
-    for selector, decls in _iter_css_rule_blocks(clean_css):
-        parsed = list(_parse_css_decls(decls))
-        if not parsed:
+    *,
+    has_rtl_context: bool = False,
+    has_cursive_rtl: bool = False,
+    interactive_classes: Optional[Set[str]] = None,
+    hover_candidates: Optional[List[Tuple[int, str]]] = None,
+) -> bool:
+    """Single-pass CSS scanner for UI-3 (plain-CSS blobs/@apply), UI-11..UI-12, UI-14..UI-16, UI-18..UI-22, UI-24; returns whether any positive :focus/focus: exists."""
+    iclasses = interactive_classes if interactive_classes is not None else set()
+    reported_kf_ui22: Set[str] = set()
+    has_focus = False
+    for raw_sel, selector, sel_off, decls, apply_dirs, at_ctx, in_keyframes in _iter_css_blocks_ctx(clean_css):
+        if in_keyframes:
+            if effective_mode != "game":
+                kf_key = next((a for a in at_ctx if a.startswith(("@keyframes", "@-webkit-keyframes"))), "@keyframes")
+                if kf_key not in reported_kf_ui22:
+                    for d_off, prop_l, _val_l, raw_decl in _parse_css_decls(decls):
+                        if _CSS_LAYOUT_PROP_RE.match(prop_l):
+                            reported_kf_ui22.add(kf_key)
+                            raw_hits.append(("UI-22", base_offset + d_off, raw_decl))
+                            break
             continue
+        if _CSS_KEYFRAME_SEL_RE.match(raw_sel):
+            continue
+
+        sel_parts = _split_css_selector_list(selector)
         sel_l = selector.lower()
+        sel_no_not_focus = _CSS_NOT_FOCUS_RE.sub("", sel_l)
+        if ":focus" in sel_no_not_focus:
+            has_focus = True
         is_heading_sel = bool(_CSS_HEADING_SEL_RE.search(sel_l))
         is_exempt_side_sel = any(tok in sel_l for tok in ("blockquote", "[role=\"alert\"]", "[role='alert']", "[role=\"status\"]", "[role='status']"))
+        in_starting_style = any(a.startswith("@starting-style") for a in at_ctx)
+        is_reveal_sel = any(
+            _CSS_REVEAL_SEL_RE.search(part) and not _CSS_JS_GUARD_RE.search(part)
+            for part in sel_parts
+        )
+
+        # UI-21: collect positive :hover candidates (cached block interactivity for @apply)
+        block_is_interactive: Optional[bool] = None
+        if hover_candidates is not None and ":hover" in sel_l and ":focus" not in sel_no_not_focus:
+            for part in sel_parts:
+                if ":hover" in part.lower() and _selector_part_is_interactive(part, iclasses):
+                    hover_candidates.append((base_offset + sel_off, part))
+                    block_is_interactive = True
+                    break
+
+        # @apply checks (UI-3 blob/unshaded AI gradient, UI-11, UI-20 opacity-0, UI-21 hover/focus, UI-22, UI-24)
+        apply_op_zero: Optional[Tuple[int, str]] = None
+        if apply_dirs:
+            all_ap_tokens = [tok for _, raw_ap in apply_dirs for tok in raw_ap.split()[1:]]
+            all_ap_lower = [t.lower() for t in all_ap_tokens]
+            first_ap_off, first_ap_raw = apply_dirs[0]
+            if _is_tw_decorative_blob(all_ap_lower):
+                raw_hits.append(("UI-3", base_offset + first_ap_off, first_ap_raw))
+            if any(_TW_GRADIENT_BG_RE.match(t) for t in all_ap_tokens) and any(
+                _TW_UNSHADED_AI_GRADIENT_STOP_RE.match(t) for t in all_ap_tokens
+            ):
+                raw_hits.append(("UI-3", base_offset + first_ap_off, first_ap_raw))
+            if any(_TW_BG_CLIP_TEXT_RE.match(t) for t in all_ap_tokens) and any(
+                _TW_GRADIENT_BG_RE.match(t) for t in all_ap_tokens
+            ):
+                raw_hits.append(("UI-11", base_offset + first_ap_off, first_ap_raw))
+            if any(_TW_ANY_FOCUS_RE.match(t) for t in all_ap_tokens):
+                has_focus = True
+            hover_ap_recorded = False
+            for ap_off, raw_ap in apply_dirs:
+                ap_toks = raw_ap.split()[1:]
+                for t in ap_toks:
+                    tl = t.lower()
+                    if tl == "opacity-0":
+                        apply_op_zero = (ap_off, raw_ap)
+                    elif tl.startswith("opacity-") and tl != "opacity-0":
+                        apply_op_zero = None
+                if hover_candidates is not None and not hover_ap_recorded and any(_TW_HOVER_RE.match(t) for t in ap_toks):
+                    if block_is_interactive is None:
+                        block_is_interactive = any(_selector_part_is_interactive(p, iclasses) for p in sel_parts)
+                    if block_is_interactive:
+                        hover_candidates.append((base_offset + ap_off, raw_ap))
+                        hover_ap_recorded = True
+                if effective_mode != "game":
+                    if any(
+                        (m_tr := _TW_ARB_TRANSITION_RE.match(t)) is not None
+                        and _transition_animates_layout(m_tr.group(1).replace("_", " ").lower())
+                        for t in ap_toks
+                    ):
+                        raw_hits.append(("UI-22", base_offset + ap_off, raw_ap))
+                if has_rtl_context:
+                    if any(_TW_RTL_PHYSICAL_RE.match(t) for t in ap_toks) or (
+                        has_cursive_rtl and any(_is_tw_pos_tracking(t) for t in ap_toks)
+                    ):
+                        raw_hits.append(("UI-24", base_offset + ap_off, raw_ap))
+
+        parsed = list(_parse_css_decls(decls))
+        if not parsed:
+            if not in_starting_style and apply_op_zero is not None and is_reveal_sel:
+                raw_hits.append(("UI-20", base_offset + apply_op_zero[0], apply_op_zero[1]))
+            continue
+
+        # UI-3: Plain-CSS decorative blurred hero blob
+        blob_hit = _is_plain_css_blob(parsed)
+        if blob_hit is not None:
+            raw_hits.append(("UI-3", base_offset + blob_hit[0], blob_hit[1]))
 
         has_bg_clip_text = False
         bg_clip_hit: Optional[Tuple[int, str]] = None
@@ -1985,6 +2632,7 @@ def _css_block_scan_extended(
         side_tab_hit: Optional[Tuple[int, str]] = None
         has_thin_border = False
         wide_shadow_hit: Optional[Tuple[int, str]] = None
+        last_opacity: Optional[Tuple[int, str, str]] = None
 
         for d_off, prop_l, val_l, raw_decl in parsed:
             # UI-11: gradient text
@@ -2027,12 +2675,36 @@ def _css_block_scan_extended(
             if design_tokens is not None and "var(" not in val_l:
                 _check_css_decl_design_drift(prop_l, val_l, raw_decl, base_offset + d_off, design_tokens, raw_hits)
 
+            # UI-20: track effective opacity in block
+            if prop_l == "opacity":
+                last_opacity = (d_off, val_l, raw_decl)
+
+            # UI-22: transition animating layout properties outside game mode
+            if effective_mode != "game" and prop_l in ("transition", "transition-property"):
+                if _transition_animates_layout(val_l):
+                    raw_hits.append(("UI-22", base_offset + d_off, raw_decl))
+
+            # UI-24: RTL physical horizontal sides & positive cursive letter-spacing
+            if has_rtl_context:
+                if prop_l in _RTL_PHYSICAL_SIDE_PROPS and val_l not in _RTL_ZERO_OR_NONE:
+                    raw_hits.append(("UI-24", base_offset + d_off, raw_decl))
+                elif prop_l == "text-align" and val_l in ("left", "right"):
+                    raw_hits.append(("UI-24", base_offset + d_off, raw_decl))
+                elif has_cursive_rtl and prop_l == "letter-spacing" and _is_positive_css_length(val_l):
+                    raw_hits.append(("UI-24", base_offset + d_off, raw_decl))
+
         if has_bg_clip_text and has_gradient_bg and bg_clip_hit is not None:
             raw_hits.append(("UI-11", base_offset + bg_clip_hit[0], bg_clip_hit[1]))
         if has_radius and side_tab_hit is not None and not is_exempt_side_sel:
             raw_hits.append(("UI-12", base_offset + side_tab_hit[0], side_tab_hit[1]))
         if has_thin_border and wide_shadow_hit is not None:
             raw_hits.append(("UI-16", base_offset + wide_shadow_hit[0], wide_shadow_hit[1]))
+        if not in_starting_style and is_reveal_sel:
+            if last_opacity is not None and last_opacity[1] in ("0", "0.0", "0%"):
+                raw_hits.append(("UI-20", base_offset + last_opacity[0], last_opacity[2]))
+            elif last_opacity is None and apply_op_zero is not None:
+                raw_hits.append(("UI-20", base_offset + apply_op_zero[0], apply_op_zero[1]))
+    return has_focus
 
 
 def _check_css_decl_design_drift(
@@ -2084,30 +2756,81 @@ def _scan_extended_rules(
     design_tokens: Optional[DesignTokens],
     raw_hits: List[Tuple[str, int, str]],
 ) -> None:
-    """Runs ADR-0024 UI-11..UI-19 checks skipping comments and <script> blocks."""
+    """Runs ADR-0024 UI-11..UI-19 and v3.5.0 UI-20..UI-24 (+ UI-3/UI-11 precision) checks skipping comments and <script> blocks."""
     ext = Path(path).suffix.lower() if path and path != "<stdin>" else ""
-    if ext == ".css":
-        _css_block_scan_extended(text, 0, effective_mode, design_tokens, raw_hits)
+    is_jsx = ext in {".jsx", ".tsx"} or ext == ""
+    is_strict_jsx = ext in {".jsx", ".tsx"}
+
+    is_standalone_css = ext == ".css"
+    clean_standalone_css = _mask_css_comments(text) if is_standalone_css else ""
+    masked = ""
+    style_blocks: List[Tuple[int, str]] = []
+    if not is_standalone_css:
+        masked, style_blocks = _scan_markup_regions(text, is_jsx=is_jsx)
+        if ext == "" and not style_blocks and "{" in text:
+            cand_css = _mask_css_comments(text)
+            if next(iter(_iter_balanced_tags(cand_css)), None) is None:
+                is_standalone_css = True
+                clean_standalone_css = cand_css
+
+    if is_standalone_css:
+        has_cursive_rtl = bool(_CURSIVE_RTL_CHAR_RE.search(clean_standalone_css) or _CURSIVE_RTL_LANG_RE.search(clean_standalone_css))
+        has_rtl = has_cursive_rtl or bool(_RTL_DIR_RE.search(clean_standalone_css) or _RTL_CHAR_RE.search(clean_standalone_css))
+        hover_cands: List[Tuple[int, str]] = []
+        has_focus = _css_block_scan_extended(
+            clean_standalone_css, 0, effective_mode, design_tokens, raw_hits,
+            has_rtl_context=has_rtl, has_cursive_rtl=has_cursive_rtl,
+            hover_candidates=hover_cands,
+        )
+        for m in _PLACEHOLDER_IMG_URL_RE.finditer(clean_standalone_css):
+            raw_hits.append(("UI-23", m.start(), m.group(0)))
+        if hover_cands and not has_focus:
+            for h_off, h_span in hover_cands:
+                raw_hits.append(("UI-21", h_off, h_span))
         return
 
-    is_jsx = ext in {".jsx", ".tsx"} or ext == ""
-    masked, style_blocks = _scan_markup_regions(text, is_jsx=is_jsx)
-    for body_offset, body_text in style_blocks:
-        _css_block_scan_extended(body_text, body_offset, effective_mode, design_tokens, raw_hits)
-    if ext == "" and not style_blocks and "{" in text and next(iter(_iter_balanced_tags(_mask_css_comments(text))), None) is None:
-        _css_block_scan_extended(text, 0, effective_mode, design_tokens, raw_hits)
-        return
+    masked_styles = [(body_off, _mask_css_comments(body_txt)) for body_off, body_txt in style_blocks]
+    has_cursive_rtl = bool(
+        _CURSIVE_RTL_CHAR_RE.search(masked)
+        or _CURSIVE_RTL_LANG_RE.search(masked)
+        or any(_CURSIVE_RTL_CHAR_RE.search(cs) or _CURSIVE_RTL_LANG_RE.search(cs) for _, cs in masked_styles)
+    )
+    has_rtl = has_cursive_rtl or bool(
+        _RTL_DIR_RE.search(masked)
+        or _RTL_CHAR_RE.search(masked)
+        or any(_RTL_DIR_RE.search(cs) or _RTL_CHAR_RE.search(cs) for _, cs in masked_styles)
+    )
+
+    for body_offset, clean_style in masked_styles:
+        for m in _PLACEHOLDER_IMG_URL_RE.finditer(clean_style):
+            raw_hits.append(("UI-23", body_offset + m.start(), m.group(0)))
 
     prev_heading_level: Optional[int] = None
     prev_kicker_candidate: Optional[Tuple[int, str]] = None
     open_p_uppercase: Optional[Tuple[int, str, int]] = None  # (open_offset, open_whole, content_start)
+    has_any_focus = False
+    hover_candidates: List[Tuple[int, str]] = []
+    interactive_markup_classes: Set[str] = set()
+    open_tag_depth = 0
+    prev_tag_end = 0
 
     for offset, whole, is_close, raw_tag, attrs, is_self in _iter_balanced_tags(masked):
+        # UI-23: scan rendered text node between previous tag and current tag (exempts all tag attributes & JSX depth-0 JS preamble)
+        if offset > prev_tag_end:
+            gap = masked[prev_tag_end:offset]
+            for m in _PLACEHOLDER_IMG_URL_RE.finditer(gap):
+                raw_hits.append(("UI-23", prev_tag_end + m.start(), m.group(0)))
+            if (not is_strict_jsx) or open_tag_depth > 0:
+                for m in _PLACEHOLDER_COPY_RE.finditer(gap):
+                    raw_hits.append(("UI-23", prev_tag_end + m.start(), m.group(0)))
         tag = raw_tag.lower()
         is_void = is_self or tag in SELF_CLOSING_TAGS
         tag_end = offset + len(whole)
+        prev_tag_end = tag_end
 
         if is_close:
+            if open_tag_depth > 0:
+                open_tag_depth -= 1
             if tag == "p" and open_p_uppercase is not None:
                 p_off, p_whole, c_start = open_p_uppercase
                 inner_txt = re.sub(r"<[^>]+>", " ", masked[c_start:offset])
@@ -2117,12 +2840,43 @@ def _scan_extended_rules(
                 open_p_uppercase = None
             continue
 
+        if not is_void:
+            open_tag_depth += 1
+
+        # UI-23: placeholder image URLs inside tag attributes (strictly exempting <input>/<textarea> placeholder attrs)
+        attrs_for_url = _INPUT_PLACEHOLDER_ATTR_SPAN_RE.sub(lambda m: _space_mask(m.group(0)), attrs) if tag in ("input", "textarea") else attrs
+        attr_base_offset = offset + 1 + len(raw_tag)
+        for m in _PLACEHOLDER_IMG_URL_RE.finditer(attrs_for_url):
+            raw_hits.append(("UI-23", attr_base_offset + m.start(), m.group(0)))
+
         cls_tokens = _extract_classes(attrs, include_expr=True)
         cls_lower = [c.lower() for c in cls_tokens]
         inline_style = _extract_inline_style(attrs)
         inline_parsed = list(_parse_css_decls(_inline_style_chunks(inline_style))) if inline_style else []
+        jsx_style_m = _JSX_STYLE_ATTR_RE.search(attrs)
+        jsx_style = jsx_style_m.group(1) if jsx_style_m else ""
         role_val = (_extract_attr_value(attrs, "role") or "").strip().lower()
         is_heading_tag = tag in {"h1", "h2", "h3", "h4", "h5", "h6"}
+
+        # UI-21: track focus tokens & interactive hover controls in markup
+        if any(_TW_ANY_FOCUS_RE.match(c) for c in cls_tokens):
+            has_any_focus = True
+        is_interactive_elem = (
+            tag in _INTERACTIVE_TAGS
+            or role_val in _INTERACTIVE_ROLES
+            or bool(_HAS_TABINDEX_ATTR_RE.search(attrs))
+            or bool(_CLICK_HANDLER_ATTR_RE.search(attrs))
+        )
+        if is_interactive_elem:
+            for c in cls_lower:
+                if ":" not in c:
+                    interactive_markup_classes.add(c)
+            if any(_TW_HOVER_RE.match(c) for c in cls_tokens):
+                hover_candidates.append((offset, whole))
+
+        # UI-3: inline plain-CSS decorative blurred hero blob
+        if inline_parsed and _is_plain_css_blob(inline_parsed) is not None:
+            raw_hits.append(("UI-3", offset, whole))
 
         # UI-13: Sequential heading hierarchy skip (only after a prior heading appeared)
         if is_heading_tag:
@@ -2147,13 +2901,17 @@ def _scan_extended_rules(
             elif tag in {"section", "article", "main", "header", "footer", "nav", "ul", "ol", "table", "form"}:
                 prev_kicker_candidate = None
 
-        # UI-11: Gradient text (Tailwind or inline style)
-        has_tw_grad_text = any(_TW_BG_CLIP_TEXT_RE.match(c) for c in cls_tokens) and any(
-            _TW_GRADIENT_BG_RE.match(c) for c in cls_tokens
-        )
+        # UI-11: Gradient text (Tailwind, HTML inline style, or JSX style={{ WebkitBackgroundClip: "text" }})
+        has_tw_grad_bg = any(_TW_GRADIENT_BG_RE.match(c) for c in cls_tokens)
+        has_tw_grad_text = any(_TW_BG_CLIP_TEXT_RE.match(c) for c in cls_tokens) and has_tw_grad_bg
         has_inline_clip = any(p in ("background-clip", "-webkit-background-clip") and v == "text" for _, p, v, _ in inline_parsed)
         has_inline_grad = any(p in ("background", "background-image") and "gradient(" in v for _, p, v, _ in inline_parsed)
-        if has_tw_grad_text or (has_inline_clip and has_inline_grad):
+        has_jsx_grad_text = bool(
+            jsx_style
+            and _JSX_BG_CLIP_TEXT_RE.search(jsx_style)
+            and (_JSX_GRADIENT_BG_RE.search(jsx_style) or has_tw_grad_bg)
+        )
+        if has_tw_grad_text or (has_inline_clip and has_inline_grad) or has_jsx_grad_text:
             raw_hits.append(("UI-11", offset, whole))
 
         # UI-12: Side-stripe accent bar on rounded container (exempts blockquote & alert/status roles)
@@ -2222,6 +2980,101 @@ def _scan_extended_rules(
             for _, p, v, raw_decl in inline_parsed:
                 if "var(" not in v:
                     _check_css_decl_design_drift(p, v, raw_decl, offset, design_tokens, raw_hits)
+
+        # UI-20: Markup reveal element hidden at rest (bare opacity-0, inline opacity: 0, or JSX opacity: 0)
+        is_reveal_el = bool(_DATA_REVEAL_ATTR_RE.search(attrs)) or any(_TW_REVEAL_CLASS_RE.match(c) for c in cls_lower)
+        if (
+            is_reveal_el
+            and not _has_hidden_or_aria_hidden(attrs)
+            and role_val not in {"dialog", "alertdialog", "tooltip"}
+        ):
+            in_op_vals = [v for _, p, v, _ in inline_parsed if p == "opacity"]
+            has_inline_op0 = bool(in_op_vals and in_op_vals[-1] in ("0", "0.0", "0%"))
+            jsx_op_vals = [
+                (m_op.group(1) or m_op.group(2) or m_op.group(3) or "").strip().lower()
+                for m_op in (_JSX_OPACITY_RE.finditer(jsx_style) if jsx_style else ())
+            ]
+            has_jsx_op0 = bool(jsx_op_vals and jsx_op_vals[-1] in ("0", "0.0", "0%"))
+            if "opacity-0" in cls_lower or has_inline_op0 or has_jsx_op0:
+                raw_hits.append(("UI-20", offset, whole))
+
+        # UI-22: Inline / Tailwind arbitrary / JSX transition animating layout properties outside game mode
+        if effective_mode != "game":
+            ui22_hit = any(
+                p in ("transition", "transition-property") and _transition_animates_layout(v)
+                for _, p, v, _ in inline_parsed
+            ) or any(
+                (m_tr := _TW_ARB_TRANSITION_RE.match(c)) is not None
+                and _transition_animates_layout(m_tr.group(1).replace("_", " ").lower())
+                for c in cls_tokens
+            )
+            if not ui22_hit and jsx_style:
+                for jm in _JSX_TRANSITION_RE.finditer(jsx_style):
+                    jval = (jm.group(1) or jm.group(2) or jm.group(3) or "").lower()
+                    if _transition_animates_layout(jval):
+                        ui22_hit = True
+                        break
+            if ui22_hit:
+                raw_hits.append(("UI-22", offset, whole))
+
+        # UI-24: RTL physical horizontal Tailwind / inline CSS / JSX styles & positive cursive tracking
+        if has_rtl:
+            ui24_hit = any(_TW_RTL_PHYSICAL_RE.match(c) for c in cls_tokens)
+            if not ui24_hit and has_cursive_rtl:
+                ui24_hit = any(_is_tw_pos_tracking(c) for c in cls_tokens)
+            if not ui24_hit and inline_parsed:
+                for _, p, v, _ in inline_parsed:
+                    if (p in _RTL_PHYSICAL_SIDE_PROPS and v not in _RTL_ZERO_OR_NONE) or (
+                        p == "text-align" and v in ("left", "right")
+                    ) or (has_cursive_rtl and p == "letter-spacing" and _is_positive_css_length(v)):
+                        ui24_hit = True
+                        break
+            if not ui24_hit and jsx_style:
+                for jm in _JSX_RTL_SIDE_RE.finditer(jsx_style):
+                    jval = (jm.group(2) or jm.group(3) or jm.group(4) or "").strip().lower()
+                    if jval and jval not in _RTL_ZERO_OR_NONE:
+                        ui24_hit = True
+                        break
+                if not ui24_hit and _JSX_TEXT_ALIGN_RE.search(jsx_style):
+                    ui24_hit = True
+                if not ui24_hit and has_cursive_rtl:
+                    for jm in _JSX_LETTER_SPACING_RE.finditer(jsx_style):
+                        jstr = (jm.group(1) or jm.group(2) or "").strip().lower()
+                        jnum = jm.group(3)
+                        if jstr and _is_positive_css_length(jstr):
+                            ui24_hit = True
+                            break
+                        if jnum:
+                            try:
+                                fv = float(jnum)
+                                if math.isfinite(fv) and fv > 0.0:
+                                    ui24_hit = True
+                                    break
+                            except ValueError:
+                                pass
+            if ui24_hit:
+                raw_hits.append(("UI-24", offset, whole))
+
+    # UI-23: trailing rendered text after final tag
+    if prev_tag_end < len(masked):
+        tail_gap = masked[prev_tag_end:]
+        for m in _PLACEHOLDER_IMG_URL_RE.finditer(tail_gap):
+            raw_hits.append(("UI-23", prev_tag_end + m.start(), m.group(0)))
+        if (not is_strict_jsx) or open_tag_depth > 0:
+            for m in _PLACEHOLDER_COPY_RE.finditer(tail_gap):
+                raw_hits.append(("UI-23", prev_tag_end + m.start(), m.group(0)))
+
+    # Single-pass <style> evaluation (after DOM loop so interactive_markup_classes is populated)
+    for body_offset, clean_style in masked_styles:
+        if _css_block_scan_extended(
+            clean_style, body_offset, effective_mode, design_tokens, raw_hits,
+            has_rtl_context=has_rtl, has_cursive_rtl=has_cursive_rtl,
+            interactive_classes=interactive_markup_classes, hover_candidates=hover_candidates,
+        ):
+            has_any_focus = True
+    if hover_candidates and not has_any_focus:
+        for h_off, h_span in hover_candidates:
+            raw_hits.append(("UI-21", h_off, h_span))
 
 
 def _extract_classes(attrs: str, *, include_expr: bool = False) -> List[str]:
@@ -2343,8 +3196,13 @@ def scan_text(
     if mode not in MODES:
         raise ValueError(f"Unsupported mode: {mode}")
 
+    ext_mode = Path(path).suffix.lower() if path and path != "<stdin>" else ""
     if mode == "auto":
-        effective_mode = "game" if CANVAS_SIGNAL_RE.search(text) else "utility"
+        if ext_mode == ".css":
+            effective_mode = "utility"
+        else:
+            mode_probe = _mask_css_comments(_mask_html_comments_linear(text))
+            effective_mode = "game" if CANVAS_SIGNAL_RE.search(mode_probe) else "utility"
     else:
         effective_mode = mode
 
@@ -2425,15 +3283,8 @@ def scan_text(
 
             # Check UI-3 decorative blurred hero blob (absolute/fixed + rounded-full + blur* + chromatic bg)
             blob_classes = _extract_classes(attrs, include_expr=True)
-            if blob_classes:
-                cls_lower = [c.lower() for c in blob_classes]
-                if (
-                    any(c in _TW_BLOB_POS_TOKENS for c in cls_lower)
-                    and "rounded-full" in cls_lower
-                    and any(_TW_BLOB_BLUR_RE.match(c) for c in cls_lower)
-                    and any(_TW_BLOB_CHROMATIC_BG_RE.match(c) for c in cls_lower)
-                ):
-                    raw_hits.append(("UI-3", offset, whole))
+            if blob_classes and _is_tw_decorative_blob([c.lower() for c in blob_classes]):
+                raw_hits.append(("UI-3", offset, whole))
 
             # Record on parent's child list for UI-1 sibling symmetry check
             stack[-1].child_runs.append((card_sig, offset, whole))
@@ -2501,7 +3352,7 @@ def scan_text(
     # 5. UI-6..UI-10: Deterministic web accessibility rules (skipping comments and <script> blocks)
     _scan_a11y_rules(text, path, raw_hits)
 
-    # 6. UI-11..UI-19: Extended blocking & advisory structural/typography/design-system rules
+    # 6. UI-11..UI-24: Extended blocking & advisory structural/typography/RTL/resilience/design-system rules
     _scan_extended_rules(text, path, effective_mode, resolved_tokens, raw_hits)
 
     raw_hits.sort(key=lambda h: (h[1], RULE_ORDER[h[0]]))
@@ -2546,7 +3397,7 @@ def scan_text(
                 hay_l = f"{clean_span} {excerpt}".lower()
                 for entry in resolved_ignore_cfg.entries:
                     if entry.kind == "config-file":
-                        # ignoreFiles never blanket-suppresses blocking rules UI-1..UI-14
+                        # ignoreFiles never blanket-suppresses blocking rules (UI-1..UI-14, UI-20..UI-24)
                         if not spec.blocking and _matches_file_glob(entry.file_glob):
                             entry.used = True
                             suppressed = True

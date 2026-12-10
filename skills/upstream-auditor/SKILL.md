@@ -39,7 +39,7 @@ Refine the audit scope using targeted flags:
 * **Platform Only:** `/audit-upstream --platform`
   * Audits the Antigravity builtin environment (`builtin/skills`, `builtin/.checksum` covering bundled plugins/sidecars such as `builtin/plugins/swarm`) and lifecycle hooks.
 * **Proactive 72-Hour Watchdog & Instant Model/Platform Drift Hook (Two-Stage Trigger):**
-  * **Stage 1 (Deterministic `SessionStart` Detection):** The lightweight hook (`~/.gemini/config/skills/upstream-auditor/scripts/upstream_watcher.py` / `~/.gemini/config/skills/upstream-auditor/scripts/check_skills.sh`, installed under `~/.gemini/config/skills/upstream-auditor/scripts/` and registered on `SessionStart` with backward-compatible `PreInvocation` `invocationNum == 1` support) inspects active model family/version changes (`modelName` and `antigravity_state.pbtxt`), `builtin/skills` SHA-256 content hashes, `~/.gemini/antigravity/builtin/.checksum` (`builtin_bundle_checksum`, degrading cleanly when absent so plugin/sidecar updates under `builtin/plugins/` surface even when `builtin/skills` is unchanged), and local/builtin skill namespace collisions once per new conversation session with zero per-turn LLM overhead, and queries commit hashes and release tags for the 5 tracked repositories when 72 hours (3 days) have elapsed since the prior check.
+  * **Stage 1 (Deterministic `SessionStart` Detection):** The lightweight hook (`~/.gemini/config/skills/upstream-auditor/scripts/upstream_watcher.py` / `~/.gemini/config/skills/upstream-auditor/scripts/check_skills.sh`, installed under `~/.gemini/config/skills/upstream-auditor/scripts/` and registered on `SessionStart` with backward-compatible `PreInvocation` 0-based `invocationNum == 0` / legacy `1` tolerance) inspects active model family/version changes (`modelName` and `antigravity_state.pbtxt`), `builtin/skills` SHA-256 content hashes, `~/.gemini/antigravity/builtin/.checksum` (`builtin_bundle_checksum`, joining all validated `builtin:`/`contrib:` lines and degrading cleanly when absent so plugin/contrib/sidecar updates under `builtin/plugins/` or `builtin/contrib/` surface even when `builtin/skills` is unchanged), and local/builtin skill namespace collisions once per new conversation session with zero per-turn LLM overhead, and queries commit hashes and release tags for the 5 tracked repositories when 72 hours (3 days) have elapsed since the prior check.
   * **Stage 2 (First-Seen Operator Alert, `metadata.user_markdown`):** When a new unacknowledged drift signature is first detected (`first_time_seen`), the hook spawns a desktop notification (`plumb-guard notify send`) and displays a one-time operator-only notice in the UI (`systemMessage: ""` for the model, with the formatted `Upstream Notice:` banner in `metadata.user_markdown`) at session start. To avoid delaying the user's active task, full multi-stage analysis never runs automatically inside a task turn; the notice stays strictly operator-facing and never instructs the agent to repeat or copy maintenance notices into responses, task prompts, plans, next-step blocks, or `HANDOFF.md` (`GEMINI.md` Rule 5), pointing only the human operator to `/audit-upstream` (`--model`, `--platform`, `--skills`, or `--all`).
 
 ---
@@ -67,7 +67,7 @@ flowchart LR
      * `morluto/rea` (`track: "release"`) $\rightarrow$ `reverse-engineer-anything` (`plugins/rea` & `rea-agents` Model Context Protocol (MCP) server)
      * `erkamyaman/rust-anything` (`track: "release"`) $\rightarrow$ `rustify`, `rust-harden`
      * `erkamyaman/safe-anything` (`track: "release"`) $\rightarrow$ `audit` (`~/.gemini/config/skills/audit/references/security-review.md`), plus native Porter & Guard agent/MCP security alignment
-     * `erkamyaman/unslop-anything` (`track: "release"`) $\rightarrow$ `ui-refinery` (`~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py` `UI-3`/`UI-6`–`UI-10`, `~/.gemini/config/skills/ui-refinery/references/native-mobile.md`)
+     * `erkamyaman/unslop-anything` (`track: "release"`) $\rightarrow$ `ui-refinery` (`~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py` `UI-3`/`UI-6`–`UI-10`/`UI-20`–`UI-24`, `~/.gemini/config/skills/ui-refinery/references/harden.md`, `~/.gemini/config/skills/ui-refinery/references/native-mobile.md`)
      * `erkamyaman/rea-games` (`track: "release"`) $\rightarrow$ `renew`, `game-engineering`
    * Fetch diff between recorded `last_synced_commit` (SHA or release tag) and current remote HEAD or release tag.
 4. **Community Signal Scan (`--all`, via isolated `research` subagent):**
@@ -152,7 +152,7 @@ directly to read-only `~/.gemini/config/` or the Guard-protected runtime file `~
   },
   "builtin_skills_hash": "<computed_sha256>",
   "builtin_bundle_checksum": "<builtin_dot_checksum>",
-  "recorded_builtin_skills": ["agy-customizations", "antigravity_guide", "automation", "conversations", "generative_ui", "mcp-app-development", "migrate-agent-settings", "migrate-workflows", "native_swarm", "permissioned-github", "plugin", "run-workflow", "swarm_monitor", "swarm_narrator", "swarm_pane", "ui-plugin-navigation"],
+  "recorded_builtin_skills": ["agy-customizations", "antigravity_guide", "automation", "conversations", "generative_ui", "mcp-app-development", "migrate-agent-settings", "migrate-workflows", "native_swarm", "native_swarm_coordination", "permissioned-github", "plugin", "run-workflow", "swarm_monitor", "swarm_narrator", "swarm_pane", "ui-plugin-navigation"],
   "last_audit_timestamp": "<ISO_8601_timestamp>",
   "last_skills_audit_timestamp": "<ISO_8601_timestamp>",
   "skills_audit_interval_hours": 72,
@@ -162,14 +162,14 @@ directly to read-only `~/.gemini/config/` or the Guard-protected runtime file `~
       "repo": "morluto/rea",
       "branch": "main",
       "track": "release",
-      "last_synced_commit": "rea-agents-6.10.1",
+      "last_synced_commit": "rea-agents-7.1.0",
       "target_skills": ["reverse-engineer-anything"]
     },
     "rust-anything": {
       "repo": "erkamyaman/rust-anything",
       "branch": "main",
       "track": "release",
-      "last_synced_commit": "v5.1.1",
+      "last_synced_commit": "v5.3.0",
       "target_skills": ["rustify", "rust-harden"]
     }
   }

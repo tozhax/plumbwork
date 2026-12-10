@@ -471,10 +471,10 @@ class TestV325UiSlopAndSkillsSync(unittest.TestCase):
             self.assertIn(needle, sec_md)
 
         mobile_md = (REPO_ROOT / "skills" / "ui-refinery" / "references" / "native-mobile.md").read_text(encoding="utf-8")
-        self.assertRegex(mobile_md, r'AUDITED_SHA="3f34aa62182b95a10b159a290d43c0446d472a64"')
+        self.assertRegex(mobile_md, r'AUDITED_SHA="88363dd597b7b875f9baa6192c06d2603a890d2b"')
         for needle in (
             "skills/unslop-anything/scripts/detect.js",
-            "3f34aa62182b95a10b159a290d43c0446d472a64",
+            "88363dd597b7b875f9baa6192c06d2603a890d2b",
             "fixedSize",
             "hidesBackButton",
             "withClampedTextScaling",
@@ -520,10 +520,10 @@ class TestV325UpstreamLedgerHonestSync(unittest.TestCase):
         tracked = seed["tracked_repositories"]
         self.assertEqual(len(tracked), 5)
         expected_commits = {
-            "rea": "rea-agents-6.10.1",
-            "rust-anything": "v5.1.1",
+            "rea": "rea-agents-7.1.0",
+            "rust-anything": "v5.3.0",
             "safe-anything": "v1.2.1",
-            "unslop-anything": "v3.4.1",
+            "unslop-anything": "v3.5.0",
             "rea-games": "v1.2.1",
         }
         for key, expected_ref in expected_commits.items():

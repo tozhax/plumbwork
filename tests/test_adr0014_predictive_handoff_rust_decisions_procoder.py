@@ -1537,7 +1537,7 @@ class TestW3ProcoderArchivalAndAdr0014(unittest.TestCase):
         self.assertFalse((REPO_ROOT / "skills" / "procoder").exists(), "skills/procoder/ must be removed")
         skill_mds = sorted((REPO_ROOT / "skills").glob("*/SKILL.md"))
         skill_names = [p.parent.name for p in skill_mds]
-        self.assertEqual(len(skill_names), 19, f"Expected 19 top-level skills, got {len(skill_names)}: {skill_names}")
+        self.assertEqual(len(skill_names), 20, f"Expected 20 top-level skills, got {len(skill_names)}: {skill_names}")
         self.assertNotIn("procoder", skill_names)
 
         total_fm_bytes = 0
@@ -1567,7 +1567,7 @@ class TestW3ProcoderArchivalAndAdr0014(unittest.TestCase):
         self.assertEqual(find_directives(tmpl_text), [])
 
         manifest = ManifestEngine(harness_root=REPO_ROOT).build_manifest(deterministic=True)
-        self.assertEqual(len(manifest.skills), 19)
+        self.assertEqual(len(manifest.skills), 20)
         self.assertIn("procoder.SKILL.template.md", manifest.templates)
         for target, emitter in EMITTERS.items():
             with self.subTest(target=target):

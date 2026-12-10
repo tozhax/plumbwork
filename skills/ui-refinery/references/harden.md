@@ -18,6 +18,7 @@
 
 - **Text Expansion Budget (`+35%`):** Design buttons, tabs, nav links, and badges to tolerate `30%–40%` longer translations (German, Finnish, Turkish) without clipping, overlapping adjacent controls, or overflowing mobile viewports. Avoid fixed pixel widths on buttons and pills (`min-width` + padding instead).
 - **CSS Logical Properties:** Prefer `margin-inline`, `padding-inline`, `inset-inline-start`, `border-inline-start`, and `text-align: start` over hardcoded `left`/`right` offsets so `dir="rtl"` flips layout geometry automatically.
+- **Cursive RTL Script Integrity (`ar`, `fa`, `ur`):** Never apply positive `letter-spacing` to Arabic, Persian, or Urdu text (it disconnects joined cursive glyphs), and set `dir="rtl"` plus `lang` on the root rather than faking RTL via `text-align: right`.
 - **Selective Icon Mirroring:** Mirror directional progression icons (back/forward arrows, chevrons, text-alignment icons) under `[dir="rtl"]`; never mirror brand marks, checkmarks, media playback controls, clocks, or numbers.
 - **Locale-Safe Formatting:** Render dates, numbers, and currencies via `Intl.DateTimeFormat` and `Intl.NumberFormat` rather than hardcoded `MM/DD/YYYY` or `$` prefixes.
 
@@ -26,7 +27,8 @@
 - **Idempotent Submission:** Disable submit actions immediately while an async mutation is in flight, show an explicit loading label (`Saving...`), and re-enable cleanly on error so double-clicks cannot duplicate writes.
 - **Optimistic Rollback & Offline Honesty:** When applying optimistic UI updates, revert cleanly on failure and surface an actionable inline error naming what failed and how to retry (`R-27`).
 - **Boundary Counts:** Verify views at `0` items (honest empty state with next action), `1` item (no broken pluralization or stretched single card), and `1,000+` items (pagination, virtualization, or bounded scroll container).
-- **Layout Stability Under Slow Networks:** Reserve explicit `width`/`height` or `aspect-ratio` on media and async embeds (`R-40`), keep skeletons geometrically aligned with loaded content, and ensure no above-the-fold section stays stuck at `opacity: 0` waiting for scroll observers (`contentHiddenAtRest`).
+- **Layout Stability & Compositor-Only Motion:** Reserve explicit `width`/`height` or `aspect-ratio` on media and async embeds (`R-40`), animate `transform`/`opacity` rather than layout properties (`width`, `height`, `top`/`left`, `margin`, `padding`), and keep content visible at rest (gate scroll reveals under a script-applied class like `.js .reveal` or `@starting-style` so failed/late JS never ships a blank page).
+- **Interactive Wiring Preservation (Refinement / Overhaul):** Before restructuring an existing screen, inventory its links, routes, form fields, event handlers, and `id`/`data-testid` hooks; verify after edits that zero existing interactive wiring was silently dropped.
 
 ## 4. Browser Surfaces & High-Contrast Modes (`DESIGN.md` §6.3)
 

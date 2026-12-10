@@ -141,7 +141,7 @@ class TestBrowserQAAndExplorerIsolation(unittest.TestCase):
     def test_harness_browser_qa_and_explorer_isolation_section_contracts(self) -> None:
         agents_dir = REPO_ROOT / "agents"
         agent_files = sorted(p.name for p in agents_dir.glob("*.md"))
-        self.assertEqual(len(agent_files), 9)
+        self.assertEqual(len(agent_files), 10)
         for forbidden in ("browser.md", "browser-qa.md", "codebase-explorer.md"):
             self.assertNotIn(forbidden, agent_files)
 
@@ -178,7 +178,7 @@ class TestBrowserQAAndExplorerIsolation(unittest.TestCase):
 
         bqa_sec = _extract_section(orch_text, "### Adversarial Live-Browser QA Protocol")
         for token in (
-            "`9` read-only personas",
+            "`10` read-only personas",
             'invoke_subagent(TypeName="browser", Model="flash")',
             'Model: "inherit"',
             "~/.gemini/config/skills/ui-refinery/references/browser-qa.md",

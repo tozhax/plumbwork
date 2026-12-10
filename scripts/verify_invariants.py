@@ -158,12 +158,12 @@ def _advance_md_fence(
     return fence, False
 
 
-def is_test_path(rel_path: str) -> bool:
+def is_test_path(rel_path: str, *, workspace: Optional[Path] = None) -> bool:
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
     from guard.test_boundary import TestBoundaryGuard
 
-    return TestBoundaryGuard.is_test_path(rel_path)
+    return TestBoundaryGuard.is_test_path(rel_path, workspace=workspace)
 
 
 def _collect_git_diff_with_ref(base_ref: str = "", base_path: Optional[Path] = None) -> Tuple[Optional[str], str, List[str]]:
@@ -316,7 +316,7 @@ def check_diff_with_ref(base_ref: str = "", base_path: Optional[Path] = None) ->
             try:
                 text = raw_bytes.decode("utf-8")
             except UnicodeDecodeError:
-                if is_test_path(rel) or fpath.suffix.lower() in (*_C9_CODE_SUFFIXES, ".json", ".toml", ".svg"):
+                if is_test_path(rel, workspace=repo_dir) or fpath.suffix.lower() in (*_C9_CODE_SUFFIXES, ".json", ".toml", ".svg"):
                     unreadable_untracked.append(f"{rel}: invalid UTF-8 bytes in untracked in-scope file")
                 continue
             line_list = text.splitlines()
@@ -369,7 +369,7 @@ def check_diff_with_ref(base_ref: str = "", base_path: Optional[Path] = None) ->
         self_test = is_grader_self_test(current_file)
         is_new_file = current_file in file_is_new and current_file not in file_is_partial
         # 1. Test weakening check on test files
-        if is_test_path(current_file):
+        if is_test_path(current_file, workspace=repo_dir):
             added_body_t = line[1:] if line.startswith("+") and not line.startswith("+++") else ""
             if not (is_new_file and added_body_t and _NEW_FILE_CAPABILITY_SKIP_RE.search(added_body_t)):
                 for pat, desc in _COMPILED_DIFF_PATTERNS:
@@ -433,6 +433,7 @@ def scan_directory(base_path: Path) -> List[Tuple[str, str, str]]:
         sys.path.insert(0, str(REPO_ROOT))
     try:
         from guard.agy_hooks import _SCANNER_EXEMPT_SUFFIXES, validate_structured_content
+        from guard.test_boundary import TestBoundaryGuard
     except ImportError as imp_err:
         raise CheckUnavailable(f"required scanner guard.agy_hooks could not be imported: {imp_err}") from imp_err
     validate_fn = validate_structured_content
@@ -463,7 +464,7 @@ def scan_directory(base_path: Path) -> List[Tuple[str, str, str]]:
             content = raw_bytes.decode("utf-8", errors="ignore")
 
             rel_path = file_path.relative_to(base_path).as_posix()
-            is_test_file = is_test_path(rel_path)
+            is_test_file = is_test_path(rel_path, workspace=base_path)
             self_test = is_grader_self_test(rel_path)
             slop_patterns = () if self_test else _COMPILED_SLOP_PATTERNS
 
@@ -476,11 +477,16 @@ def scan_directory(base_path: Path) -> List[Tuple[str, str, str]]:
                     for issue in validate_fn(rel_path, strict_content):
                         violations.append((rel_path, file_path.name, issue))
 
+            is_scanner_exempt = (
+                TestBoundaryGuard.is_harness_non_test_path(rel_path, base_path)
+                if rel_path == "guard/test_boundary.py"
+                else (is_harness_checkout and rel_path in _SCANNER_EXEMPT_SUFFIXES)
+            )
             is_c9_candidate = (
                 not is_test_file
                 and not self_test
                 and file_path.suffix.lower() in _C9_CODE_SUFFIXES
-                and not (is_harness_checkout and rel_path in _SCANNER_EXEMPT_SUFFIXES)
+                and not is_scanner_exempt
             )
             check_slop = bool(slop_patterns and _ANY_SLOP_RE.search(content))
             check_test = bool(is_test_file and _ANY_TEST_LINE_RE.search(content))

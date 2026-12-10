@@ -73,6 +73,7 @@ for cand in (repo_candidate, os.path.join(data_root, "runtime"), "/usr/lib/plumb
 from guard.upstream import (
     BUILTIN_CHECKSUM_RE,
     compute_seed_digest as seed_digest,
+    normalize_builtin_bundle_checksum,
     read_builtin_bundle_checksum_checked,
     reconcile_state_with_seed,
     short_checksum,
@@ -271,7 +272,13 @@ if updates_found:
 
 current_bundle_cs, bundle_cs_err = read_builtin_bundle_checksum_checked()
 raw_rec_bundle = state.get("builtin_bundle_checksum")
-recorded_bundle_cs = raw_rec_bundle.strip() if isinstance(raw_rec_bundle, str) else ""
+recorded_bundle_cs = ""
+if raw_rec_bundle is not None and not isinstance(raw_rec_bundle, str):
+    errors_found.append(("builtin_bundle_checksum", "Invalid non-string builtin_bundle_checksum in upstream state"))
+elif isinstance(raw_rec_bundle, str) and raw_rec_bundle.strip():
+    recorded_bundle_cs = normalize_builtin_bundle_checksum(raw_rec_bundle)
+    if not recorded_bundle_cs:
+        errors_found.append(("builtin_bundle_checksum", "Malformed builtin_bundle_checksum in upstream state"))
 bundle_drift = False
 if bundle_cs_err:
     errors_found.append(("builtin/.checksum", bundle_cs_err))

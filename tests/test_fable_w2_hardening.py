@@ -40,7 +40,7 @@ class TestFableW2AgentsAndPorter(unittest.TestCase):
         from scripts.meta_audit import MetaAuditEngine
 
         agents = sorted((REPO_ROOT / "agents").glob("*.md"))
-        self.assertEqual(len(agents), 9)
+        self.assertEqual(len(agents), 10)
         for path in agents:
             raw = path.read_text(encoding="utf-8")
             meta, body = parse_frontmatter(raw)

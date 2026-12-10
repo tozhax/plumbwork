@@ -36,6 +36,7 @@ KNOWN_BUILTIN_SKILLS: Tuple[str, ...] = (
     "migrate-agent-settings",
     "migrate-workflows",
     "native_swarm",
+    "native_swarm_coordination",
     "permissioned-github",
     "plugin",
     "run-workflow",
@@ -44,15 +45,30 @@ KNOWN_BUILTIN_SKILLS: Tuple[str, ...] = (
     "swarm_pane",
     "ui-plugin-navigation",
 )
-DEFAULT_BUILTIN_BUNDLE_CHECKSUM = "builtin:8efc2e35ba0dd2fa8189db3baeb10d6487ffdd6c32ef55f400cc8d950eabaa8b"
+DEFAULT_BUILTIN_BUNDLE_CHECKSUM = (
+    "builtin:b073bc1b8e3cd687267d8642b54de9908d84e7cfa94f01acd7631731b5b7c973,"
+    "contrib:f60cbedd453502d7324e2f5832e7ea010b30d021a75b2f13989f2a125c06dccd"
+)
 DEFAULT_KNOWN_PLACEHOLDER_MODELS: Dict[str, str] = {
     "MODEL_PLACEHOLDER_M535": "Gemini 4 Neon (XHigh)",
     "MODEL_PLACEHOLDER_M427": "Gemini 4 Carbon (High)",
 }
 MAX_COMPACTION_CEILING = 100_000_000
-BUILTIN_CHECKSUM_RE = re.compile(r"^(?:[A-Za-z0-9._-]{1,32}:)?[0-9a-fA-F]{16,128}$")
-_ANSI_ESC_RE = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?]*[ -/]*[@-~]|[@-Z\\-_])")
-_CTRL_BIDI_RE = re.compile(r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
+_SINGLE_CHECKSUM_PAT = r"(?:[A-Za-z0-9._-]{1,32}:)?[0-9a-fA-F]{16,128}"
+_SINGLE_BUILTIN_CHECKSUM_RE = re.compile(rf"^{_SINGLE_CHECKSUM_PAT}$")
+BUILTIN_CHECKSUM_RE = re.compile(
+    rf"^{_SINGLE_CHECKSUM_PAT}(?:,{_SINGLE_CHECKSUM_PAT}){{0,15}}$"
+)
+_ANSI_ESC_RE = re.compile(
+    r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|"
+    r"(?:\x1b\[|\x9b)[0-9;?]*[ -/]*[@-~]|"
+    r"\x1b[@-Z\\-_]"
+)
+_CTRL_BIDI_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]"
+)
+_MAX_SHORT_CHECKSUM_PARTS = 16
+_MAX_SHORT_CHECKSUM_CHARS = 256
 DEFAULT_MODEL_COMPACTION_CEILINGS: Dict[str, int] = {
     "gemini-4-neon-xhigh": 512_000,
     "gemini-4-carbon-high": 512_000,
@@ -76,27 +92,96 @@ def _sanitize_checksum_display(value: Any) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def normalize_builtin_bundle_checksum(raw: Any) -> str:
+    """
+    Validates and canonicalizes a single- or multi-entry `builtin_bundle_checksum` string.
+    Returns `""` for non-strings, empty input, >16 entries, malformed entries, or duplicate
+    entries/prefixes; otherwise returns comma-joined entries sorted with `builtin:` first.
+    """
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip(" \t")
+    if not text:
+        return ""
+    raw_parts = text.split(",")
+    if len(raw_parts) > 16:
+        return ""
+    entries: List[str] = []
+    seen_entries: set[str] = set()
+    seen_prefixes: set[str] = set()
+    for part in raw_parts:
+        val = part.strip(" \t")
+        if not _SINGLE_BUILTIN_CHECKSUM_RE.fullmatch(val):
+            return ""
+        if val in seen_entries:
+            return ""
+        prefix = val.split(":", 1)[0] if ":" in val else ""
+        if prefix in seen_prefixes:
+            return ""
+        seen_entries.add(val)
+        seen_prefixes.add(prefix)
+        entries.append(val)
+    canonical = sorted(entries, key=lambda e: (0 if e.startswith("builtin:") else 1, e))
+    return ",".join(canonical)
+
+
 def short_checksum(value: Any, *, peer: Any = "") -> str:
     text = _sanitize_checksum_display(value)
     peer_text = _sanitize_checksum_display(peer)
     if not text:
         return ""
-    if ":" in text:
-        prefix, rest = text.split(":", 1)
-        safe_pre = prefix[:32]
-        safe_full = f"{safe_pre}:{rest}"
-        cand = f"{safe_pre}:{rest[:12]}" if len(rest) > 12 else safe_full
-        if peer_text and peer_text != text and ":" in peer_text:
-            p_pre, p_rest = peer_text.split(":", 1)
-            p_safe_pre = p_pre[:32]
-            peer_cand = f"{p_safe_pre}:{p_rest[:12]}" if len(p_rest) > 12 else f"{p_safe_pre}:{p_rest}"
-            if cand == peer_cand:
-                return safe_full[:48]
-        return cand
-    cand = text[:12] if len(text) > 12 else text
-    if peer_text and peer_text != text and peer_text[:12] == cand:
-        return text[:48]
-    return cand
+    if "," in text or "," in peer_text:
+        parts = [p.strip() for p in text.split(",") if p.strip()][:_MAX_SHORT_CHECKSUM_PARTS]
+        if not parts:
+            return text[:48]
+        peer_parts = (
+            [p.strip() for p in peer_text.split(",") if p.strip()][:_MAX_SHORT_CHECKSUM_PARTS]
+            if peer_text
+            else []
+        )
+    else:
+        parts = [text]
+        peer_parts = [peer_text] if peer_text else []
+
+    peer_by_pre: Dict[str, List[str]] = {}
+    for pp in peer_parts:
+        p_pre = pp.split(":", 1)[0] if ":" in pp else ""
+        peer_by_pre.setdefault(p_pre, []).append(pp)
+
+    shortened: List[str] = []
+    for idx, part in enumerate(parts):
+        if ":" in part:
+            prefix, rest = part.split(":", 1)
+            safe_pre = prefix[:32]
+            safe_full = f"{safe_pre}:{rest}"
+            cand = f"{safe_pre}:{rest[:12]}" if len(rest) > 12 else safe_full
+            candidates = peer_by_pre.get(prefix, [])
+            if not candidates and idx < len(peer_parts):
+                candidates = [peer_parts[idx]]
+            collides = False
+            for peer_part in candidates:
+                if peer_part and peer_part != part and ":" in peer_part:
+                    p_pre, p_rest = peer_part.split(":", 1)
+                    p_safe_pre = p_pre[:32]
+                    peer_cand = f"{p_safe_pre}:{p_rest[:12]}" if len(p_rest) > 12 else f"{p_safe_pre}:{p_rest}"
+                    if cand == peer_cand:
+                        collides = True
+                        break
+            shortened.append(safe_full[:48] if collides else cand)
+        else:
+            cand = part[:12] if len(part) > 12 else part
+            candidates = peer_by_pre.get("", [])
+            if not candidates and idx < len(peer_parts):
+                candidates = [peer_parts[idx]]
+            collides = any(
+                peer_part and peer_part != part and ":" not in peer_part and peer_part[:12] == cand
+                for peer_part in candidates
+            )
+            shortened.append(part[:48] if collides else cand)
+    result = ",".join(shortened)
+    if len(result) > _MAX_SHORT_CHECKSUM_CHARS:
+        return result[: _MAX_SHORT_CHECKSUM_CHARS - 3] + "..."
+    return result
 
 
 def _clean_compaction_ceilings(raw: Any) -> Dict[str, int]:
@@ -164,19 +249,38 @@ def read_builtin_bundle_checksum_checked(builtin_dir: Optional[Path] = None) -> 
         return "", f"Cannot inspect builtin/.checksum ({cs_path}): {exc}"
     try:
         with fh:
-            raw_bytes = fh.read(257)
+            raw_bytes = fh.read(1025)
     except OSError as exc:
         return "", f"Cannot read builtin/.checksum ({cs_path}): {exc}"
-    if len(raw_bytes) > 256:
-        return "", f"Oversized builtin/.checksum (>256 bytes): {cs_path}"
-    raw = raw_bytes.decode("utf-8", errors="replace")
-    for line in raw.splitlines():
-        val = line.strip()
-        if val:
-            if not BUILTIN_CHECKSUM_RE.fullmatch(val):
-                return "", f"Malformed builtin/.checksum content in {cs_path}"
-            return val, None
-    return "", f"Empty builtin/.checksum file: {cs_path}"
+    if len(raw_bytes) > 1024:
+        return "", f"Oversized builtin/.checksum (>1024 bytes): {cs_path}"
+    try:
+        raw = raw_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return "", f"Non-UTF-8 builtin/.checksum content in {cs_path}"
+    entries: List[str] = []
+    seen_entries: set[str] = set()
+    seen_prefixes: set[str] = set()
+    for line in raw.replace("\r\n", "\n").split("\n"):
+        val = line.strip(" \t")
+        if not val:
+            continue
+        if not _SINGLE_BUILTIN_CHECKSUM_RE.fullmatch(val):
+            return "", f"Malformed builtin/.checksum content in {cs_path}"
+        if len(entries) >= 16:
+            return "", f"Too many entries in builtin/.checksum (>16): {cs_path}"
+        if val in seen_entries:
+            return "", f"Duplicate entry in builtin/.checksum: {cs_path}"
+        prefix = val.split(":", 1)[0] if ":" in val else ""
+        if prefix in seen_prefixes:
+            return "", f"Duplicate prefix in builtin/.checksum: {cs_path}"
+        seen_entries.add(val)
+        seen_prefixes.add(prefix)
+        entries.append(val)
+    if not entries:
+        return "", f"Empty builtin/.checksum file: {cs_path}"
+    canonical = sorted(entries, key=lambda e: (0 if e.startswith("builtin:") else 1, e))
+    return ",".join(canonical), None
 
 
 def read_builtin_bundle_checksum(builtin_dir: Optional[Path] = None) -> str:
@@ -305,23 +409,22 @@ def reconcile_state_with_seed(state: Dict[str, Any], seed: Dict[str, Any]) -> Tu
     seed_newer_than_audit = state_ts is None or (seed_ts is not None and seed_ts > state_ts)
 
     # Builtin skill & bundle baselines: respect a newer operator --ack unless the shipped seed itself changed afterwards.
+    raw_state_bundle_cs = state.get("builtin_bundle_checksum")
+    state_bundle_schema_ok = raw_state_bundle_cs is None or (
+        isinstance(raw_state_bundle_cs, str)
+        and (not raw_state_bundle_cs.strip() or bool(normalize_builtin_bundle_checksum(raw_state_bundle_cs)))
+    )
+    clean_seed_bundle_cs = normalize_builtin_bundle_checksum(seed.get("builtin_bundle_checksum"))
     if seed_changed or (not has_prev_digest and seed_newer_than_ack):
         for k in ("builtin_skills_hash", "recorded_builtin_skills"):
             if k in seed and state.get(k) != seed.get(k):
                 state[k] = copy.deepcopy(seed[k])
                 changed = True
-        raw_seed_bundle_cs = seed.get("builtin_bundle_checksum")
-        if isinstance(raw_seed_bundle_cs, str):
-            clean_bundle_cs = raw_seed_bundle_cs.strip()
-            if clean_bundle_cs and BUILTIN_CHECKSUM_RE.fullmatch(clean_bundle_cs) and state.get("builtin_bundle_checksum") != clean_bundle_cs:
-                state["builtin_bundle_checksum"] = clean_bundle_cs
-                changed = True
-    elif (
-        isinstance(seed.get("builtin_bundle_checksum"), str)
-        and BUILTIN_CHECKSUM_RE.fullmatch(seed["builtin_bundle_checksum"].strip())
-        and "builtin_bundle_checksum" not in state
-    ):
-        state["builtin_bundle_checksum"] = seed["builtin_bundle_checksum"].strip()
+        if clean_seed_bundle_cs and state_bundle_schema_ok and state.get("builtin_bundle_checksum") != clean_seed_bundle_cs:
+            state["builtin_bundle_checksum"] = clean_seed_bundle_cs
+            changed = True
+    elif clean_seed_bundle_cs and "builtin_bundle_checksum" not in state:
+        state["builtin_bundle_checksum"] = clean_seed_bundle_cs
         changed = True
 
     # Model & environment baselines: never let an earlier/unrelated ack lock out a newer seed audit.
@@ -477,7 +580,18 @@ def reconcile_state_with_seed(state: Dict[str, Any], seed: Dict[str, Any]) -> Tu
     mcc_schema_ok = state.get("model_compaction_ceilings") is None or isinstance(
         state.get("model_compaction_ceilings"), dict
     )
-    if tracked_schema_ok and kpm_schema_ok and mcc_schema_ok and state.get("_reconciled_seed_digest") != seed_digest:
+    raw_final_bundle_cs = state.get("builtin_bundle_checksum")
+    bundle_cs_schema_ok = raw_final_bundle_cs is None or (
+        isinstance(raw_final_bundle_cs, str)
+        and (not raw_final_bundle_cs.strip() or bool(normalize_builtin_bundle_checksum(raw_final_bundle_cs)))
+    )
+    if (
+        tracked_schema_ok
+        and kpm_schema_ok
+        and mcc_schema_ok
+        and bundle_cs_schema_ok
+        and state.get("_reconciled_seed_digest") != seed_digest
+    ):
         state["_reconciled_seed_digest"] = seed_digest
         changed = True
 
@@ -643,14 +757,14 @@ class UpstreamAuditorBridge:
                     "repo": "morluto/rea",
                     "branch": "main",
                     "track": "release",
-                    "last_synced_commit": "rea-agents-6.10.1",
+                    "last_synced_commit": "rea-agents-7.1.0",
                     "target_skills": ["reverse-engineer-anything"],
                 },
                 "rust-anything": {
                     "repo": "erkamyaman/rust-anything",
                     "branch": "main",
                     "track": "release",
-                    "last_synced_commit": "v5.1.1",
+                    "last_synced_commit": "v5.3.0",
                     "target_skills": ["rustify", "rust-harden"],
                 },
                 "safe-anything": {
@@ -666,7 +780,7 @@ class UpstreamAuditorBridge:
                     "repo": "erkamyaman/unslop-anything",
                     "branch": "main",
                     "track": "release",
-                    "last_synced_commit": "v3.4.1",
+                    "last_synced_commit": "v3.5.0",
                     "target_skills": [
                         "ui-refinery",
                     ],
@@ -918,10 +1032,15 @@ class UpstreamAuditorBridge:
                 f"Upstream state field 'model_compaction_ceilings' in {self.state_file} contains invalid or out-of-range entries."
             )
         raw_rec_bundle = state.get("builtin_bundle_checksum")
+        recorded_bundle_cs = ""
         if raw_rec_bundle is not None and not isinstance(raw_rec_bundle, str):
             schema_mismatch = True
             warnings.append(f"Upstream state field 'builtin_bundle_checksum' in {self.state_file} is not a string.")
-        recorded_bundle_cs = raw_rec_bundle.strip() if isinstance(raw_rec_bundle, str) else ""
+        elif isinstance(raw_rec_bundle, str) and raw_rec_bundle.strip():
+            recorded_bundle_cs = normalize_builtin_bundle_checksum(raw_rec_bundle)
+            if not recorded_bundle_cs:
+                schema_mismatch = True
+                warnings.append(f"Upstream state field 'builtin_bundle_checksum' in {self.state_file} is malformed.")
         current_bundle_cs, bundle_cs_err = read_builtin_bundle_checksum_checked()
         if bundle_cs_err:
             warnings.append(f"Antigravity builtin/.checksum error: {bundle_cs_err}")
@@ -1080,7 +1199,8 @@ class UpstreamAuditorBridge:
         current_bundle_cs, bundle_cs_err = read_builtin_bundle_checksum_checked(builtin_dir)
         if bundle_cs_err:
             return False, f"Could not verify builtin/.checksum: {bundle_cs_err}"
-        recorded_bundle_cs = str(state.get("builtin_bundle_checksum", "") or "").strip()
+        raw_rec_bundle = state.get("builtin_bundle_checksum")
+        recorded_bundle_cs = normalize_builtin_bundle_checksum(raw_rec_bundle) if isinstance(raw_rec_bundle, str) else ""
         if recorded_bundle_cs and current_bundle_cs and current_bundle_cs != recorded_bundle_cs:
             reasons.append(
                 f"Delta detected in Antigravity builtin bundle (builtin/.checksum: "

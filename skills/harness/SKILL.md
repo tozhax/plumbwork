@@ -29,12 +29,13 @@ Classify every task into one operational tier before writing code:
   * *Auditors (Targeted):* Dispatch `spec-consistency-auditor` on formal specs, ADRs, state machines, or safety cores.
   * *Auditors (Boundaries):* Dispatch `security-boundary-verifier` (authz/silent security bypasses) and `silent-failure-hunter` (general swallowed errors) on auth, crypto, storage, or financial seams.
   * *Auditors (Contracts & Scope):* Dispatch `contract-change-auditor` on public schema/API shifts, `test-adequacy-auditor` on caller/data shifts, and `simplicity-auditor` on new helpers or `> +150` net lines.
+  * *Auditors (Games):* Dispatch `game-visual-auditor` on game loop, scene, shader, or visual-render changes with `game_capture.py` Contact Sheet + telemetry.
 * **Tier 3 (High-Volume / Architectural Refactoring):**
-  * *Scope:* >8 files, cross-system architectural migrations, schema redesigns, or authentication protocol overhauls.
-  * *Procedure:* Run all Tier 2 gates plus `deep-grill` and an ADR (`~/.gemini/config/skills/harness/references/adr.md`).
+  * *Scope:* >8 files (pure game content/asset/tuning batches with `game_content_only=true` remain Tier 2), cross-system architectural migrations, schema redesigns, or authentication protocol overhauls.
+  * *Procedure:* Run all Tier 2 gates plus `deep-grill` (or `game-director` for games) and an ADR (`~/.gemini/config/skills/harness/references/adr.md`).
   * *Verification:* Run `plumb-guard code-map audit-bundle` and dispatch the selective Tier-3 matrix:
     3 core (`test-adequacy-auditor`, `simplicity-auditor`, `silent-failure-hunter`) plus conditional lenses
-    (`contract-change-auditor`, `security-boundary-verifier`, `spec-consistency-auditor`, `meta-auditor`).
+    (`contract-change-auditor`, `security-boundary-verifier`, `spec-consistency-auditor`, `meta-auditor`, `game-visual-auditor`).
   * *Multi-Window & Opt-In:* Use `~/.gemini/config/skills/harness/references/marathon.md`, `native_swarm` (§5.F), or opt-in `~/.gemini/config/templates/procoder.SKILL.template.md`.
 * **Vertical Slices & Target Verification:**
   * Deliver narrow, end-to-end demoable slices within one context window.
@@ -49,7 +50,8 @@ Classify every task into one operational tier before writing code:
   * *Intra-Rust & greenfield:* `rust-harden` (`~/.gemini/config/skills/rust-harden/SKILL.md`).
   * *Poka-yoke types/states:* `~/.gemini/config/skills/harness/references/mistake-proofing.md` (`/mistake-proofing`).
   * *Seam-first tests:* `~/.gemini/config/skills/harness/references/test-design.md` (`/test-design`).
-  * *Fixed-timestep games:* `game-engineering` (`~/.gemini/config/skills/game-engineering/SKILL.md`) + `DESIGN.md` (`MODE: GAME & INTERACTIVE`).
+  * *Game pre-production:* `game-director` (`~/.gemini/config/skills/game-director/SKILL.md`) -> `GAME_SPEC.md`.
+  * *Fixed-timestep games:* `game-engineering` (`~/.gemini/config/skills/game-engineering/SKILL.md`) + `DESIGN.md` (`MODE: GAME & INTERACTIVE`) + `game-visual-auditor`.
   * *Audio/video/image pipeline:* `media-studio` (`~/.gemini/config/skills/media-studio/SKILL.md`).
 * **Multi-Skill Orchestration Recipes:**
   * Compose skills sequentially; never apply `refactoring` or `sweetspot` while a parity port or fault diagnosis fails.
@@ -232,7 +234,7 @@ Full contracts, role specs, and swarm mechanics: [references/multi-agent-orchest
 ### C. Subagent Roles
 
 * Core build & security roles: Primary Actor, `build-error-resolver`, `silent-failure-hunter`, `security-boundary-verifier`, and `research`.
-* Core spec, contract & scope roles: `spec-consistency-auditor`, `test-adequacy-auditor`, `contract-change-auditor`, `simplicity-auditor`, and `meta-auditor`.
+* Core spec, contract & scope roles: `spec-consistency-auditor`, `test-adequacy-auditor`, `contract-change-auditor`, `simplicity-auditor`, `meta-auditor`, and `game-visual-auditor`.
 * Full role charters: [references/multi-agent-orchestration.md](./references/multi-agent-orchestration.md) §3.
 
 ### D. Staged Artifact Passing & Partial Stage Re-Execution

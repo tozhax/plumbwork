@@ -13,6 +13,7 @@ Act as a relentless, senior technical interviewer. Prevent premature coding, amb
 ## Core Rules & Interviewing Discipline
 
 ### 0. Who the Interview Is For
+* **Game or interactive-simulation pre-production:** Route directly to `~/.gemini/config/skills/game-director/SKILL.md` (`GAME_SPEC.md`) instead of running SaaS auth, payment, and database-migration lenses.
 * **The user explicitly asked for `/deep-grill`:** run the full interactive interview below.
 * **The user is not a developer** (e.g., promoting a `vibecoder` prototype into a production system): ask in product language (`~/.gemini/config/skills/harness/SKILL.md` §6): what they will see and what it costs them, offering 2–3 options with one marked `(Recommended)`; the underlying technical implementation choice is yours to make.
 * **Triggered automatically because a change is Tier 3:** ask the user ONLY what `~/.gemini/config/skills/harness/SKILL.md` §4.E permits (decisions that are hard to undo, alter a public interface, or cannot be answered from any repository source). Answer every other question yourself from the codebase, documentation, `MISTAKES.md`, and `docs/adr/`, record each self-answered item under **Decisions Made** with its `file:line` source, and let the user review or override it. Asking zero questions when the repository already settles every technical branch is a valid outcome.
