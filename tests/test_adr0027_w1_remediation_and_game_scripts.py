@@ -8,7 +8,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import stat
@@ -18,7 +20,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -700,26 +702,36 @@ class TestADR0027W1GodotMovieAndSceneLinter(unittest.TestCase):
         # Displayless Linux without xvfb-run -> exit 2 blocked
         env_nodisp = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
         env_nodisp["PATH"] = ""
-        p_blk = subprocess.run(
-            [
-                sys.executable,
-                str(CAPTURE_SCRIPT),
-                "capture-godot",
-                "--godot-bin",
-                str(stub),
-                "--project",
-                str(proj),
-                "--out-dir",
-                str(self.tmp / "movie_blk"),
-                "--mode",
-                "movie",
-                "--json",
-            ],
-            env=env_nodisp,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        blk_argv = [
+            "capture-godot",
+            "--godot-bin",
+            str(stub),
+            "--project",
+            str(proj),
+            "--out-dir",
+            str(self.tmp / "movie_blk"),
+            "--mode",
+            "movie",
+            "--json",
+        ]
+        if sys.platform.startswith("linux"):
+            p_blk = subprocess.run(
+                [sys.executable, str(CAPTURE_SCRIPT), *blk_argv],
+                env=env_nodisp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        else:
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            with (
+                mock.patch.object(sys, "platform", "linux"),
+                mock.patch.dict(os.environ, env_nodisp, clear=True),
+                contextlib.redirect_stdout(out_buf),
+                contextlib.redirect_stderr(err_buf),
+            ):
+                rc_blk = gc.main(blk_argv)
+            p_blk = types.SimpleNamespace(returncode=rc_blk, stdout=out_buf.getvalue(), stderr=err_buf.getvalue())
         self.assertEqual(p_blk.returncode, 2, p_blk.stdout + p_blk.stderr)
         self.assertTrue(json.loads(p_blk.stdout)["blocked"])
 
@@ -1440,10 +1452,34 @@ class TestADR0027Tier3AuditRemediationRegressions(unittest.TestCase):
         xvfb_stub.chmod(0o700)
         env_nodisp = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
         env_nodisp["PATH"] = str(safe_bin)
-        subprocess.run(
-            [sys.executable, str(CAPTURE_SCRIPT), "capture-godot", "--godot-bin", str(stub_noop), "--project", str(proj), "--out-dir", str(self.tmp / "out_xvfb"), "--mode", "movie", "--json"],
-            env=env_nodisp, capture_output=True, text=True, check=False,
-        )
+        xvfb_argv = [
+            "capture-godot",
+            "--godot-bin",
+            str(stub_noop),
+            "--project",
+            str(proj),
+            "--out-dir",
+            str(self.tmp / "out_xvfb"),
+            "--mode",
+            "movie",
+            "--json",
+        ]
+        if sys.platform.startswith("linux"):
+            subprocess.run(
+                [sys.executable, str(CAPTURE_SCRIPT), *xvfb_argv],
+                env=env_nodisp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        else:
+            with (
+                mock.patch.object(sys, "platform", "linux"),
+                mock.patch.dict(os.environ, env_nodisp, clear=True),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                gc.main(xvfb_argv)
         xv_args = xvfb_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(xv_args[:3], ["-a", "--", str(stub_noop)])
 
