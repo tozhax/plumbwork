@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,14 @@ assert _cus_spec and _cus_spec.loader
 cus = importlib.util.module_from_spec(_cus_spec)
 sys.modules["_v332_check_ui_slop"] = cus
 _cus_spec.loader.exec_module(cus)
+
+
+def _bash_exe() -> str:
+    if os.name == "nt":
+        for cand in (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files\Git\usr\bin\bash.exe"):
+            if os.path.isfile(cand):
+                return cand
+    return shutil.which("bash") or "bash"
 
 
 def _rule_ids(text: str, *, path: str = "index.html", mode: str = "auto", use_ignores: bool = True) -> set[str]:
@@ -581,21 +590,45 @@ class TestAC4PlatformHooksAndSwarm(unittest.TestCase):
             **os.environ,
             **self.env,
             "UPSTREAM_STATE_FILE": str(sh_state_file),
-            "PYTHONPATH": str(shim_dir) + os.pathsep + str(REPO_ROOT),
+            "PYTHONPATH": str(shim_dir),
         }
         self.checksum_file.write_text(f"{b_hash}\n{c1_hash}\n", encoding="utf-8")
-        ok_proc = subprocess.run(["bash", str(CHECK_SKILLS_SH)], env=sub_env, capture_output=True, text=True, timeout=15)
+        ok_proc = subprocess.run(
+            [_bash_exe(), str(CHECK_SKILLS_SH)],
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+        )
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
         self.assertIn("[OK]", ok_proc.stdout)
 
         self.checksum_file.write_text(f"{b_hash}\n{c2_hash}\n", encoding="utf-8")
-        drift_proc = subprocess.run(["bash", str(CHECK_SKILLS_SH)], env=sub_env, capture_output=True, text=True, timeout=15)
+        drift_proc = subprocess.run(
+            [_bash_exe(), str(CHECK_SKILLS_SH)],
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+        )
         self.assertEqual(drift_proc.returncode, 0, drift_proc.stderr)
         self.assertIn("[ALERT]", drift_proc.stdout)
         self.assertIn("111111111111bbbb", drift_proc.stdout)
 
         self.checksum_file.write_text(f"{b_hash}\n\x1b[31mbad-line\n", encoding="utf-8")
-        bad_proc = subprocess.run(["bash", str(CHECK_SKILLS_SH)], env=sub_env, capture_output=True, text=True, timeout=15)
+        bad_proc = subprocess.run(
+            [_bash_exe(), str(CHECK_SKILLS_SH)],
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+        )
         self.assertNotEqual(bad_proc.returncode, 0)
         self.assertIn("builtin/.checksum", bad_proc.stderr)
 
