@@ -78,7 +78,8 @@ Minimize interactive friction without weakening safety or test boundaries:
 * **Explicit Autonomous Mode (`--auto` / Zero-Interrupt Directive):**
   * Applies only to the active task or marathon window; apply Reversible-First defaults to local choices.
   * Batch upfront Class-2 ambiguities into one `ask_question` round (`<= 4` questions; numbered text with `2-3` options if absent).
-  * Mid-run Class-2 blockers still pause (`[!] BLOCKED`); autonomous mode never relaxes Layer A `force_ask`/`deny`, `GEMINI.md` Rules 9/12, or maintainer Rule 17.
+  * Mid-run Class-2 blockers and un-triaged remediation-tier-3 Pre-Seal audit tables (§5.E) still pause; autonomous
+    mode never relaxes Layer A `force_ask`/`deny`, `GEMINI.md` Rules 9/12, or maintainer Rule 17.
 
 ### The Efficiency Ladder & Helper Reuse Threshold (`GEMINI.md` Rule 18)
 
@@ -248,7 +249,10 @@ Full contracts, role specs, and swarm mechanics: [references/multi-agent-orchest
 ### E. Verification of Subagent & External Review Findings (Mutual Falsification)
 
 * Treat every static finding as a hypothesis until verified at `file:line` against callers and upstream guards (`plumb-guard code-map callers`/`flow`/`trace`).
-* Attempt empirical reproduction on every `CRITICAL`/`HIGH` finding and record an explicit verdict (`CONFIRMED`, `REFUTED` with proof, or `OPEN`).
+* Attempt empirical reproduction on `CRITICAL`/`HIGH` findings and record explicit verdicts (`CONFIRMED`/`REFUTED`/`OPEN`).
+* Apply the **Stratified Remediation Matrix** (`references/multi-agent-orchestration.md` §4): auto-fix `CRITICAL`/`HIGH`
+  and `MEDIUM [FACT]` defects; present deferred `MEDIUM` trade-offs/`[OPEN QUESTION]`, `LOW`, and actionable
+  `INFO [OPEN QUESTION]` in a numbered pre-seal table (never silently drop); leave observational `INFO` 1-line only.
 * Request authorization before any fix mutating tests or governance (`GEMINI.md` Rules 9 & 12).
 * Full procedure: [references/multi-agent-orchestration.md](./references/multi-agent-orchestration.md) §4.
 

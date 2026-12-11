@@ -17,6 +17,10 @@ Replace vague "make it feel better" tweaks with measurable, tick-based mechanics
   * *Anticipation, Hit-Flash & Knockback:* `2–3` frame wind-up or muzzle flash, `2–4` frame bright silhouette flash on damaged entity, directional knockback impulse, and `80–140 ms` volume-preserving squash-stretch (`scaleX * scaleY ≈ 1.0`).
   * *Trauma-Based Camera Shake:* Maintain scalar `trauma ∈ [0, 1]`, decay linearly per tick, compute `shake = trauma² * maxOffset * cosmeticNoise()`, and clamp amplitude to `0` (retaining brief visual flash/knockback) whenever `prefers-reduced-motion: reduce` or the in-game reduced-motion toggle is enabled.
 * **Audio Micro-Variation:** Apply `±5%` pitch and `±1.5 dB` gain randomization using the **isolated cosmetic RNG stream** so rapid shots/footsteps stay organic without breaking gameplay replay determinism.
+* **Quantified Feel-Trace Measurement Checks:** Record a deterministic headless tick trace (`y(t)`, `vx(t)`, `grounded(t)`) from `stepTick` and assert numerical feel metrics directly against `GAME_SPEC.md` envelopes before human playtest:
+  * *Jump Height in Tiles:* `jump_tiles = (y_ground - min(y)) / TILE_SIZE` stays within declared `[min_tiles, max_tiles]` (e.g., `2.5–3.5` tiles).
+  * *Time-to-Apex in Seconds:* `time_to_apex_s = apex_tick * FIXED_DT` stays within declared feel bounds (e.g., `0.28–0.45 s` for crisp arcade platformers; longer values flag floaty moon-gravity).
+  * *Descent-to-Ascent Ratio & Recovery:* Verify gravity asymmetry (`t_fall <= t_rise` on snappy platformers) and landing/dash recovery ticks stay strictly bounded.
 
 ---
 
@@ -31,12 +35,18 @@ Literal pixel/stat assertions (`assert jumpPeakPx == 124.3`, `assert enemyHp == 
 
 ---
 
-## 3. Level Solvability & Reachability Verification
+## 3. Level Solvability, Reachability & 5 Universal Playability Probes
 
-Never ship hand-authored or procedurally generated levels verified only by eye. Add a deterministic graph probe to your headless test suite for every static level and `>= 50` seeded procedural maps:
+Never ship hand-authored or procedurally generated levels verified only by eye. Add deterministic graph and playability probes to your headless test suite for every static level and `>= 50` seeded procedural maps:
 
 * **Grid / Tile / Platformer Reachability:** Run BFS/A* from `spawn` to every required `goal`/`key`/`exit` using the player's actual movement/jump envelope from `GAME_SPEC.md` (`maxJumpHeight`, `maxHorizontalGap`, `playerWidth`, `playerHeight`). Fail the test if any goal is unreachable or any spawn overlaps solid geometry (`0` stuck spawns).
 * **Arena / Navigation Softlock Guard:** Verify no combat arena traps entities in zero-exit pockets, all required pickups sit inside walkable bounds, and boss/wave doors unlock cleanly once clear conditions are met.
+* **5 Universal Playability Probes (Genre-Agnostic Headless Suite):**
+  1. **Score / Progression Reachability:** An active bot or scripted input achieves non-zero score or stage progress within bounded ticks (catches unhooked objectives or unwinnable openings).
+  2. **Idle-Loss Threat:** Providing zero player input loses health/lives or triggers defeat within bounded ticks whenever hazards or timers exist (catches cosmetic-only enemies or broken damage triggers).
+  3. **Zero-Input Win Impossibility:** Providing zero inputs across a full run NEVER triggers victory or stage-clear (catches auto-win bugs).
+  4. **Fast-vs-Delayed Bot Separation:** A low-latency bot (`0–2` tick reaction delay) reliably outlasts or outscores a delayed bot (`12–20` tick reaction delay) across seeded runs (proves player timing meaningfully affects outcomes).
+  5. **No Silent Deadlock:** Gameplay never stalls past the stalemate window with unchanged score, HP, position, and active hazards without reaching a legal terminal state (`gameover`/`victory`).
 
 ---
 

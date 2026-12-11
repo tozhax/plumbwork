@@ -782,8 +782,9 @@ def render_plugin_readme(spec: PluginSpec, version: str) -> str:
     if spec.name == "game-engineering":
         lines.append(
             "4. Optional live visual capture (`./skills/game-engineering/scripts/game_capture.py capture-web` / "
-            "`capture-godot`) requires Python `playwright` + Chromium or a local `godot4` binary installed explicitly "
-            "in your environment (never auto-installed); `evaluate`, `compose`, and `check_game_hygiene.py` run on pure stdlib."
+            "`capture-godot`) requires Python `playwright` + Chromium or a local `godot4` binary (plus `xvfb-run` on "
+            "displayless Linux for `--mode movie`) installed explicitly in your environment (never auto-installed); "
+            "`evaluate`, `compose`, and `check_game_hygiene.py` run on pure stdlib."
         )
     license_clause = (
         f"Licensed under the MIT License (see [LICENSE](./LICENSE) and "

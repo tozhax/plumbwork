@@ -12,6 +12,7 @@ Rule families:
   GAME-5  Unclamped frame accumulator           (accumulator += dt without local upper delta clamp)                   [blocking]
   GAME-6  Save/replay schemaVersion missing     (save/replay persistence without schemaVersion / schema_version)      [advisory]
   GAME-7  Raw programmer-art RGB/CMY primaries  (#FF0000/#00FF00/#0000FF/Color.red in native/JS scripts)              [advisory]
+  GAME-8  Godot .tscn/.tres scene integrity     (duplicate resource IDs, dangling ExtResource/SubResource, bad res://)[blocking]
 
 Usage:
   python3 skills/game-engineering/scripts/check_game_hygiene.py PATH [PATH ...]
@@ -63,7 +64,8 @@ SKIP_DIRS: FrozenSet[str] = frozenset({
 })
 
 WEB_EXTENSIONS: FrozenSet[str] = frozenset({".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".html", ".htm"})
-GODOT_EXTENSIONS: FrozenSet[str] = frozenset({".gd", ".gdshader"})
+GODOT_EXTENSIONS: FrozenSet[str] = frozenset({".gd", ".gdshader", ".tscn", ".tres"})
+GODOT_SCENE_EXTENSIONS: FrozenSet[str] = frozenset({".tscn", ".tres"})
 UNITY_EXTENSIONS: FrozenSet[str] = frozenset({".cs", ".hlsl", ".shader"})
 BEVY_NATIVE_EXTENSIONS: FrozenSet[str] = frozenset({".rs", ".cpp", ".cc", ".hpp", ".h", ".wgsl", ".glsl", ".vert", ".frag"})
 
@@ -134,6 +136,13 @@ RULES: Dict[str, RuleSpec] = {
         False,
         "Raw uncalibrated RGB/CMY programmer-art primary color in game script",
         "Use cohesive named palette tokens from `GAME_SPEC.md` / `DESIGN.md` rather than raw `#FF0000`/`#00FF00`/`#0000FF` or `Color.red`.",
+    ),
+    "GAME-8": RuleSpec(
+        "GAME-8",
+        "high",
+        True,
+        "Broken Godot .tscn/.tres scene or resource reference (duplicate ID, dangling ExtResource/SubResource, or invalid res:// path)",
+        "Ensure every [ext_resource] and [sub_resource] declares a unique id, every ExtResource/SubResource matches a declared id, and every ext_resource path uses a valid in-project res:// file.",
     ),
 }
 
@@ -229,6 +238,51 @@ _RAW_ENGINE_PRIMARY_RE = re.compile(
 _DEBUG_DRAW_CONTEXT_RE = re.compile(r"(?:debug|hitbox|collider|gizmo|wireframe|\baabb\b|overlay|bounds)", re.IGNORECASE)
 
 _COMMENT_LINE_RE = re.compile(r"^\s*(?://|#|/\*|\*)")
+
+# GAME-8: Godot .tscn / .tres structural resource integrity (strictly linear O(N) patterns)
+_GODOT_ATTR_ID_RE = re.compile(r'(?<![A-Za-z0-9_])id=(?:"([^"]+)"|(\d+))')
+_GODOT_ATTR_PATH_RE = re.compile(r'(?<![A-Za-z0-9_])path="([^"]*)"')
+_GODOT_EXT_REF_RE = re.compile(r'\bExtResource\(\s*(?:"([^"]*)"|(\d+)|())\s*\)')
+_GODOT_SUB_REF_RE = re.compile(r'\bSubResource\(\s*(?:"([^"]*)"|(\d+)|())\s*\)')
+
+
+def _parse_godot_resource_header(raw_line: str) -> Optional[Tuple[str, str]]:
+    """Linear O(N) quote-aware parser for `[ext_resource ...]` / `[sub_resource ...]` headers (handles `]` in quotes & trailing `;` comments)."""
+    s = raw_line.lstrip()
+    if s.startswith("[ext_resource"):
+        kind = "ext_resource"
+        pos = len("[ext_resource")
+    elif s.startswith("[sub_resource"):
+        kind = "sub_resource"
+        pos = len("[sub_resource")
+    else:
+        return None
+    if pos >= len(s) or not (s[pos].isspace() or s[pos] == "]"):
+        return None
+    in_quote = False
+    escaped = False
+    close_idx = -1
+    for i in range(pos, len(s)):
+        ch = s[i]
+        if in_quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quote = False
+        else:
+            if ch == '"':
+                in_quote = True
+            elif ch == "]":
+                close_idx = i
+                break
+    if close_idx == -1:
+        return None
+    tail = s[close_idx + 1 :].lstrip()
+    if tail and not tail.startswith(";"):
+        return None
+    return kind, s[pos:close_idx]
 
 
 def _decode_source_bytes(raw: bytes) -> Tuple[Optional[str], Optional[str]]:
@@ -630,6 +684,230 @@ def _extract_manifest_asset_entries(obj: Any) -> Tuple[List[str], List[str]]:
     return paths, invalid
 
 
+def _find_godot_project_root(
+    file_path: Path,
+    base_root: Path,
+    explicit_root: Optional[Path] = None,
+    *,
+    stop_at: Optional[Path] = None,
+) -> Path:
+    """Resolves Godot project root from explicit `--root` or nearest symlink-safe ancestor containing `project.godot`."""
+    if explicit_root is not None:
+        return _lexical_abs(explicit_root)
+    stop_abs = _lexical_abs(stop_at) if stop_at is not None else None
+    cur = _lexical_abs(file_path).parent
+    for _ in range(32):
+        try:
+            if cur.is_symlink():
+                break
+            marker = cur / "project.godot"
+            try:
+                mst = os.lstat(str(marker))
+                if not stat.S_ISLNK(mst.st_mode) and stat.S_ISREG(mst.st_mode):
+                    return cur
+            except FileNotFoundError:
+                pass
+        except OSError:
+            break
+        if stop_abs is not None and cur == stop_abs:
+            break
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return _lexical_abs(base_root)
+
+
+def scan_godot_scene_text(
+    text: str,
+    rel_path: str,
+    project_root: Optional[Path] = None,
+) -> List[Finding]:
+    """Two-pass linear O(N) Godot `.tscn`/`.tres` integrity checker (`GAME-8`, structural/non-ignorable)."""
+    findings: List[Finding] = []
+    lines = text.splitlines()
+    ext_ids: Set[str] = set()
+    sub_ids: Set[str] = set()
+    header_lines: Set[int] = set()
+    root_abs = _lexical_abs(project_root) if project_root is not None else None
+
+    # Pass 1: Collect declared [ext_resource] and [sub_resource] IDs and validate ext_resource paths
+    for idx0, raw_line in enumerate(lines):
+        lineno = idx0 + 1
+        hdr = _parse_godot_resource_header(raw_line)
+        if hdr is not None and hdr[0] == "ext_resource":
+            header_lines.add(idx0)
+            attrs = hdr[1]
+            m_id = _GODOT_ATTR_ID_RE.search(attrs)
+            if m_id:
+                res_id = m_id.group(1) if m_id.group(1) is not None else m_id.group(2)
+                if res_id in ext_ids:
+                    _add_finding(
+                        findings,
+                        "GAME-8",
+                        rel_path,
+                        lineno,
+                        raw_line,
+                        f"Duplicate `[ext_resource]` id `{res_id}` in Godot scene/resource.",
+                    )
+                else:
+                    ext_ids.add(res_id)
+            else:
+                _add_finding(
+                    findings,
+                    "GAME-8",
+                    rel_path,
+                    lineno,
+                    raw_line,
+                    "`[ext_resource]` header is missing an `id` attribute.",
+                )
+
+            m_path = _GODOT_ATTR_PATH_RE.search(attrs)
+            if not m_path:
+                _add_finding(
+                    findings,
+                    "GAME-8",
+                    rel_path,
+                    lineno,
+                    raw_line,
+                    "`[ext_resource]` header is missing a `path` attribute.",
+                )
+            else:
+                raw_res_path = m_path.group(1)
+                if "\x00" in raw_res_path or not raw_res_path.startswith("res://"):
+                    _add_finding(
+                        findings,
+                        "GAME-8",
+                        rel_path,
+                        lineno,
+                        raw_line,
+                        f"Non-`res://` or invalid `[ext_resource]` path rejected: `{raw_res_path}`.",
+                    )
+                else:
+                    raw_inner = raw_res_path[len("res://") :].replace("\\", "/")
+                    inner = raw_inner
+                    if (
+                        not inner
+                        or inner != inner.strip()
+                        or inner.startswith(("/", "~"))
+                        or re.match(r"^[A-Za-z]:", inner)
+                        or "://" in inner
+                    ):
+                        _add_finding(
+                            findings,
+                            "GAME-8",
+                            rel_path,
+                            lineno,
+                            raw_line,
+                            f"Malformed `res://` path in `[ext_resource]`: `{raw_res_path}`.",
+                        )
+                    else:
+                        parts = [p for p in inner.split("/") if p and p != "."]
+                        if not parts or any(p == ".." for p in parts):
+                            _add_finding(
+                                findings,
+                                "GAME-8",
+                                rel_path,
+                                lineno,
+                                raw_line,
+                                f"Path traversal in `[ext_resource]` `res://` path rejected: `{raw_res_path}`.",
+                            )
+                        elif root_abs is not None:
+                            target = root_abs.joinpath(*parts)
+                            try:
+                                is_sym = _has_symlink_ancestor(root_abs, target)
+                            except OSError as exc:
+                                _add_finding(
+                                    findings,
+                                    "GAME-8",
+                                    rel_path,
+                                    lineno,
+                                    raw_line,
+                                    f"Missing or unreadable `[ext_resource]` target `{raw_res_path}` ({exc}).",
+                                )
+                                continue
+                            if is_sym:
+                                _add_finding(
+                                    findings,
+                                    "GAME-8",
+                                    rel_path,
+                                    lineno,
+                                    raw_line,
+                                    f"`[ext_resource]` path `{raw_res_path}` traverses a symlink or escapes project root.",
+                                )
+                            else:
+                                ok_file, err_detail = _verify_regular_file_dirfd(root_abs, parts)
+                                if not ok_file:
+                                    _add_finding(
+                                        findings,
+                                        "GAME-8",
+                                        rel_path,
+                                        lineno,
+                                        raw_line,
+                                        f"Missing or unreadable `[ext_resource]` target `{raw_res_path}` ({err_detail}).",
+                                    )
+            continue
+
+        if hdr is not None and hdr[0] == "sub_resource":
+            header_lines.add(idx0)
+            attrs = hdr[1]
+            m_id = _GODOT_ATTR_ID_RE.search(attrs)
+            if m_id:
+                res_id = m_id.group(1) if m_id.group(1) is not None else m_id.group(2)
+                if res_id in sub_ids:
+                    _add_finding(
+                        findings,
+                        "GAME-8",
+                        rel_path,
+                        lineno,
+                        raw_line,
+                        f"Duplicate `[sub_resource]` id `{res_id}` in Godot scene/resource.",
+                    )
+                else:
+                    sub_ids.add(res_id)
+            else:
+                _add_finding(
+                    findings,
+                    "GAME-8",
+                    rel_path,
+                    lineno,
+                    raw_line,
+                    "`[sub_resource]` header is missing an `id` attribute.",
+                )
+
+    # Pass 2: Validate every ExtResource(...) and SubResource(...) reference against declared IDs
+    for idx0, raw_line in enumerate(lines):
+        if idx0 in header_lines:
+            continue
+        stripped = raw_line.lstrip()
+        if not stripped or stripped.startswith(";"):
+            continue
+        lineno = idx0 + 1
+        for m_ref in _GODOT_EXT_REF_RE.finditer(raw_line):
+            ref_id = m_ref.group(1) if m_ref.group(1) is not None else (m_ref.group(2) if m_ref.group(2) is not None else "")
+            if not ref_id or ref_id not in ext_ids:
+                _add_finding(
+                    findings,
+                    "GAME-8",
+                    rel_path,
+                    lineno,
+                    raw_line,
+                    f"Dangling `ExtResource({ref_id!r})` references undeclared `[ext_resource]` id.",
+                )
+        for m_ref in _GODOT_SUB_REF_RE.finditer(raw_line):
+            ref_id = m_ref.group(1) if m_ref.group(1) is not None else (m_ref.group(2) if m_ref.group(2) is not None else "")
+            if not ref_id or ref_id not in sub_ids:
+                _add_finding(
+                    findings,
+                    "GAME-8",
+                    rel_path,
+                    lineno,
+                    raw_line,
+                    f"Dangling `SubResource({ref_id!r})` references undeclared `[sub_resource]` id.",
+                )
+
+    return findings
+
+
 def _derive_manifest_root(manifest_path: Path, explicit_root: Optional[Path] = None) -> Path:
     if explicit_root is not None:
         return _lexical_abs(explicit_root)
@@ -836,12 +1114,12 @@ def _collect_target_files(
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="check_game_hygiene.py",
-        description="Deterministic multi-engine game hygiene scanner (GAME-1..GAME-7).",
+        description="Deterministic multi-engine game hygiene scanner (GAME-1..GAME-8).",
     )
     p.add_argument("paths", nargs="*", type=Path, help="Files or directories to scan (optional when --manifest is supplied).")
     p.add_argument("--profile", choices=PROFILES, default="auto", help="Engine profile filter (default: auto).")
     p.add_argument("--manifest", type=Path, default=None, help="Explicit path to assets/manifest.json.")
-    p.add_argument("--root", type=Path, default=None, help="Optional project root used for manifest confinement.")
+    p.add_argument("--root", type=Path, default=None, help="Optional project root used for manifest and Godot `res://` confinement.")
     p.add_argument("--strict", action="store_true", help="Treat advisory findings (GAME-3/6/7) as blocking (exit 1).")
     p.add_argument("--no-ignores", action="store_true", help="Ignore inline `game-hygiene-ignore` directives.")
     p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
@@ -867,10 +1145,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     all_findings: List[Finding] = []
     read_errors: List[str] = []
 
+    file_targets = {_lexical_abs(p) for p in args.paths}
     for fp, prof, base_root in files:
         text, err = _read_regular_text_nofollow(fp)
         if err is not None or text is None:
             read_errors.append(f"{fp}: {err}")
+            continue
+        if fp.suffix.lower() in GODOT_SCENE_EXTENSIONS:
+            try:
+                stop_bound = None if fp in file_targets else base_root
+                gd_root = _find_godot_project_root(fp, base_root, args.root, stop_at=stop_bound)
+                try:
+                    rel = fp.relative_to(gd_root).as_posix()
+                except ValueError:
+                    rel = fp.name
+                all_findings.extend(scan_godot_scene_text(text, rel, gd_root))
+            except OSError as exc:
+                read_errors.append(f"{fp}: {exc}")
             continue
         try:
             rel = fp.relative_to(base_root).as_posix()

@@ -74,7 +74,7 @@ class TestADR0025W3GovernancePluginsAndPorter(unittest.TestCase):
         self.assertIn("game-director", gemini_text)
         self.assertIn("pure game content/asset/tuning batches", gemini_text)
 
-        self.assertEqual(guard.__version__, "3.3.3")
+        self.assertEqual(guard.__version__, "3.4.0")
         self.assertLessEqual(len((REPO_ROOT / "guard" / "agy_hooks.py").read_bytes()), 32768)
         self.assertEqual(hook_common._PLUGIN_SKILL_TO_PACK, PLUGIN_SKILL_TO_PACK)
 

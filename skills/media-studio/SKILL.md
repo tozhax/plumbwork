@@ -85,6 +85,7 @@ When repairing noisy, clipped, uneven, or off-spec audio, apply filters in this 
      * Web / Streaming / Social Video (YouTube, Spotify, Reels): `-14.0 LUFS`, True Peak `<= -1.0 dBTP`
      * Podcast / Voiceover / Dialogue: `-16.0 LUFS`, True Peak `<= -1.5 dBTP`
      * Broadcast Television (`EBU R128` / `ITU-R BS.1770`): `-23.0 LUFS`, True Peak `<= -1.5 dBTP`
+     * Game Audio Mix (`Sony ASWG-R001`): `-24.0 LUFS` desktop/console, `-18.0 LUFS` mobile (`±2.0 LU`, `<= -1.0 dBTP`; recorded mix; music stems below SFX bus)
 6. **Short Game Sound Effects (`< 0.5 s`), Engine `.ogg` & Seamless Audio Loops (`~/.gemini/config/skills/game-engineering/SKILL.md`):**
    * ITU-R BS.1770 gated `loudnorm` / `ebur128` requires a `400 ms` integration window, so on ultra-short UI clicks, footsteps, or impact impulses `loudnorm` emits `input_i: "-inf"` and `ebur128` can report `-70.0 LUFS` or unstable readings even for loud transients (`check --game-sfx` uses a conservative `< 0.5 s` safety cutoff to bypass `MEDIA-4`).
    * Pass `--game-sfx` (or explicit `--peak-db -1.0`) to `python3 "$MEDIA_QC" master-audio <in> <out> --game-sfx` for linear peak normalization (on lossy `.ogg`, `.opus`, `.webm`, `.mp3`, `.aac`, `.m4a` targets, default peak target clamps to `min(target_tp - 0.6, -1.6) dBFS` to protect against inter-sample codec overshoot unless `--peak-db` is pinned), `--ogg-codec vorbis` when targeting game engines expecting Ogg Vorbis, and `--trim-loop` to snap seamless ambience/music loops onto matched rising zero-crossings (`--check-loop` verifies zero splice clicks).
@@ -188,8 +189,9 @@ python3 "$MEDIA_QC" master-audio <input_file> <output_file> \
 # 7. Game Audio / Sprite QC (when co-loaded with game-engineering)
 python3 "$MEDIA_QC" check <short_sfx.wav> --game-sfx --json
 python3 "$MEDIA_QC" master-audio <raw_sfx.wav> <sfx.ogg> --ogg-codec vorbis --game-sfx
-python3 "$MEDIA_QC" check <music_loop.ogg> --target-lufs -14.0 --check-loop --json
-python3 "$MEDIA_QC" master-audio <raw_loop.wav> <loop.ogg> --ogg-codec vorbis --target-lufs -14.0 --trim-loop
+python3 "$MEDIA_QC" check <gameplay_mix.wav> --target-lufs -24.0 --lufs-tolerance 2.0 --json  # desktop (-18.0 mobile)
+python3 "$MEDIA_QC" check <music_loop.ogg> --target-lufs -26.0 --lufs-tolerance 2.0 --check-loop --json
+python3 "$MEDIA_QC" master-audio <raw_loop.wav> <loop.ogg> --ogg-codec vorbis --target-lufs -26.0 --trim-loop
 python3 "$MEDIA_QC" check <sprite_or_atlas.png> --pixel-art --sprite-atlas --tile-size 32x32 --require-pot
 python3 "$MEDIA_QC" compare <sprite_1x.png> <sprite_4x.png> --pixel-art
 

@@ -147,6 +147,8 @@ Lens: [Formal Specification | Application Code | Contract] · Standard: [Axioms 
 | 03 | MEDIUM | [OPEN QUESTION]| Vagueness | `specs/api.md:L15` | "High-volume requests" is unverifiable. | Define QPS threshold (e.g. 500 req/s). |
 ```
 
+*Post-audit handoff:* `/audit` stays strictly read-only (§1); in subsequent remediation (`harness` §5.E), surface `[OPEN QUESTION]` and deferred `MEDIUM`/`LOW` items cleanly before sealing.
+
 ---
 
 ## 7. Subagent Orchestration & Zero-Reasoning Dispatch
