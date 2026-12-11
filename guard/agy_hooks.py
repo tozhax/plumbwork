@@ -139,7 +139,7 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         '_find_harness_repo_root', '_format_force_ask_reason', '_governance_roots', '_handle_pre_tool_use_core',
         '_has_linked_git_file', '_infer_effort_from_model_label', '_inspect_workflow_script',
         '_is_model_placeholder', '_is_path_strictly_within_dir', '_is_plugin_governance_path',
-        '_is_pro_orchestrator_slug', '_is_runtime_config_subdir', '_normalize_effort_value',
+        '_is_pro_orchestrator_slug', '_is_readonly_subagent', '_is_runtime_config_subdir', '_normalize_effort_value',
         '_normalize_model_slug', '_normalize_shell_paths', '_payload_cwd',
         '_record_flight_pre_write', '_seed_placeholder_diagnostic', '_state_root_candidates',
         '_targets_customization_structure', '_targets_governance_dir', '_text_targets_customization',

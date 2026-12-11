@@ -49,7 +49,7 @@ class TestFableW2AgentsAndPorter(unittest.TestCase):
                 self.assertIs(meta.get("subagent"), True, meta)
                 self.assertIs(meta.get("inheritMcp"), False, meta)
                 self.assertEqual(meta.get("access"), "read-only", meta)
-                expected_tools = ["read_file", "search_web"] if path.stem == "research" else ["read_file"]
+                expected_tools = ["read_file", "search_web"] if path.stem == "doc-research" else ["read_file"]
                 self.assertEqual(meta.get("tools"), expected_tools, meta)
                 self.assertIn("Shared Baseline:", body)
                 self.assertNotIn("## Prompt Defense Baseline", body)
@@ -508,7 +508,7 @@ class TestFableW2ConstitutionAndRule17Scoping(unittest.TestCase):
             "fail-open",
             "build-plugins",
             "rules/plumbwork-constitution.md",
-            "agents/research.md",
+            "agents/doc-research.md",
             "plumb-guard unlock",
             "--no-verify",
         ):
@@ -720,7 +720,7 @@ class TestFableW4AuditRegressionsW2(unittest.TestCase):
         manifest = ManifestEngine(REPO_ROOT).build_manifest()
         c_out = self.tmp / "claude_out"
         ClaudeEmitter().emit(manifest, c_out)
-        res_meta, _ = parse_frontmatter((c_out / ".claude" / "agents" / "research.md").read_text(encoding="utf-8"))
+        res_meta, _ = parse_frontmatter((c_out / ".claude" / "agents" / "doc-research.md").read_text(encoding="utf-8"))
         self.assertEqual(res_meta.get("tools"), "Read, Grep, Glob, WebFetch, WebSearch")
 
         cur_out = self.tmp / "cursor_out"

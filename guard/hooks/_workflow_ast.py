@@ -38,6 +38,7 @@ from .pre_tool_use import (
     _extract_mcp_target_paths,
     _extract_write_targets,
     _is_readonly_open_call,
+    _is_readonly_subagent,
     _mask_quoted_operators,
     _parse_file_uri,
     _targets_customization_structure,
@@ -2572,8 +2573,13 @@ def _inspect_workflow_script(
                     if has_dynamic_kw:
                         ctrl_keys = (
                             "action", "op", "subaction", "channel_action", "operation",
-                            "model", "Model", "TypeName", "type_name", "Recipient", "recipient",
-                            "channel", "name", "members", "workers", "member", "worker",
+                            "model", "Model", "TypeName", "typeName", "type_name", "subagent_type",
+                            "Recipient", "recipient", "channel", "Name", "name",
+                            "members", "workers", "member", "worker",
+                            "EnableWriteTools", "enableWriteTools", "enable_write_tools",
+                            "EnableMCPTools", "enableMCPTools", "enable_mcp_tools",
+                            "EnableSubagentTools", "enableSubagentTools", "enable_subagent_tools",
+                            "IsDaemon", "isDaemon", "is_daemon",
                         )
                         resolved_ctrl: Dict[str, List[str]] = {}
                         for ck in ctrl_keys:
@@ -3173,12 +3179,16 @@ def _inspect_workflow_script(
             if is_dyn:
                 prompt_has_dynamic = True
 
-        parent_cust_eval = _evaluate_customization_model_and_effort(payload) if agent_type != "research" else None
+        wf_workspaces = _workspaces_from_payload(payload)
+        is_ro_research = agent_type in ("research", "doc-research") and _is_readonly_subagent(
+            agent_type, wf_workspaces
+        )
+        parent_cust_eval = _evaluate_customization_model_and_effort(payload) if not is_ro_research else None
         parent_model_fails_cust = parent_cust_eval is not None
         agent_fails_cust_gate = (
             model_dynamic
             or model_tier in ("flash", "flash_lite")
-            or (agent_type != "research" and model_tier not in ("", "none", "inherit"))
+            or (not is_ro_research and model_tier not in ("", "none", "inherit"))
             or parent_model_fails_cust
         )
 
@@ -3188,7 +3198,6 @@ def _inspect_workflow_script(
             if agent_fails_cust_gate:
                 haystacks.extend(all_literals)
 
-        wf_workspaces = _workspaces_from_payload(payload)
         ws_ctx = eff_cwd if eff_cwd is not None else workspace
         combined_prompt = " ".join(haystacks)
         targets_cust = (
@@ -3207,7 +3216,7 @@ def _inspect_workflow_script(
                 )
             )
         )
-        if targets_cust and agent_type != "research":
+        if targets_cust and not is_ro_research:
             if model_dynamic:
                 return (
                     {

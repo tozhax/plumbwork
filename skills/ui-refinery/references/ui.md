@@ -47,7 +47,7 @@
 
 - **Tell:** grid squares, blueprint lines, graph paper, dot grids, or thin repeating lines behind content.
 - **Why:** it is a default way to make a flat page feel "technical" without doing any real work. It reads as texture without intent.
-- **Fix:** use texture or pattern only when it genuinely supports the product's identity, with the reason written down (R-07). A real identity motif (core Part 3) beats a stock grid every time.
+- **Fix:** use texture or pattern only when it genuinely supports the product's identity, with the reason written down (R-07). A real identity motif ([rules-and-liveliness.md](./rules-and-liveliness.md) §4) beats a stock grid every time.
 
 ### Dark Mode Default for No Reason
 
@@ -65,13 +65,13 @@
 
 - **Tell:** one accent color on buttons, icons, badges, links, lines, backgrounds, and glows at once.
 - **Why:** the accent stops being an accent the moment it is everywhere. It becomes just another color, and the design loses its focal point.
-- **Fix:** the accent belongs at the key moment only (one deliberate accent, core Part 3). Zero accents is sterile; an accent everywhere is slop. Choose the one or two places it matters.
+- **Fix:** the accent belongs at the key moment only (one deliberate accent, core Liveliness Toolkit / [rules-and-liveliness.md](./rules-and-liveliness.md) §4). Zero accents is sterile; an accent everywhere is slop. Choose the one or two places it matters.
 
 ### Sterile Default & Nested Boxification (`UI-2`)
 
 - **Tell:** flat white or dark-zinc canvas where every single logical group is wrapped in a `border + rounded + bg-card` container, often nesting bordered sub-cards inside bordered parent cards, with a compressed `14px–20px` type scale and system font everywhere.
 - **Why:** this is the second-order AI tell created when an agent strips purple gradients and replaces them with an endless sequence of bordered boxes. When every group is a box, nothing has hierarchy.
-- **Fix:** select the Domain Archetype Mode from `DESIGN.md` §2.1 (`MODE: UTILITY`, `MODE: EDITORIAL`, or `MODE: GAME & INTERACTIVE`) and enforce the **Anti-Boxification** rule (core Part 3): allow at most 1 primary bordered card group per viewport, replace secondary boxes with open whitespace (`24px–64px`) or single-edge hairlines (`border-t` / `border-b`), ban nested `card-in-card` containers (`UI-2`), and enforce a `>= 3.5:1` display-to-body type scale at `ENERGY >= 3`.
+- **Fix:** select the Domain Archetype Mode from `DESIGN.md` §2.1 (`MODE: UTILITY`, `MODE: EDITORIAL`, or `MODE: GAME & INTERACTIVE`) and enforce the **Anti-Boxification** rule (core Liveliness Toolkit): allow at most 1 primary bordered card group per viewport, replace secondary boxes with open whitespace (`24px–64px`) or single-edge hairlines (`border-t` / `border-b`), ban nested `card-in-card` containers (`UI-2`), and enforce a `>= 3.5:1` display-to-body type scale at `ENERGY >= 3`.
 
 ## Layout & Components
 
@@ -97,7 +97,7 @@
 
 - **Tell:** padding, margin, and gaps are identical across every section.
 - **Why:** rhythm is a tool, and a single spacing value removes it. Sections stop relating to each other; the page reads as one flat strip.
-- **Fix:** use whitespace as structure (core Part 3) and vary it with the RHYTHM dial. Establish a spacing scale, then use different levels to separate and connect. Uniform rhythm is a deliberate choice only when the dial says so (R-05).
+- **Fix:** use whitespace as structure (core Liveliness Toolkit / [rules-and-liveliness.md](./rules-and-liveliness.md) §4) and vary it with the RHYTHM dial. Establish a spacing scale, then use different levels to separate and connect. Uniform rhythm is a deliberate choice only when the dial says so (R-05).
 
 ### "How It Works" Always 3 Steps
 
@@ -293,7 +293,7 @@ Run these alongside the core Delivery Gate (`plumb-guard ui-slop` or `python3 ~/
 - [ ] Does `plumb-guard ui-slop` (or `python3 ~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py`) exit with `0` blocking findings (`UI-1`–`UI-14`, `UI-20`–`UI-24`)?
 - [ ] Does the layout respect the **Anti-Boxification** rule (at most 1 primary bordered card group per viewport, zero nested `card-in-card` boxes `UI-2`) and the **Sibling Symmetry Cap** (at most 2 identical sibling cards side by side; 3+ items use `55%–65%` focal + `35%–45%` support topology `UI-1`)? (R-05, R-14)
 - [ ] At `ENERGY >= 3`, does the primary display heading maintain at least a `3.5:1` size ratio over body copy? (R-06)
-- [ ] Is the accent used at the key moment only, not spread across every element? (core Part 3, one deliberate accent)
+- [ ] Is the accent used at the key moment only, not spread across every element? (core Liveliness Toolkit / [rules-and-liveliness.md](./rules-and-liveliness.md) §4, one deliberate accent)
 - [ ] Is the copy free of decorative emoji scattered through headings, bullets, and buttons? (R-04)
 - [ ] Do section compositions vary according to the declared RHYTHM dial instead of repeating one template? (R-05)
 - [ ] Is the layout free of the default AI shapes: bento-grid mosaic, fake terminal window, three pricing columns, and left-edge color stripes with no meaning? (R-05, R-01)

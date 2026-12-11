@@ -18,7 +18,7 @@ The user specifies the scope; when omitted, default to the current session and a
 - **Session:** The current conversation trajectory and the artifacts it produced (`implementation_plan.md`, `tasks.md`, `walkthrough.md`, `MISTAKES.md`).
 - **Project:** All historical records in the active workspace repository.
 
-When analyzing a multi-directory or large project history (5+ files, `GEMINI.md` Rule 11), use a filtered aggregation script or dispatch the read-only `research` subagent with a fixed extraction contract (returning pattern counts, dates, and `file:line` coordinates) so raw historical logs do not flood primary context.
+When analyzing a multi-directory or large project history (5+ files, `GEMINI.md` Rule 11), use a filtered aggregation script or dispatch the read-only `doc-research` subagent with a fixed extraction contract (returning pattern counts, dates, and `file:line` coordinates) so raw historical logs do not flood primary context.
 
 ## 2. Records to Inspect
 
@@ -58,7 +58,7 @@ When the user accepts a mechanical check proposal, implement it in a subsequent 
 
 When the user accepts a **Judgment** (`skills/<name>/SKILL.md` or `agents/<name>.md`) or **Always-on Constitution** proposal, verify it in a subsequent `harness` task via the **Propose–Probe–Compose Sandbox Loop** (bounded to at most 3 total probe attempts per `GEMINI.md` Rule 13) before committing:
 1. **Propose:** Draft the candidate clause (or 2 concise candidate phrasings) in `<appDataDir>/brain/<conversation-id>/scratch/` without mutating live `~/.gemini/config/` files (`GEMINI.md` Rule 12).
-2. **Probe (Isolated Sandbox Evaluation):** Extract the recorded historical incident from `MISTAKES.md` or plan outcome records as a self-contained prompt fixture paired with a clean control case (without copying literal phrases from the candidate clause per `GEMINI.md` Rule 9 `C9`). Dispatch two isolated read-only subagent runs (`invoke_subagent` using `research`, the target auditor persona, or `self` under a read-only contract, passing the baseline vs. candidate clause inside the parent-authorized `Task Objective` / `Audit Focus` header per `~/.gemini/config/skills/harness/SKILL.md` §5.B so `Prompt Defense Baseline` is respected).
+2. **Probe (Isolated Sandbox Evaluation):** Extract the recorded historical incident from `MISTAKES.md` or plan outcome records as a self-contained prompt fixture paired with a clean control case (without copying literal phrases from the candidate clause per `GEMINI.md` Rule 9 `C9`). Dispatch two isolated read-only subagent runs (`invoke_subagent` using `doc-research`, the target auditor persona, or `self` under a read-only contract, passing the baseline vs. candidate clause inside the parent-authorized `Task Objective` / `Audit Focus` header per `~/.gemini/config/skills/harness/SKILL.md` §5.B so `Prompt Defense Baseline` is respected).
 3. **Compose:** Retain only the shortest candidate clause that produces a verified **behavioral contrast** (catching $\ge 1$ failure mode missed by baseline with $0$ new false positives on the clean control and zero collateral constitutional regressions); if no candidate achieves behavioral contrast within 3 attempts, discard the prose candidate and either reclassify the proposal as a deterministic **Mechanical** check or escalate to the user as `[OPEN QUESTION]`.
 
 ## 6. Report Format

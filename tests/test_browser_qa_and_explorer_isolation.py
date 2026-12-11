@@ -209,12 +209,12 @@ class TestBrowserQAAndExplorerIsolation(unittest.TestCase):
         for token in (
             "plumb-guard code-map",
             "fts-search",
-            "research",
+            "doc-research",
             "run_workflow",
             'Model: "inherit"',
             "Rules 15e & 17",
-            ".claude/agents/research.md",
-            "degraded inline `research`",
+            ".claude/agents/doc-research.md",
+            "degraded inline `doc-research`",
         ):
             self.assertIn(token, ladder)
 
@@ -289,7 +289,7 @@ class TestBrowserQAAndExplorerIsolation(unittest.TestCase):
                 self.assertNotIn("./references/browser-qa.md", ui_mdc)
 
             if emitter_name == "claude":
-                research_agent = (out_dir / ".claude" / "agents" / "research.md").read_text(
+                research_agent = (out_dir / ".claude" / "agents" / "doc-research.md").read_text(
                     encoding="utf-8"
                 )
                 self.assertIn("Read, Grep, Glob", research_agent)

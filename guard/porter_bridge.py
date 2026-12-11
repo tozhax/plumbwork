@@ -339,6 +339,12 @@ class PorterBridge:
             dest_file = dest_dir / "SKILL.md"
         elif target_type in ("subagent", "agent"):
             if f"{name.lower()}.md" in RETIRED_AGENT_FILES and not force:
+                if name.lower() == "research":
+                    return (
+                        False,
+                        f"Ingestion rejected: agent '{name}' overlaps a retired ADR-0026 agent slug "
+                        "(renamed to doc-research to avoid shadowing Antigravity's built-in research agent; pass force=True to override).",
+                    )
                 return (
                     False,
                     f"Ingestion rejected: agent '{name}' overlaps a consolidated ADR-0022 agent slug "

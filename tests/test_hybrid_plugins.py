@@ -1072,7 +1072,7 @@ class TestHybridInstallAndRoundTrip(_IsolatedHybridEnvMixin, unittest.TestCase):
         self.assertFalse(os.path.islink(self.cfg / "DESIGN.md"))
         self.assertIn("plugins/ui-refinery/skills/ui-refinery/", (self.cfg / "DESIGN.md").read_text(encoding="utf-8"))
         if hasattr(os, "symlink") and os.name != "nt":
-            self.assertTrue(os.path.islink(self.cfg / "agents" / "research.md"))
+            self.assertTrue(os.path.islink(self.cfg / "agents" / "doc-research.md"))
 
         # Symlink & regular file collision at plugins/<pack> are backed up safely without following
         outside = self.tmp / "outside_pack"
@@ -3889,8 +3889,8 @@ class TestW3PlumbworkCutoverSeams(unittest.TestCase):
         from guard.plugins import PLUGIN_AUTHOR, PLUGIN_HOMEPAGE, PLUGIN_REPOSITORY
         from porter import __version__ as porter_version
 
-        self.assertEqual(guard_version, "3.3.2")
-        self.assertEqual(porter_version, "3.3.2")
+        self.assertEqual(guard_version, "3.3.3")
+        self.assertEqual(porter_version, "3.3.3")
         self.assertEqual(APP_NAME, "plumbwork")
         self.assertEqual(CONSTITUTION_RULE_REL, "rules/plumbwork-constitution.md")
         self.assertEqual(PLUGIN_REPOSITORY, "https://github.com/tozhax/plumbwork")

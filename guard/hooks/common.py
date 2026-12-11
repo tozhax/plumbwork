@@ -464,7 +464,15 @@ def _extract_user_request_prose(raw_prompt: str) -> str:
 def _extract_user_request_with_inline(raw_prompt: str) -> str:
     """Strips pasted/fenced blocks while preserving inline backticks for turn-equality comparison."""
     sanitized = _strip_non_user_prose(raw_prompt or "", strip_inline_code=False)
-    blocks = _USER_REQUEST_TAG_RE.findall(sanitized)
+    if "<user_request" not in sanitized.lower():
+        return sanitized
+    masked = _INLINE_CODE_RE.sub(
+        lambda m: " "
+        if (("<" in m.group(0) or ">" in m.group(0)) and "user_request" in m.group(0).lower())
+        else m.group(0),
+        sanitized,
+    )
+    blocks = _USER_REQUEST_TAG_RE.findall(masked)
     return _strip_non_user_prose("\n".join(blocks), strip_inline_code=False) if blocks else sanitized
 
 
@@ -683,6 +691,7 @@ _AUXILIARY_READONLY_ROLE_NAMES = frozenset({
     "swarm-narrator",
     "verifier",
     "research",
+    "doc-research",
     "meta-auditor",
     "spec-consistency-auditor",
     "security-boundary-verifier",

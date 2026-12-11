@@ -1,18 +1,18 @@
 {
-  "_doc": "ADR-0024 Pass 8 UTF-8 byte budgets for LLM-facing skill/agent Markdown files, pre-edit workflow bundles, and Stop-gate UI feedback caps. Any new or expanded file under skills/ or agents/ requires an intentional budget update.",
+  "_doc": "ADR-0024 & ADR-0026 Pass 8 UTF-8 byte budgets for LLM-facing skill/agent Markdown files (enforcing Antigravity <=24,000 B SKILL.md bodies and <=46,080 B references), pre-edit workflow bundles, and Stop-gate UI feedback caps.",
   "schema_version": 1,
   "files": {
     "agents/build-error-resolver.md": 11776,
     "agents/contract-change-auditor.md": 10752,
+    "agents/doc-research.md": 6656,
     "agents/game-visual-auditor.md": 10240,
     "agents/meta-auditor.md": 10240,
-    "agents/research.md": 6656,
     "agents/security-boundary-verifier.md": 11776,
     "agents/silent-failure-hunter.md": 8192,
     "agents/simplicity-auditor.md": 10752,
     "agents/spec-consistency-auditor.md": 12288,
     "agents/test-adequacy-auditor.md": 12288,
-    "skills/audit/SKILL.md": 27648,
+    "skills/audit/SKILL.md": 24576,
     "skills/audit/references/boundary-verification-playbooks.md": 12288,
     "skills/audit/references/cloud-infrastructure-security.md": 11776,
     "skills/audit/references/security-review.md": 15360,
@@ -28,7 +28,7 @@
     "skills/game-engineering/references/godot4.md": 6656,
     "skills/game-engineering/references/unity.md": 5120,
     "skills/game-engineering/references/web-2d-3d.md": 6656,
-    "skills/harness/SKILL.md": 26624,
+    "skills/harness/SKILL.md": 24576,
     "skills/harness/references/adr.md": 11776,
     "skills/harness/references/context-and-artifacts.md": 21504,
     "skills/harness/references/dependency-upgrade.md": 7680,
@@ -39,26 +39,28 @@
     "skills/harness/references/multi-agent-orchestration.md": 26624,
     "skills/harness/references/test-design-examples.md": 5632,
     "skills/harness/references/test-design.md": 12288,
-    "skills/media-studio/SKILL.md": 27648,
+    "skills/media-studio/SKILL.md": 24576,
     "skills/media-studio/references/salvage-and-enhancement.md": 11776,
     "skills/porter/SKILL.md": 7680,
     "skills/porter/references/harness-capabilities.md": 8192,
     "skills/refactoring/SKILL.md": 7168,
-    "skills/renew/SKILL.md": 27136,
+    "skills/renew/SKILL.md": 24000,
     "skills/retro/SKILL.md": 11264,
     "skills/rust-harden/SKILL.md": 17920,
     "skills/rust-harden/references/async-and-userspace.md": 8192,
     "skills/rust-harden/references/game-and-realtime.md": 11264,
     "skills/rust-harden/references/greenfield-architecture.md": 12800,
     "skills/rust-harden/references/kernel-and-unsafe.md": 9216,
-    "skills/rustify/SKILL.md": 31232,
+    "skills/rustify/SKILL.md": 24000,
     "skills/rustify/references/c-cpp-abi-and-embedded.md": 17408,
     "skills/rustify/references/managed-go-python.md": 23040,
-    "skills/sweetspot/SKILL.md": 32768,
+    "skills/sweetspot/SKILL.md": 24000,
+    "skills/sweetspot/references/domain-playbooks-and-sensors.md": 16384,
     "skills/technical-writing/SKILL.md": 10752,
-    "skills/ui-refinery/SKILL.md": 40960,
+    "skills/ui-refinery/SKILL.md": 24000,
     "skills/ui-refinery/references/browser-qa.md": 8192,
-    "skills/ui-refinery/references/copywriting.md": 57344,
+    "skills/ui-refinery/references/copywriting-patterns.md": 28672,
+    "skills/ui-refinery/references/copywriting.md": 32768,
     "skills/ui-refinery/references/critique-rubric.md": 6144,
     "skills/ui-refinery/references/document.md": 6144,
     "skills/ui-refinery/references/harden.md": 6656,
@@ -71,6 +73,7 @@
     "skills/ui-refinery/references/motion-physics/references/effects.md": 28160,
     "skills/ui-refinery/references/motion-physics/references/templates.md": 17408,
     "skills/ui-refinery/references/native-mobile.md": 14848,
+    "skills/ui-refinery/references/rules-and-liveliness.md": 20480,
     "skills/ui-refinery/references/steering.md": 5632,
     "skills/ui-refinery/references/ui.md": 33792,
     "skills/upstream-auditor/SKILL.md": 22528,
@@ -83,35 +86,36 @@
         "skills/ui-refinery/SKILL.md",
         "skills/ui-refinery/references/ui.md"
       ],
-      "max_bytes": 76800
+      "max_bytes": 58368
     },
     "copy-polish": {
       "loads": [
         "skills/ui-refinery/SKILL.md",
-        "skills/ui-refinery/references/copywriting.md"
+        "skills/ui-refinery/references/copywriting.md",
+        "skills/ui-refinery/references/copywriting-patterns.md"
       ],
-      "max_bytes": 98304
+      "max_bytes": 81920
     },
     "a11y-check": {
       "loads": [
         "skills/ui-refinery/SKILL.md",
         "skills/ui-refinery/references/human-a11y.md"
       ],
-      "max_bytes": 61440
+      "max_bytes": 43008
     },
     "mobile-layout": {
       "loads": [
         "skills/ui-refinery/SKILL.md",
         "skills/ui-refinery/references/layoutmobile.md"
       ],
-      "max_bytes": 63488
+      "max_bytes": 45056
     },
     "motion-physics": {
       "loads": [
         "skills/ui-refinery/SKILL.md",
         "skills/ui-refinery/references/motion-physics.md"
       ],
-      "max_bytes": 55296
+      "max_bytes": 36864
     },
     "harness-tier3": {
       "loads": [
@@ -143,7 +147,7 @@
         "skills/rustify/SKILL.md",
         "skills/rustify/references/managed-go-python.md"
       ],
-      "max_bytes": 55296
+      "max_bytes": 46080
     },
     "game-preprod": {
       "loads": [

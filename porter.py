@@ -262,6 +262,14 @@ def cmd_import(args: argparse.Namespace) -> int:
         )
         return 1
     if target_type in ("agent", "subagent") and f"{name.lower()}.md" in RETIRED_AGENT_FILES and not args.overwrite:
+        if name.lower() == "research":
+            print(
+                f"Error: agent '{name}' overlaps a retired ADR-0026 agent slug "
+                "(renamed to doc-research to avoid shadowing Antigravity's built-in research agent). "
+                "Use --overwrite to force import.",
+                file=sys.stderr,
+            )
+            return 1
         print(
             f"Error: agent '{name}' overlaps a consolidated ADR-0022 agent slug (merged into spec-consistency-auditor). Use --overwrite to force import.",
             file=sys.stderr,

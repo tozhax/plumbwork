@@ -593,7 +593,7 @@ class TestExportParityExtended(unittest.TestCase):
 
     def test_claude_subagents_get_a_tools_line_from_access(self):
         expected = {
-            "research": "Read, Grep, Glob, WebFetch, WebSearch",
+            "doc-research": "Read, Grep, Glob, WebFetch, WebSearch",
             "spec-consistency-auditor": "Read, Grep, Glob",
             "silent-failure-hunter": "Read, Grep, Glob",
             "security-boundary-verifier": "Read, Grep, Glob",
@@ -644,7 +644,7 @@ class TestExportParityExtended(unittest.TestCase):
                     self.assertNotIn("Read, Grep, Glob", text)
                     self.assertNotIn("WebFetch", str(meta.get("tools", "")))
                     self.assertNotIn("WebSearch", str(meta.get("tools", "")))
-                    expected_tools = ["read_file", "search_web"] if agent["name"] == "research" else ["read_file"]
+                    expected_tools = ["read_file", "search_web"] if agent["name"] == "doc-research" else ["read_file"]
                     self.assertEqual(meta.get("tools"), expected_tools)
 
 

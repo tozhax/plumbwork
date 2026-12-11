@@ -522,12 +522,16 @@ def _rewrite_rust_suite_agy_guard(text: str) -> str:
         text,
     )
     text = re.sub(
-        r"Map symbol dependencies via `(?:agy-guard|plumb-guard) code-map profile <symbol>` / `blast-radius <symbol>`",
-        "Map symbol dependencies via native tooling (`compile_commands.json`, `clangd`, `rust-analyzer`, `rg`, or optional `plumb-guard code-map`)",
+        r"Map (?:symbol )?dependencies via `(?:agy-guard|plumb-guard) code-map profile(?: <symbol>` / `|\|)blast-radius <symbol>`(?:\s*\(if available;\s*)?",
+        lambda m: (
+            "Map dependencies via native tooling (`compile_commands.json`, `clangd`, `rust-analyzer`, `rg`, or optional `plumb-guard code-map`; "
+            if "(if available;" in m.group(0)
+            else "Map symbol dependencies via native tooling (`compile_commands.json`, `clangd`, `rust-analyzer`, `rg`, or optional `plumb-guard code-map`)"
+        ),
         text,
     )
     text = re.sub(
-        r"and the human operator seals a fresh `(?:agy-guard|plumb-guard) test-boundary snapshot`\.",
+        r"and the (?:human )?operator seals a fresh `(?:agy-guard|plumb-guard) test-boundary snapshot`(?:\s*\(when installed\))?\.",
         "and record the approved test transition before retiring legacy tests (or seal a snapshot when optional `plumb-guard` is installed).",
         text,
     )

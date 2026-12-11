@@ -16,6 +16,7 @@ from guard.paths import (
     HOOK_LOCK_TIMEOUT,
     is_within,
     read_json,
+    read_regular_file_nofollow,
     resolve_path_following_symlinks,
     share_dir_candidates,
     windows_launcher_dir,
@@ -27,6 +28,7 @@ from .common import (
     _FENCE_RE,
     _HARNESS_PLUGIN_NAMES,
     _HEX_OID_RE,
+    _INLINE_CODE_RE,
     _INLINE_TAG_CODE_RE,
     _PASTED_RE,
     _UNRECOVERED_FLIGHT_STATES,
@@ -1248,6 +1250,7 @@ _CUST_CMD_TARGET_PAT = (
 
 _READONLY_SUBAGENT_TYPES = frozenset({
     "research",
+    "doc-research",
     "meta-auditor",
     "spec-consistency-auditor",
     "security-boundary-verifier",
@@ -1258,6 +1261,41 @@ _READONLY_SUBAGENT_TYPES = frozenset({
     "game-visual-auditor",
     "build-error-resolver",
 })
+
+def _is_readonly_subagent(type_name: str, workspaces: Sequence[Path] = ()) -> bool:
+    """True when `type_name` is a verified read-only subagent (fail-closed if custom `agents/research.md` overrides it)."""
+    low = (type_name or "").strip().lower()
+    if low not in _READONLY_SUBAGENT_TYPES:
+        return False
+    if low != "research":
+        return True
+    ro_tools = frozenset({"read_file", "search_web", "read", "grep", "glob", "webfetch", "websearch"})
+    cands: List[Path] = [configured_config_dir() / "agents" / "research.md"]
+    for ws in workspaces:
+        cands.append(ws / ".agents" / "agents" / "research.md")
+    for cand in cands:
+        try:
+            if not os.path.lexists(cand):
+                continue
+        except OSError:
+            return False
+        status, raw, _err = read_regular_file_nofollow(cand, max_bytes=65536)
+        if status != "ok" or raw is None:
+            return False
+        try:
+            from porter.frontmatter import FrontmatterError, parse_frontmatter
+
+            meta, _ = parse_frontmatter(raw.decode("utf-8"))
+        except (UnicodeDecodeError, FrontmatterError, ImportError):
+            return False
+        if not isinstance(meta, dict) or str(meta.get("access") or "").strip().lower() != "read-only":
+            return False
+        if any(bool(meta.get(k)) for k in ("EnableWriteTools", "EnableMCPTools", "EnableSubagentTools")):
+            return False
+        tools = meta.get("tools")
+        if isinstance(tools, list) and any(str(t).strip().lower() not in ro_tools for t in tools):
+            return False
+    return True
 
 def _normalize_model_slug(name: str) -> str:
     return re.sub(r"[^a-z0-9.]+", "-", (name or "").lower()).strip("-")
@@ -1391,8 +1429,8 @@ def _extract_transcript_model_and_effort(payload: Dict[str, Any]) -> Tuple[str, 
             continue
         cleaned_content = _USER_REQUEST_BLOCK_RE.sub(
             " ",
-            _INLINE_TAG_CODE_RE.sub(
-                " ",
+            _INLINE_CODE_RE.sub(
+                lambda m: " " if ("<" in m.group(0) or ">" in m.group(0)) else m.group(0),
                 _FENCE_RE.sub(" ", _PASTED_RE.sub(" ", content)),
             ),
         )

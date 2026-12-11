@@ -69,7 +69,7 @@ Tier II rules and numeric thresholds compensate for finite context attention, pr
 
 ### `MC-01`: Context Ingestion, Compaction Ceilings & Subagent Delegation Thresholds
 * **Target Locations:**
-  * `GEMINI.md` Rule 11 & `~/.gemini/config/skills/harness/SKILL.md` §4.C (`50 KB` external documentation cap routing to `research`, `500 lines` trace cap routing to `build-error-resolver`, `5+ files` scratch-script aggregation barrier).
+  * `GEMINI.md` Rule 11 & `~/.gemini/config/skills/harness/SKILL.md` §4.C (`50 KB` external documentation cap routing to `doc-research`, `500 lines` trace cap routing to `build-error-resolver`, `5+ files` scratch-script aggregation barrier).
   * `~/.gemini/config/skills/audit/SKILL.md` §3.C (`~150 KB` single-context audit ceiling before subagent fan-out).
   * `~/.gemini/config/skills/upstream-auditor/upstream_state.seed.json` (`model_compaction_ceilings`), `~/.local/share/plumbwork/runtime/guard/upstream.py` (`DEFAULT_MODEL_COMPACTION_CEILINGS`), and `~/.local/share/plumbwork/runtime/guard/hooks/pre_invocation.py` (dynamic predictive context-window handoff advisory without fixed `%` cutoffs).
 * **Scaffolding Rationale:** Prevents "lost-in-the-middle" attention degradation, mid-task auto-compaction surprises, and context window saturation when ingesting multi-file targets or long diagnostic traces.
@@ -116,7 +116,7 @@ Tier II rules and numeric thresholds compensate for finite context attention, pr
 
 ### `MC-04`: AI-Slop Visual, Copywriting & Comment Trope Filters
 * **Target Locations:**
-  * `~/.gemini/config/skills/ui-refinery/SKILL.md` (including folded `/code-comments` rules), `~/.gemini/config/skills/ui-refinery/references/ui.md`, `~/.gemini/config/skills/ui-refinery/references/copywriting.md`.
+  * `~/.gemini/config/skills/ui-refinery/SKILL.md` (including folded `/code-comments` rules), `~/.gemini/config/skills/ui-refinery/references/ui.md`, `~/.gemini/config/skills/ui-refinery/references/copywriting.md`, `~/.gemini/config/skills/ui-refinery/references/copywriting-patterns.md`.
   * `~/.gemini/config/skills/ui-refinery/scripts/check_ui_slop.py` (deterministic linter).
 * **Scaffolding Rationale:** Suppresses model-specific default generation habits (e.g., indigo/violet gradients, symmetric 3-card icon grids, buzzwords like `"seamlessly"`, `"unleash"`, `"elevate"`, or comments that merely restate the next line of code).
 * **Model Release Signal:** New model generation shifts its default aesthetic, layout, or lexical priors, retiring old clichés while introducing new model-family stylistic tells.

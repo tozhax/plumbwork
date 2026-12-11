@@ -512,11 +512,13 @@ def can_retire_legacy_harness_skill_dir(
 RETIRED_AGENT_FILES: FrozenSet[str] = frozenset({
     "consistency-auditor.md",
     "specification-gap-auditor.md",
+    "research.md",
 })
 
 _RETIRED_AGENT_MARKERS: Dict[str, Tuple[str, ...]] = {
     "consistency-auditor.md": ("# Consistency Auditor Agent", "name: consistency-auditor"),
     "specification-gap-auditor.md": ("# Specification Gap Auditor Agent", "name: specification-gap-auditor"),
+    "research.md": ("# Research & Heavy Ingestion Agent", "name: research"),
 }
 
 
@@ -548,7 +550,7 @@ def can_retire_legacy_harness_agent_file(
             expected = (source_root / "agents" / name).resolve()
             resolved = Path(os.path.realpath(path))
             return resolved == expected
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:
             print(f"[WARN] Could not resolve legacy agent symlink {path} ({exc}); preserving untouched.", file=sys.stderr)
             return False
     if not stat.S_ISREG(st.st_mode):
@@ -575,9 +577,16 @@ def can_retire_legacy_harness_agent_file(
         return False
     name_markers = _RETIRED_AGENT_MARKERS.get(name, ())
     has_name_marker = any(re.search(rf"(?m)^\s*{re.escape(m)}\s*$", text) for m in name_markers)
+    has_pre_v24_research_marker = (
+        name == "research.md"
+        and bool(re.search(r"(?m)^\s*# Research & Heavy Ingestion Agent\s*$", text))
+        and "GEMINI.md" in text
+        and "Standard Invocation Contract" in text
+    )
     has_harness_marker = (
         "multi-agent-orchestration.md" in text
         or ("Shared Baseline:" in text and "GEMINI.md" in text)
+        or has_pre_v24_research_marker
         or ("No Test Weakening (`GEMINI.md` Rule 9)" in text and "Standard Invocation Contract" in text)
     )
     return has_name_marker and has_harness_marker

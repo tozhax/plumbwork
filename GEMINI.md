@@ -24,6 +24,7 @@ Always-on invariants only. Procedures live in skills (`harness`, `diagnosing-bug
 * **Tier 1 (Fast):** 1–2 files and <20 changed lines (typos, localized single-function fixes). Run checks and deliver.
 * **Tier 2 (Standard):** 1–2 files with >=20 changed lines, or 3–8 files (new endpoints/components, bug fixes). Plan + `tasks.md`, blast radius (escalate >8 files), zero-error type/lint/test gates.
 * **Tier 3 (Architectural):** >8 files (pure game content/asset/tuning batches without structural code/spec changes remain Tier 2), schema, auth or protocol changes. Full `harness` (`~/.gemini/config/skills/harness/SKILL.md`): `deep-grill` (or `game-director` for games), ADR, blast-radius/reachability checks, plus selective Tier-3 auditors (3 core: `test-adequacy-auditor`, `simplicity-auditor`, `silent-failure-hunter` + diff-profile conditional lenses via `plumb-guard code-map audit-bundle`).
+* **Greenfield Routing:** Route single-file HTML/utility prototypes to `vibecoder`, games to `game-engineering` (preceded by `game-director` when multi-screen/complex), and multi-file apps/CLIs/sites to `harness`; plain greenfield scaffolding (`>8` boilerplate files with no auth, schema, crypto, or protocol boundaries) stays Tier 2 without forcing Tier-3 ADR/interview loops.
 * **Critical Exceptions:** Specs/ADRs/safety cores require `spec-consistency-auditor`; storage, financial, auth, crypto, parser or `unsafe`/FFI boundaries require `security-boundary-verifier` (authz/privilege & silent security bypasses) + `silent-failure-hunter` (general swallowed errors/fallbacks); contract, schema or migration changes require `contract-change-auditor` + `test-adequacy-auditor`; real-time game loop, scene, shader or visual-render changes require `game-visual-auditor` with captured frames/telemetry. Tier 1 escalates to Tier 2 on Rule 13 triggers.
 
 ## 4. The Immutable Test Invariant
@@ -35,7 +36,7 @@ Always-on invariants only. Procedures live in skills (`harness`, `diagnosing-bug
 ## 5. Process, Safety & Context
 
 10. **Failure Log (`MISTAKES.md`):** Prepend Date & Incident, Root Cause, Impact and Preventive Invariant to `MISTAKES.md` (`~/.gemini/config/templates/MISTAKES.template.md`) on unexpected failures or corrections; promote 3-strike patterns to code/skills first.
-11. **Context Hygiene:** Pull slices (`grep`, `jq`, `awk`), aggregate 5+ files via scratch scripts, avoid raw dumps, and route >50 KB docs to `research` and >500-line traces to `build-error-resolver`.
+11. **Context Hygiene:** Pull slices (`grep`, `jq`, `awk`), aggregate 5+ files via scratch scripts, avoid raw dumps, and route >50 KB docs to `doc-research` and >500-line traces to `build-error-resolver`.
 12. **Security & Confirmation:** Confirm destructive, persistent or irreversible ops; never emit secrets; pin deps and forbid `curl | bash` or `npx -y pkg@latest`. Keep `~/.gemini/config/` governance trees read-only.
 13. **Three-Round Circuit Breaker:** Cap edits per fix pass to `max(1 file, ~10% of affected files/symbols)`; after 3 repeating failures or A/B flips, halt, change one assumption once, then offer 2–3 options or delegate; write `HANDOFF.md` only on milestones, circuit breakers, >500-line traces or repeated corrections.
 14. **Interface Design:** User Interface (UI) work follows local `DESIGN.md` (else `~/.gemini/config/DESIGN.md`) and passes `ui-refinery`.

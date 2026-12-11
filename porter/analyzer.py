@@ -67,6 +67,10 @@ _CONSOLIDATED_AGENT_DESCRIPTIONS: Dict[str, Tuple[str, str]] = {
         "spec-consistency-auditor",
         "Specification gap and ambiguity auditor (consolidated into spec-consistency-auditor per ADR-0022)",
     ),
+    "research": (
+        "doc-research",
+        "Documentation and heavy-ingestion subagent (renamed to doc-research per ADR-0026 to avoid shadowing Antigravity's built-in research agent)",
+    ),
 }
 
 

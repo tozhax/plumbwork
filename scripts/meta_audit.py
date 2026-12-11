@@ -63,6 +63,8 @@ _INSTALLED_RUNTIME_ROOT_DIRS = frozenset({"projects", "sidecars", "cache"})
 # Custom subagents in Antigravity 2.0 are read-only (no shell execution tool in custom agent profiles).
 AGENT_ACCESS_LEVELS = ("read-only",)
 VERIFIED_READONLY_AGENT_TOOLS = frozenset({"read_file", "search_web"})
+MAX_SKILL_BODY_BYTES = 24000
+MAX_REFERENCE_FILE_BYTES = 46080
 VALID_RULE_TRIGGERS = frozenset({"always_on", "model_decision", "glob", "manual"})
 DEPRECATED_V1_TOOLS = {
     "view_file": "read_file",
@@ -796,7 +798,7 @@ class MetaAuditEngine:
         available_skills |= {slug for slug, _sdir, _pack in plugin_skill_dirs}
 
         def _extract_subagents(text_without_fences: str) -> Set[str]:
-            explicit = set(re.findall(r"`([a-z0-9-]+)`\s+(?:subagent|auditor|agent)", text_without_fences))
+            explicit = set(re.findall(r"(?<!(?i:built-in)\s)`([a-z0-9-]+)`\s+(?:subagent|auditor|agent)", text_without_fences))
             suffixed = (
                 set(re.findall(r"`([a-z0-9-]+-(?:auditor|verifier|hunter|resolver))`", text_without_fences))
                 - available_skills
@@ -3191,7 +3193,9 @@ class MetaAuditEngine:
         for werr in walk_errors:
             self._add("CRITICAL", name, budget_rel, f"Directory walk error while scanning skills/ and agents/: {werr}", "Fix directory permissions under skills/ and agents/.")
 
-        # Validate per-file caps
+        # Validate per-file caps and Antigravity host ceilings (ADR-0026):
+        #   - skills/*/SKILL.md UTF-8 body (post-frontmatter, raw bytes) <= MAX_SKILL_BODY_BYTES (24,000)
+        #   - skills/*/references/**/*.md raw UTF-8 file & configured cap <= MAX_REFERENCE_FILE_BYTES (46,080)
         for rel, cap in sorted(files_cfg.items()):
             if not isinstance(rel, str) or not self._is_positive_int(cap):
                 self._add(
@@ -3210,6 +3214,16 @@ class MetaAuditEngine:
                     f"Stale token budget entry `{rel}` does not match any Markdown file under skills/ or agents/.",
                     f"Remove stale `{rel}` from `.harness/token_budget.json` or restore the file.",
                 )
+            elif rel.startswith("skills/") and "/references/" in rel and cap > MAX_REFERENCE_FILE_BYTES:
+                self._add(
+                    "CRITICAL",
+                    name,
+                    budget_rel,
+                    f"Reference cap for `{rel}` ({cap} bytes) exceeds Antigravity's {MAX_REFERENCE_FILE_BYTES}-byte single-read ceiling.",
+                    f"Lower `{rel}` cap in `.harness/token_budget.json` to <= {MAX_REFERENCE_FILE_BYTES} bytes and split oversized references.",
+                )
+
+        from porter.frontmatter import FrontmatterError as _FmError, parse_frontmatter as _parse_fm
 
         for rel, size in sorted(discovered.items()):
             if rel not in files_cfg:
@@ -3229,6 +3243,64 @@ class MetaAuditEngine:
                     rel,
                     f"`{rel}` is {size} UTF-8 bytes, exceeding its {cap}-byte budget cap (+{size - cap} bytes).",
                     f"Trim `{rel}` or deliberately raise its cap in `.harness/token_budget.json` with rationale.",
+                )
+            if rel.startswith("skills/") and rel.endswith("/SKILL.md") and rel.count("/") == 2:
+                raw_sk, sk_err = self._read_regular_bytes_nofollow(
+                    self.repo_root / rel,
+                    max_bytes=2 * 1024 * 1024,
+                )
+                if sk_err is not None or raw_sk is None:
+                    self._add(
+                        "CRITICAL",
+                        name,
+                        rel,
+                        f"Failed to read `{rel}` for 24 KB body ceiling check: {sk_err}",
+                        f"Ensure `{rel}` is a readable regular UTF-8 file.",
+                    )
+                else:
+                    try:
+                        raw_sk_text = raw_sk.decode("utf-8")
+                        stripped_bom = raw_sk_text[1:] if raw_sk_text.startswith("\ufeff") else raw_sk_text
+                        if stripped_bom.startswith("---"):
+                            fm_meta, _sk_body_norm = _parse_fm(raw_sk_text)
+                            if not isinstance(fm_meta, dict) or not fm_meta.get("name"):
+                                raise _FmError("missing or incomplete YAML frontmatter (`name` required)")
+                            fm_match = re.match(
+                                r"^\ufeff?---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|$)",
+                                raw_sk_text,
+                                re.DOTALL,
+                            )
+                            if fm_match is None:
+                                raise _FmError("could not locate closing frontmatter delimiter")
+                            body_bytes = len(raw_sk_text[fm_match.end():].encode("utf-8"))
+                        else:
+                            # Pass 1 enforces YAML frontmatter presence; when frontmatter is absent
+                            # (e.g. standalone Pass 8 checks), measure the entire UTF-8 file as body.
+                            body_bytes = len(raw_sk)
+                    except (UnicodeDecodeError, _FmError) as exc:
+                        self._add(
+                            "CRITICAL",
+                            name,
+                            rel,
+                            f"Invalid UTF-8 or frontmatter in `{rel}` during Pass 8 body ceiling check: {exc}",
+                            f"Fix UTF-8 encoding and YAML frontmatter delimiters in `{rel}`.",
+                        )
+                    else:
+                        if body_bytes > MAX_SKILL_BODY_BYTES:
+                            self._add(
+                                "CRITICAL",
+                                name,
+                                rel,
+                                f"`{rel}` body is {body_bytes} UTF-8 bytes, exceeding Antigravity's {MAX_SKILL_BODY_BYTES}-byte skill-body ceiling (+{body_bytes - MAX_SKILL_BODY_BYTES} bytes).",
+                                f"Extract deep tables/examples from `{rel}` into `references/` so the body stays <= {MAX_SKILL_BODY_BYTES} UTF-8 bytes.",
+                            )
+            elif rel.startswith("skills/") and "/references/" in rel and size > MAX_REFERENCE_FILE_BYTES:
+                self._add(
+                    "CRITICAL",
+                    name,
+                    rel,
+                    f"Reference `{rel}` is {size} UTF-8 bytes, exceeding Antigravity's {MAX_REFERENCE_FILE_BYTES}-byte single-read ceiling (+{size - MAX_REFERENCE_FILE_BYTES} bytes).",
+                    f"Split `{rel}` into focused reference files each <= {MAX_REFERENCE_FILE_BYTES} UTF-8 bytes.",
                 )
 
         # 2. Validate pre-edit workflow combination caps

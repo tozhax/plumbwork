@@ -412,7 +412,7 @@ class TestADR0022AuditorConsolidationOptionAAndFreezes(unittest.TestCase):
                 self.assertIs(meta.get("subagent"), True)
                 self.assertIs(meta.get("inheritMcp"), False)
                 self.assertEqual(meta.get("access"), "read-only")
-                expected_tools = ["read_file", "search_web"] if path.stem == "research" else ["read_file"]
+                expected_tools = ["read_file", "search_web"] if path.stem == "doc-research" else ["read_file"]
                 self.assertEqual(meta.get("tools"), expected_tools)
                 self.assertIn("Shared Baseline:", body)
 
@@ -568,7 +568,7 @@ class TestADR0022AuditorConsolidationOptionAAndFreezes(unittest.TestCase):
             )
             self.assertEqual(
                 RETIRED_AGENT_FILES,
-                frozenset({"consistency-auditor.md", "specification-gap-auditor.md"}),
+                frozenset({"consistency-auditor.md", "specification-gap-auditor.md", "research.md"}),
             )
 
             # guard.cli.cmd_init parity: prunes legacy harness agents while preserving custom user agent

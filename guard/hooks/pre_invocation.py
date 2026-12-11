@@ -99,7 +99,7 @@ _SKILL_HINTS_RAW: Tuple[Tuple[str, str, str, str], ...] = (
             r"failing\s+(?:tests?|assertions?)|flaky\s+(?:tests?|assertions?|failures?|builds?|checks?)|intermittent\s+failure|bisect|"
             r"(?:debug|investigat(?:e|ing)|diagnos(?:e|ing))\s+(?:this\s+|the\s+|an?\s+)?(?:[\w-]+\s+){0,2}(?:failure|error|bug|crash|regression|flaky)|"
             r"root\s+cause(?:\s+(?:of|analysis))?|test\s+suite\s+(?:is\s+)?failing|"
-            r"hata\s+var|çalışmıyor|calismiyor|patlıyor|patliyor|bozuldu|neden\s+hata|"
+            r"hata\s+var|çalışmıyor|calismiyor|patlıyor|patliyor|bozuldu|çök\w*|neden\s+hata|"
             r"neden\s+(?:çalışmıyor|calismiyor|patlıyor|patliyor|hata\s+veriyor|kırmızı|kirmizi|geçmiyor|gecmiyor)|"
             r"hata(?:yı|sı|ları)?\s+(?:ayıkla\w*|bul\w*|teşhis\s+et\w*)|"
             r"kök\s+neden\w*|test(?:ler|i)?\s+(?:neden\s+)?(?:kırmızı|kirmizi|kırıl\w*|patl\w*|fail(?:\s+ediyor)?|geçmiyor|gecmiyor|çalışmıyor|calismiyor|hata\s+veriyor)"
@@ -282,7 +282,18 @@ _SKILL_HINTS_RAW: Tuple[Tuple[str, str, str, str], ...] = (
             rf"(?:{_SLASH_PRE}/data-analysis{_SLASH_POST}|{_PATH_WORD_PRE}(?:"
             r"data\s+analysis|exploratory\s+data\s+analysis|jupyter\s+notebooks?|data\s+leakage|"
             r"train[/-]test\s+split|feature\s+engineering|statistical\s+analysis|"
-            r"veri\s+analizi|veri\s+bilimi|istatistiksel\s+analiz|veri\s+sızıntısı"
+            r"veri\s+analizi|veri\s+bilimi|istatistiksel\s+analiz|veri\s+sızıntısı|"
+            r"(?:(?:[A-Za-z0-9_çğıöşüÇĞİÖŞÜ-]+\.)?(?:csv|xlsx?|parquet|tsv)|excel|"
+            r"satış\s+veri\w*|satis\s+veri\w*|müşteri\s+veri\w*|musteri\s+veri\w*|"
+            r"veri\s+set\w*|veriseti\w*|dataframe|pandas)\b[^\n.?!]{0,50}\b"
+            r"(?:analiz\s+e(?:t(?!il|m)\w*|d(?:er\s+m[ıi]s[ıi]n(?:[ıi]z)?|ebilir\s+m[ıi]s[ıi]n(?:[ıi]z)?|elim))|"
+            r"incele(?!n|m)\w*|özetle(?!n|m)\w*|ozetle(?!n|m)\w*|raporla(?!n|m)\w*|"
+            r"görselleştir(?!il|m)\w*|gorsellestir(?!il|m)\w*|"
+            r"grafik\w*\s+(?:çiz(?!il|m)|ciz(?!il|m)|oluştur(?!ul|m)|olustur(?!ul|m))\w*|"
+            r"temizle(?!n|m)\w*|hesapla(?!n|m)\w*|trend\w*\s+(?:çıkar|bul)\w*|anomal\w*\s+bul\w*)|"
+            r"(?:analiz\s+e(?:t(?!il|m)\w*|d(?:er\s+m[ıi]s[ıi]n(?:[ıi]z)?|ebilir\s+m[ıi]s[ıi]n(?:[ıi]z)?|elim))|"
+            r"istatistik\w*\s+(?:çıkar|cikar|hesapla)\w*)\b[^\n.?!]{0,40}\b"
+            r"(?:(?:[A-Za-z0-9_çğıöşüÇĞİÖŞÜ-]+\.)?(?:csv|xlsx?|parquet|tsv)|excel|satış|satis|veri\s+set\w*)"
             rf"){_PATH_WORD_POST})"
         ),
         "row-count/drop accounting, train/test split anti-leakage & honest chart scaling",
@@ -296,7 +307,7 @@ _SKILL_HINTS_RAW: Tuple[Tuple[str, str, str, str], ...] = (
             r"(?:2d|3d|phaser|godot|unity|unreal|pixi(?:\.js)?|three(?:\.js)?|browser|arcade|indie|platformer|roguelike)\s+games?|"
             r"build(?:ing)?\s+(?:a\s+|an\s+|this\s+)?game\b|frame\s+accumulator|seeded\s+(?:prng|rng)|deterministic\s+game|"
             r"collision\s+detection|game\s+physics|entity\s+state\s+machine|"
-            r"oyun\s+(?:geliştir(?:me)?|yap\w*|kodla\w*|prototip\w*|motoru|fiziğ\w*|fizik\w*|döngü\w*)|"
+            r"oyun\w*\s+(?:uygulama\w*\s+)?(?:geliştir(?:me)?|yap(?!ıl|il|ıs|is|ay)\w*|kodla(?!n)\w*|prototip\w*|motoru|fiziğ\w*|fizik\w*|döngü\w*)|"
             r"sabit\s+(?:timestep|zaman\s+adımı)|fizik\s+döngüsü|çarpışma\s+(?:algılama|sistemi|testi)|"
             r"(?:canvas|webgl|tarayıcı|html|tek\s+dosya(?:lık)?(?:\s+html)?|2d|3d|2b|3b|arcade|platform)\s+oyun\w*"
             rf"){_PATH_WORD_POST})"
@@ -498,7 +509,16 @@ _SKILL_HINTS_RAW: Tuple[Tuple[str, str, str, str], ...] = (
             r"schema\s+migration|database\s+migration|zero[- ]downtime\s+migration|database\s+rollback|alter\s+table|"
             r"veritabanı\s+göç\w*|şema\s+göç\w*|migrasyon\s+yaz\w*|"
             r"(?:veritabanı|veritabani|şema|sema|tablo|sql|prisma|drizzle|alembic|django|knex|typeorm)\s+migration\w*|"
-            r"migration\s+(?:yaz\w*|oluştur\w*|olustur\w*|ekle\w*|hazırla\w*|hazirla\w*|geri\s+al\w*)"
+            r"migration\s+(?:yaz\w*|oluştur\w*|olustur\w*|ekle\w*|hazırla\w*|hazirla\w*|geri\s+al\w*)|"
+            r"(?:sütun\w*|sutun\w*|kolon\w*|indeks\w*|kısıt\w*|kisit\w*)\s+(?:[\w'-]+\s+){0,2}"
+            r"(?:ekle(?!n|m|rken)\w*|sil(?!in|m)\w*|kaldır(?!ıl|m)\w*|kaldir(?!il|m)\w*|"
+            r"değiştir(?!il|m)\w*|degistir(?!il|m)\w*|güncelle(?!n|m)\w*|yeniden\s+adlandır(?!ıl|il|m)\w*)|"
+            r"(?:veritaban\w*|postgres\w*|mysql|sqlite|şema\w*|sema\w*)\b[^\n.?!]{0,45}\b"
+            r"(?:tablo\w*\s+(?:oluştur(?!ul|m)\w*|ekle(?!n|m)\w*|böl(?!ün|m)\w*|birleştir(?!il|m)\w*|taşı(?!n|m)\w*)|"
+            r"veriler\w*\s+(?:taşı(?!n|m)\w*|tasi(?!n|m)\w*|aktar(?!ıl|m)\w*|doldur(?!ul|m)\w*)|"
+            r"backfill\s+(?:yap(?!ıl|il|m)|yaz(?!ıl|il|m))\w*)|"
+            r"tablo\w*\s+(?:[\w'-]+\s+){0,3}(?:veriler\w*|kayıtlar\w*|kayitlar\w*)\s+"
+            r"(?:[\w'-]+\s+){0,2}(?:taşı(?!n|m)\w*|tasi(?!n|m)\w*|aktar(?!ıl|m)\w*)"
             rf"){_PATH_WORD_POST})"
         ),
         "expand-migrate-contract schema changes, lock timeouts & rollback safety",
@@ -548,7 +568,10 @@ _SKILL_HINTS_RAW: Tuple[Tuple[str, str, str, str], ...] = (
             r"(?:middleware|webhook|handler|controller)(?:'?[a-zçğıöşü]{0,5})?)"
             r"(?:\s+(?!nedir\b|nasıl\b|nasil\b|url\b|anahtar\w*|hesab\w*|token\w*)[a-z0-9çğıöşüÇĞİÖŞÜ'/-]+){0,2}\s+"
             r"(?:ekle(?!n|m)|yaz(?!ıl|il|dır|dir)|oluştur(?!ul)|olustur(?!ul)|"
-            r"geliştir(?!il)|gelistir(?!il)|uygula(?!n)|entegre\s+et(?!il)|implemente?\s+et(?!il)|kodla(?!n))\w*"
+            r"geliştir(?!il)|gelistir(?!il)|uygula(?!n)|entegre\s+et(?!il)|implemente?\s+et(?!il)|kodla(?!n))\w*|"
+            r"uygulama\w*\s+(?:yap(?!ıl|il|ıs|is|ay)|yaz(?!ıl|il|dır|dir|ıs|is|ar(?:ı|i|l|\b(?!\s+m[ıi]s[ıi]n)))|oluştur(?!ul)|olustur(?!ul))\w*|"
+            r"site\w*\s+(?:yap(?!ıl|il|ıs|is|ay)|kur(?!ul|tar|al(?!ım|im)|um|gu)|oluştur(?!ul)|olustur(?!ul))\w*|"
+            r"program\w*\s+yaz(?!ıl|il|dır|dir|ıs|is|ar(?:ı|i|l|\b(?!\s+m[ıi]s[ıi]n)))\w*"
             rf"){_PATH_WORD_POST})"
         ),
         "skip on Tier 1 (<20 lines); for Tier 2+ features/endpoints/services follow SKILL.md §3.B verification gates, tasks.md & auditor handoffs",
@@ -676,9 +699,10 @@ _ECOSYSTEM_ROUTING_HINTS_RAW: Tuple[Tuple[str, str, str], ...] = (
         "Subagent `game-visual-auditor` (`invoke_subagent` with `TypeName=\"game-visual-auditor\"`, `game_capture.py` Contact Sheet PNG, telemetry JSON & `GAME_SPEC.md`)",
     ),
     (
-        "route:subagent:research",
+        "route:subagent:doc-research",
         (
             rf"{_PATH_WORD_PRE}(?:"
+            r"doc[- ]research(?![./\w-])|"
             r"external\s+documentation|official\s+sdk\s+docs|research\s+library\s+api|"
             r"(?:read|check)\s+(?:the\s+)?(?:(?:official|external|latest|versioned)\s+){1,2}(?:(?:sdk|library|framework)\s+)?(?:docs|documentation|reference|spec|api)|"
             r"explore\s+(?:the\s+|this\s+)?(?:codebase|repository)\s+broadly|research\s+subagent|"
@@ -687,7 +711,7 @@ _ECOSYSTEM_ROUTING_HINTS_RAW: Tuple[Tuple[str, str, str], ...] = (
             r"kütüphane\s+(?:api|doküman)\w*\s+(?:doğrula\w*|araştır\w*)"
             rf"){_PATH_WORD_POST}"
         ),
-        "Subagent `research` (`invoke_subagent` to isolate >50 KB documentation or broad codebase exploration per GEMINI.md Rule 11)",
+        "Subagent `doc-research` (`invoke_subagent` with `TypeName=\"doc-research\"` to isolate >50 KB documentation or broad codebase exploration per GEMINI.md Rule 11)",
     ),
     (
         "route:subagent:build-error-resolver",
@@ -840,7 +864,7 @@ _ROUTE_EXPLICIT_SLUGS: Dict[str, Tuple[str, ...]] = {
     "route:subagent:spec-consistency": ("spec-consistency-auditor",),
     "route:subagent:simplicity-auditor": ("simplicity-auditor",),
     "route:subagent:game-visual-auditor": ("game-visual-auditor",),
-    "route:subagent:research": ("research-subagent",),
+    "route:subagent:doc-research": ("doc-research", "research-subagent"),
     "route:subagent:build-error-resolver": ("build-error-resolver",),
     "route:builtin:generative_ui": ("generative_ui", "generative-ui"),
     "route:builtin:antigravity-guide": ("antigravity-guide", "antigravity_guide"),
@@ -889,9 +913,7 @@ _KNOWN_INLINE_EXPLICIT_SLUGS = frozenset(
 
 def _extract_explicit_inline_command_tokens(raw_prompt: str) -> str:
     """Extracts known bare command/slug tokens written inside single inline backticks (e.g. `` `/deep-grill` ``)."""
-    un_fenced = _strip_non_user_prose(raw_prompt or "", strip_inline_code=False)
-    blocks = _USER_REQUEST_TAG_RE.findall(un_fenced)
-    scope = "\n".join(blocks) if blocks else un_fenced
+    scope = _extract_user_request_with_inline(raw_prompt or "")
     extracted: List[str] = []
     for m in _INLINE_CODE_RE.finditer(scope):
         inner = m.group(0)[1:-1].strip()
@@ -2043,9 +2065,14 @@ _QUESTION_ONLY_ACTION_VERB_RE = _LazyRegex(
     r"push|patch|harden|optimize|port|convert|scaffold|rewrite|replace|clean\s+up|wire)\b|"
     r"\b(?:uygula(?:r|yabilir|yalım|yalim|sana|yın|yin)?|ekle(?:r|yebilir|yelim|sene|yin)?|"
     r"kodla(?:r|yabilir|yalım|yalim|sana|yın|yin)?|entegre\s+et\w*|implemente?\s+et\w*|"
-    r"sil|kur|devam|yeniden\s+düzenle|yeniden\s+duzenle|optimize\s+et)\b|"
+    r"sil|devam|yeniden\s+düzenle|yeniden\s+duzenle|optimize\s+et|"
+    r"yap(?:abilir\s+m[ıi]s[ıi]n(?:[ıi]z)?|alım|alim|sana|ın|ınız|ar\s+m[ıi]s[ıi]n(?:[ıi]z)?)?|"
+    r"kur(?:abilir\s+m[ıi]s[ıi]n(?:[ıi]z)?|alım|alim|sana|un|unuz|ar\s+m[ıi]s[ıi]n(?:[ıi]z)?)?|"
+    r"analiz\s+e(?:t(?!il|m)\w*|d(?:er\s+m[ıi]s[ıi]n(?:[ıi]z)?|ebilir\s+m[ıi]s[ıi]n(?:[ıi]z)?|elim))|"
+    r"raporla(?:yabilir\s+m[ıi]s[ıi]n(?:[ıi]z)?|yalım|sana)?|"
+    r"hesapla(?:yabilir\s+m[ıi]s[ıi]n(?:[ıi]z)?|yalım|sana)?)\b|"
     r"\b(?:yaz|düzelt|duzelt|güncelle|guncelle|değiştir|degistir|kaldır|kaldir|oluştur|olustur|"
-    r"geliştir|gelistir|taşı|tasi|çevir|cevir|başla|basla|hızlandır|hizlandir|temizle|uyarlayalım|yapalım|yapalim)"
+    r"geliştir|gelistir|taşı|tasi|çevir|cevir|başla|basla|hızlandır|hizlandir|temizle|uyarlayalım)"
     r"(?:abilir|ebilir|ır|ir|ur|ür|ar|er|alım|elim|sana|sene|in|ın|un|ün|iniz|ınız|mısın|misin|musun|müsün)?\b"
     r")",
     re.IGNORECASE,
@@ -2057,18 +2084,30 @@ _PASTED_BLOCKQUOTE_LINE_RE = _LazyRegex(r"^\s*>")
 _PASTED_DIFF_LINE_RE = _LazyRegex(r"^(?:diff --git |index [0-9a-f]{6,}\.\.|--- [ab]/|\+\+\+ [ab]/|@@ -\d+)")
 _PASTED_TABLE_LINE_RE = _LazyRegex(r"^\s*\|.+\|\s*$")
 _PASTED_AUDIT_FINDING_LINE_RE = _LazyRegex(
-    r"^\s*(?:[-*•]\s+)?(?:\*\*)?\[?(?:CRITICAL|HIGH|MEDIUM|LOW|INFO|PASS|FAIL|WARN(?:ING)?|"
-    r"CONFIRMED|REFUTED|FINDING\s*#?\d+|F-\d+|P\d+|H-\d+)\]?(?:\*\*)?[:\s|]",
+    r"^\s*(?:(?:[-*•]|\d+[.)])\s+)?(?:"
+    r"(?:\*\*)?\[(?:CRITICAL|HIGH|MEDIUM|LOW|INFO|PASS|FAIL|WARN(?:ING)?|CONFIRMED|REFUTED|"
+    r"FINDING\s*#?\d+|BULGU\s*#?\d+|SEVERITY|ÖNEM|ONEM|[FSBWHP]-?\d+)\](?:\*\*)?[:\s|]|"
+    r"\*\*(?:CRITICAL|HIGH|MEDIUM|LOW|INFO|PASS|FAIL|WARN(?:ING)?|CONFIRMED|REFUTED|"
+    r"FINDING\s*#?\d+|BULGU\s*#?\d+|SEVERITY|ÖNEM|ONEM|[FSBWH]-\d+|P\d+)\*\*[:\s|]|"
+    r"(?:CRITICAL|HIGH|MEDIUM|LOW|INFO|PASS|FAIL|WARN(?:ING)?|CONFIRMED|REFUTED|"
+    r"FINDING\s*#?\d+|BULGU\s*#?\d+|SEVERITY|ÖNEM|ONEM|[FSBWH]-\d+|P\d+)\s*[:|]|"
+    r"(?:FINDING\s*#?\d+|BULGU\s*#?\d+|[FSBWH]-\d+)\s+[—–-]"
+    r")",
     re.IGNORECASE,
 )
 _PASTED_REPORT_BOUNDARY_RE = _LazyRegex(
-    r"^\s*(?:---+\s*$|#{1,4}\s+(?:Findings?|Audit(?:\s+Report)?|Review(?:\s+Summary)?|Defects?|"
-    r"Issues?|Bulgular|Denetim(?:\s+Raporu)?|İnceleme(?:\s+Raporu)?|Rapor)\b)",
+    r"^\s*(?:---+\s*$|(?:(?:#{1,4}\s+)|(?:\*\*\s*))?"
+    r"(?:Findings?|Audit(?:\s+(?:Report|Summary|Notes?))?|Review(?:\s+(?:Report|Summary|Notes?|Comments?))?|"
+    r"External\s+(?:Review|Evaluation|Audit)|Evaluation(?:\s+(?:Report|Summary|Notes?))?|"
+    r"Assessment(?:\s+(?:Report|Summary))?|Strengths?\s*(?:&|and|ve)\s*Weaknesses?|Defects?|Issues?|"
+    r"Bulgular|Denetim(?:\s+(?:Raporu|Özeti|Notları))?|İnceleme(?:\s+(?:Raporu|Özeti|Notları))?|"
+    r"Değerlendirme(?:\s+(?:Raporu|Özeti|Notları))?|Rapor)(?:\s*:(?:\s*\*\*)?|\s*\*\*(?:\s*:)?)?\s*$)",
     re.IGNORECASE,
 )
 _PASTED_REPORT_SIGNAL_RE = _LazyRegex(
-    r"(?:\b(?:CRITICAL|HIGH|MEDIUM|Severity|Verdict|CONFIRMED|REFUTED|Bulgu|Önem)\b|"
-    r"\b[A-Za-z0-9_.-]+\.[A-Za-z]{1,5}:\d+\b|^\s*\|.+\|\s*$)",
+    r"(?:\b(?:CRITICAL|HIGH|MEDIUM|Severity|Verdict|CONFIRMED|REFUTED|Bulgu|Önem|Score|Puan)\b|"
+    r"(?<![\d/])(?:10|[0-9])/10(?![\d/])|\b[SBWF]-\d+\b|"
+    r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]+\.[A-Za-z]{1,5}:\d+\b|^\s*\|.+\|\s*$)",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -2076,12 +2115,17 @@ _READONLY_HINT_ALLOWLIST_SKILLS = frozenset({"diagnosing-bugs", "porter"})
 _READONLY_HINT_ALLOWLIST_ROUTES = frozenset({
     "route:builtin:antigravity-guide",
     "route:builtin:agy-customizations",
-    "route:subagent:research",
+    "route:subagent:doc-research",
 })
 _SHORT_ACTION_INTENT_RE = _LazyRegex(
     rf"{_PATH_WORD_PRE}(?:"
     r"(?:migration|migrasyon|test|doküman|dokuman|endpoint|servis|özellik|ozellik|middleware|webhook|handler|controller)\s+"
     r"(?:yaz\w*|ekle\w*|oluştur\w*|olustur\w*|geliştir\w*|gelistir\w*|uygula\w*|kodla\w*)|"
+    r"oyun\w*\s+(?:uygulama\w*\s+)?yap(?!ıl|il|ıs|is|ay)\w*|"
+    r"uygulama\w*\s+(?:yap(?!ıl|il|ıs|is|ay)|yaz(?!ıl|il|dır|dir|ıs|is|ar(?:ı|i|l|\b(?!\s+m[ıi]s[ıi]n)))|oluştur(?!ul)|olustur(?!ul))\w*|"
+    r"site\w*\s+(?:yap(?!ıl|il|ıs|is|ay)|kur(?!ul|tar|al(?!ım|im)|um|gu)|oluştur(?!ul)|olustur(?!ul))\w*|"
+    r"program\w*\s+yaz(?!ıl|il|dır|dir|ıs|is|ar(?:ı|i|l|\b(?!\s+m[ıi]s[ıi]n)))\w*|"
+    r"\w+\s+çök\w*|"
     r"(?:add|build|create)\s+(?:an?\s+)?(?:endpoint|service|route|handler|middleware)|"
     r"refactor\s+et\w*|alter\s+table"
     rf"){_PATH_WORD_POST}",
@@ -2095,12 +2139,16 @@ def _strip_pasted_review_and_quote_blocks(text: str) -> str:
         return ""
     lines = text.splitlines()
     if len(lines) >= 4:
-        for idx, line in enumerate(lines):
-            if idx == 0:
-                continue
-            if _PASTED_REPORT_BOUNDARY_RE.match(line):
-                tail = "\n".join(lines[idx + 1 :])
-                if _PASTED_REPORT_SIGNAL_RE.search(tail):
+        last_sig_idx = -1
+        for r_idx in range(len(lines) - 1, 0, -1):
+            if _PASTED_REPORT_SIGNAL_RE.search(lines[r_idx]):
+                last_sig_idx = r_idx
+                break
+        if last_sig_idx > 1:
+            for idx in range(1, last_sig_idx):
+                line = lines[idx]
+                ls = line.lstrip()
+                if ls.startswith(("---", "#")) and _PASTED_REPORT_BOUNDARY_RE.match(line):
                     lines = lines[:idx]
                     break
     hunk_hdr_rx = getattr(_strip_pasted_review_and_quote_blocks, "_hunk_hdr_rx", None)
@@ -2111,8 +2159,10 @@ def _strip_pasted_review_and_quote_blocks(text: str) -> str:
     in_diff_hunk = False
     hunk_old: Optional[int] = None
     hunk_new: Optional[int] = None
+    stripped_finding_indent: Optional[int] = None
     for line in lines:
         if line and line[0] in "di-+@" and _PASTED_DIFF_LINE_RE.match(line):
+            stripped_finding_indent = None
             in_diff_hunk = True
             mh = hunk_hdr_rx.match(line)
             if mh:
@@ -2155,15 +2205,151 @@ def _strip_pasted_review_and_quote_blocks(text: str) -> str:
                     continue
                 in_diff_hunk = False
         s = line.lstrip()
-        if s:
-            c0 = s[0]
-            if c0 == ">" and _PASTED_BLOCKQUOTE_LINE_RE.match(line):
+        indent = len(line) - len(s)
+        if not s:
+            stripped_finding_indent = None
+            kept.append(line)
+            continue
+        if stripped_finding_indent is not None:
+            if indent > stripped_finding_indent:
                 continue
-            if c0 == "|" and _PASTED_TABLE_LINE_RE.match(line):
-                continue
-            if (c0 in "-*•[" or c0.lower() in "chmlipfwrı" or c0 == "İ") and _PASTED_AUDIT_FINDING_LINE_RE.match(line):
-                continue
+            stripped_finding_indent = None
+        c0 = s[0]
+        if c0 == ">" and _PASTED_BLOCKQUOTE_LINE_RE.match(line):
+            continue
+        if c0 == "|" and _PASTED_TABLE_LINE_RE.match(line):
+            continue
+        if (
+            c0 in "-*•["
+            or c0.isdigit()
+            or c0.lower() in "chmlipfwrıböso"
+            or c0 == "İ"
+        ) and _PASTED_AUDIT_FINDING_LINE_RE.match(line):
+            stripped_finding_indent = indent
+            continue
         kept.append(line)
+
+    # Strip pasted review/critique bullet or numbered blocks lacking `---` separators
+    # (either introduced by a review/audit framing line or composed of >=2 file:line critique bullets).
+    if len(kept) >= 2:
+        strip_rxs = getattr(_strip_pasted_review_and_quote_blocks, "_review_block_rxs", None)
+        if strip_rxs is None:
+            skill_alt = "|".join(re.escape(k) for k in sorted(_SKILL_HINT_BY_NAME, key=len, reverse=True))
+            strip_rxs = (
+                re.compile(
+                    r"(?:değerlendirme\w*|inceleme\w*|denetim\w*|rapor\w*|geri\s+bildirim\w*|bulgu\w*|"
+                    r"\b(?:review|audit|evaluation|assessment|critique|feedback|report)\b)",
+                    re.IGNORECASE,
+                ),
+                re.compile(r"^(\s*)(?:[-*•]|\d+[.)])\s+"),
+                re.compile(
+                    rf"(?:(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]+\.[A-Za-z]{{1,5}}:\d+\b|"
+                    r"`[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+(?::\d+)?`|"
+                    rf"`(?:{skill_alt})`|"
+                    r"(?:\[|\*\*)(?:CRITICAL|HIGH|MEDIUM|LOW|CONFIRMED|REFUTED)(?:\]|\*\*)|"
+                    r"\b(?:CRITICAL|HIGH|MEDIUM|LOW|Severity|Verdict|CONFIRMED|REFUTED|Bulgu|Önem|Score|Puan)\s*[:|]|"
+                    r"(?<![\d/])(?:10|[0-9])/10(?![\d/])|\b(?:[FSBWH]-\d+|P\d+)\b|"
+                    r"\b\d+(?:\.\d+)?\s*(?:KB|KiB|bytes|bayt)\b)",
+                    re.IGNORECASE,
+                ),
+                re.compile(
+                    r"^\s*(?:[-*•]|\d+[.)])\s+(?:\*\*)?`?[A-Za-z0-9_./-]+\.[A-Za-z]{1,5}:\d+`?(?:\*\*)?\s*(?:[:—–-]|\([^)\n]*\)\s*[:—–-])"
+                ),
+                re.compile(
+                    r"\b(?:aşağıdaki|asagidaki|şu|su|bu|below|following|here\s+is|pasted)\b",
+                    re.IGNORECASE,
+                ),
+                re.compile(rf"(?<![/\w-])(?:{skill_alt})(?![/\w-])", re.IGNORECASE),
+            )
+            setattr(_strip_pasted_review_and_quote_blocks, "_review_block_rxs", strip_rxs)
+        framing_rx, list_item_rx, critique_sig_rx, coord_bullet_rx, intro_cue_rx, bare_skill_rx = strip_rxs
+        final_lines: List[str] = []
+        i = 0
+        n = len(kept)
+        while i < n:
+            cur = kept[i]
+            cur_s = cur.strip()
+            # Case A: styled review/audit heading or framing line followed (within <=1 blank line) by >=2-item bullet block
+            is_styled_report_heading = bool(
+                cur_s
+                and cur_s.startswith(("**", "#"))
+                and _PASTED_REPORT_BOUNDARY_RE.match(cur)
+            )
+            is_framing = is_styled_report_heading or bool(
+                cur_s
+                and len(cur_s) <= 220
+                and not list_item_rx.match(cur)
+                and framing_rx.search(cur_s)
+                and (cur_s.rstrip("*_` ").endswith(":") or intro_cue_rx.search(cur_s))
+            )
+            if is_framing:
+                j = i + 1
+                if j < n and not kept[j].strip():
+                    j += 1
+                m_first = list_item_rx.match(kept[j]) if j < n else None
+                if m_first is not None:
+                    base_indent = len(m_first.group(1))
+                    item_count = 0
+                    k = j
+                    while k < n:
+                        ln = kept[k]
+                        ln_s = ln.lstrip()
+                        if not ln_s:
+                            if k + 1 < n and list_item_rx.match(kept[k + 1]):
+                                k += 1
+                                continue
+                            break
+                        ln_indent = len(ln) - len(ln_s)
+                        if list_item_rx.match(ln):
+                            if ln_indent <= base_indent:
+                                item_count += 1
+                            k += 1
+                            continue
+                        if ln_indent > base_indent:
+                            k += 1
+                            continue
+                        break
+                    if item_count >= 2:
+                        block_text = "\n".join(kept[j:k])
+                        has_critique_sigs = (
+                            sum(1 for _ in itertools.islice(critique_sig_rx.finditer(block_text), 2)) >= 2
+                        )
+                        has_styled_skill_mentions = is_styled_report_heading and (
+                            sum(1 for _ in itertools.islice(bare_skill_rx.finditer(block_text), 2)) >= 2
+                        )
+                        if has_critique_sigs or has_styled_skill_mentions:
+                            final_lines.append(cur)
+                            i = k
+                            continue
+            # Case B: unframed contiguous >=2-item block of `file.ext:line` critique bullets
+            m_coord = list_item_rx.match(cur)
+            if m_coord is not None and coord_bullet_rx.match(cur):
+                base_indent = len(m_coord.group(1))
+                coord_items = 0
+                k = i
+                while k < n:
+                    ln = kept[k]
+                    ln_s = ln.lstrip()
+                    if not ln_s:
+                        if k + 1 < n and coord_bullet_rx.match(kept[k + 1]):
+                            k += 1
+                            continue
+                        break
+                    ln_indent = len(ln) - len(ln_s)
+                    if coord_bullet_rx.match(ln):
+                        coord_items += 1
+                        k += 1
+                        continue
+                    if ln_indent > base_indent:
+                        k += 1
+                        continue
+                    break
+                if coord_items >= 2:
+                    i = k
+                    continue
+            final_lines.append(cur)
+            i += 1
+        kept = final_lines
     return "\n".join(kept).strip()
 
 
@@ -3375,6 +3561,24 @@ def _collect_invocation_skill_hints(
                     continue
             elif not pat_or_rx.search(scan_text):
                 continue
+            if skill_name == "database-migrations":
+                db_guards = getattr(_collect_invocation_skill_hints, "_db_context_guards", None)
+                if db_guards is None:
+                    db_guards = (
+                        re.compile(
+                            r"\b(?:sql|migration\w*|migrasyon\w*|veritaban\w*|postgres\w*|mysql|sqlite|"
+                            r"prisma|drizzle|alembic|django|knex|typeorm|şema\w*|sema\w*|alter\s+table|backfill|"
+                            r"foreign\s+key|primary\s+key|not\s+null)\b",
+                            re.IGNORECASE,
+                        ),
+                        re.compile(
+                            r"\b(?:html|css|grid|ui|react|vue|svelte|frontend|bileşen\w*|datatable|excel|xlsx?|csv|dataframe|pandas)\b",
+                            re.IGNORECASE,
+                        ),
+                    )
+                    setattr(_collect_invocation_skill_hints, "_db_context_guards", db_guards)
+                if db_guards[1].search(scan_text) and not db_guards[0].search(scan_text):
+                    continue
             if skill_name == "harness":
                 h_guards = getattr(_collect_invocation_skill_hints, "_harness_guards", None)
                 if h_guards is None:
@@ -3431,7 +3635,7 @@ def _collect_invocation_skill_hints(
         skill_candidates = [c for c in skill_candidates if not (c[2] == "rust-harden" and c[0] == 0)]
     if any(c[2] in ("game-engineering", "game-director") for c in skill_candidates):
         skill_candidates = [c for c in skill_candidates if not (c[2] == "vibecoder" and c[0] == 0)]
-    if any(c[2] == "vibecoder" for c in skill_candidates) and not _HEAVY_WORKFLOW_PROSE_RE.search(scan_text):
+    if any(c[2] in ("vibecoder", "game-engineering", "game-director") for c in skill_candidates) and not _HEAVY_WORKFLOW_PROSE_RE.search(scan_text):
         h_guards = getattr(_collect_invocation_skill_hints, "_harness_guards", None)
         has_gate_phrase = bool(h_guards and h_guards[0].search(scan_text))
         if not has_gate_phrase:
@@ -3634,8 +3838,8 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
     prompt_with_inline = _extract_user_request_with_inline(raw_prompt).strip() if raw_prompt else ""
     is_aux_readonly = _is_auxiliary_readonly_context(payload, prompt_with_inline)
     scan_text = cleaned[:16384]
-    hint_scan_text = _strip_pasted_review_and_quote_blocks(scan_text)
     raw_for_inline = _strip_pasted_review_and_quote_blocks(prompt_with_inline) if prompt_with_inline else ""
+    hint_scan_text = _INLINE_CODE_RE.sub(" ", raw_for_inline).strip()[:16384] if raw_for_inline else ""
     inline_cmd_surface = _extract_explicit_inline_command_tokens(raw_for_inline) if raw_for_inline else ""
     explicit_text = f"{hint_scan_text} {inline_cmd_surface}".strip() if inline_cmd_surface else hint_scan_text
     normalized = re.sub(r"[.!?,;:]+$", "", scan_text.lower()).strip()

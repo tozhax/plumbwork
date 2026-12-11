@@ -252,7 +252,7 @@ class TestPreInvocationSkillSuggest(HooksTempCase):
             ),
             (
                 "Please check the external documentation and official sdk docs for this library.",
-                "Subagent `research`",
+                "Subagent `doc-research`",
             ),
             (
                 "Bu uzun derleme hatası ve tip hatası izini çöz.",
@@ -3132,7 +3132,7 @@ class TestW1RoutingAndContextSignals(HooksTempCase):
             ("Review this breaking wire protocol change and migration rollback safety.", "`contract-change-auditor`"),
             ("Check formal specification axioms for state machine invariant consistency.", "`spec-consistency-auditor`"),
             ("Resolve these TypeScript build errors in tsc compiler output.", "Subagent `build-error-resolver`"),
-            ("Read the official external SDK docs for the latest API behavior.", "Subagent `research`"),
+            ("Read the official external SDK docs for the latest API behavior.", "Subagent `doc-research`"),
         ]
         with mock.patch("pathlib.Path.home", return_value=fake_home):
             for idx, (prompt, expected) in enumerate(matrix):

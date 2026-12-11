@@ -1374,7 +1374,7 @@ def _handle_invoke_subagent_pre_tool_use(
             custom_registered = type_name in [
                 str(x).lower() for x in (conv_entry.get("custom_subagents") or []) if isinstance(x, str)
             ]
-    targets_cust = (type_name not in _ptu._READONLY_SUBAGENT_TYPES) and (
+    targets_cust = (not _ptu._is_readonly_subagent(type_name, workspaces)) and (
         custom_registered
         or _ptu._text_targets_customization(
             combined_brief, workspaces, fallback_ws=workspace, effective_cwd=effective_cwd
