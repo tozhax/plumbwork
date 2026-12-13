@@ -471,10 +471,10 @@ class TestV325UiSlopAndSkillsSync(unittest.TestCase):
             self.assertIn(needle, sec_md)
 
         mobile_md = (REPO_ROOT / "skills" / "ui-refinery" / "references" / "native-mobile.md").read_text(encoding="utf-8")
-        self.assertRegex(mobile_md, r'AUDITED_SHA="88363dd597b7b875f9baa6192c06d2603a890d2b"')
+        self.assertRegex(mobile_md, r'AUDITED_SHA="8d23bbf9f3dbe877ebd1f934147da6d534c17b06"')
         for needle in (
             "skills/unslop-anything/scripts/detect.js",
-            "88363dd597b7b875f9baa6192c06d2603a890d2b",
+            "8d23bbf9f3dbe877ebd1f934147da6d534c17b06",
             "fixedSize",
             "hidesBackButton",
             "withClampedTextScaling",
@@ -485,7 +485,7 @@ class TestV325UiSlopAndSkillsSync(unittest.TestCase):
         managed_md = (REPO_ROOT / "skills" / "rustify" / "references" / "managed-go-python.md").read_text(encoding="utf-8")
         for needle in ("held-out", "cases.jsonl", "recorded-from.json"):
             self.assertIn(needle, rustify_md)
-        for needle in ("obligations --evidence|--check", "record [--sandbox] [--messages]", "fuzz [--sandbox]", "selftest", "Swift"):
+        for needle in ("obligations --evidence|--check", "record [--sandbox] [--messages|--no-messages]", "fuzz [--sandbox]", "selftest", "Swift"):
             self.assertIn(needle, managed_md)
 
         td_md = (REPO_ROOT / "skills" / "harness" / "references" / "test-design.md").read_text(encoding="utf-8")
@@ -521,9 +521,9 @@ class TestV325UpstreamLedgerHonestSync(unittest.TestCase):
         self.assertEqual(len(tracked), 5)
         expected_commits = {
             "rea": "rea-agents-7.1.0",
-            "rust-anything": "v5.3.0",
+            "rust-anything": "v5.3.1",
             "safe-anything": "v1.2.1",
-            "unslop-anything": "v3.5.0",
+            "unslop-anything": "v4.0.0",
             "rea-games": "v1.2.1",
         }
         for key, expected_ref in expected_commits.items():

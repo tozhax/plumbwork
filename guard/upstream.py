@@ -37,6 +37,7 @@ KNOWN_BUILTIN_SKILLS: Tuple[str, ...] = (
     "migrate-workflows",
     "native_swarm",
     "native_swarm_coordination",
+    "native_swarm_sizing",
     "permissioned-github",
     "plugin",
     "run-workflow",
@@ -46,7 +47,7 @@ KNOWN_BUILTIN_SKILLS: Tuple[str, ...] = (
     "ui-plugin-navigation",
 )
 DEFAULT_BUILTIN_BUNDLE_CHECKSUM = (
-    "builtin:b073bc1b8e3cd687267d8642b54de9908d84e7cfa94f01acd7631731b5b7c973,"
+    "builtin:5836de107caea933bb157c494ece2c66bd51dc9c319a4930f5bbb7e915f57d02,"
     "contrib:f60cbedd453502d7324e2f5832e7ea010b30d021a75b2f13989f2a125c06dccd"
 )
 DEFAULT_KNOWN_PLACEHOLDER_MODELS: Dict[str, str] = {
@@ -76,6 +77,7 @@ DEFAULT_MODEL_COMPACTION_CEILINGS: Dict[str, int] = {
     "gemini-3": 512_000,
     "claude-opus": 180_000,
     "claude-sonnet": 180_000,
+    "gpt-6": 240_000,
     "gpt-5": 240_000,
     "default": 200_000,
 }
@@ -764,7 +766,7 @@ class UpstreamAuditorBridge:
                     "repo": "erkamyaman/rust-anything",
                     "branch": "main",
                     "track": "release",
-                    "last_synced_commit": "v5.3.0",
+                    "last_synced_commit": "v5.3.1",
                     "target_skills": ["rustify", "rust-harden"],
                 },
                 "safe-anything": {
@@ -780,7 +782,7 @@ class UpstreamAuditorBridge:
                     "repo": "erkamyaman/unslop-anything",
                     "branch": "main",
                     "track": "release",
-                    "last_synced_commit": "v3.5.0",
+                    "last_synced_commit": "v4.0.0",
                     "target_skills": [
                         "ui-refinery",
                     ],

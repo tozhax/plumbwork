@@ -1,6 +1,6 @@
 # native-mobile — Native Mobile UI Quality & Accessibility Reference
 
-> **Upstream Attribution (MIT):** Native mobile tell taxonomy and optional external scanner workflow adapted from [erkamyaman/unslop-anything](https://github.com/erkamyaman/unslop-anything) (`v3.5.0`, MIT License, Copyright (c) 2026 Erkam Yaman), integrated with Plumbwork's `ui-refinery` core contract and `GEMINI.md` Rules 8 and 12. Full license notices ship in `THIRD_PARTY_NOTICES.md`.
+> **Upstream Attribution (MIT):** Native mobile tell taxonomy and optional external scanner workflow adapted from [erkamyaman/unslop-anything](https://github.com/erkamyaman/unslop-anything) (`v4.0.0`, MIT License, Copyright (c) 2026 Erkam Yaman), integrated with Plumbwork's `ui-refinery` core contract and `GEMINI.md` Rules 8 and 12. Full license notices ship in `THIRD_PARTY_NOTICES.md`.
 
 > Part of the `ui-refinery` system. Load on demand alongside the `ui-refinery` core skill (`~/.gemini/config/skills/ui-refinery/SKILL.md`) when building or auditing native iOS (`SwiftUI`, `UIKit`), Android (`Jetpack Compose`, XML Views), `React Native`, or `Flutter` interfaces. Because `check_ui_slop.py` inspects web markup and CSS only (`UI-1`–`UI-24`), this module extends `ui-refinery` across native mobile codebases (Swift, Kotlin/Android XML, React Native, and Dart/Flutter).
 
@@ -13,6 +13,7 @@ Avoiding neon purple gradients and obvious marketing hype is only half the filte
 - **Uniform hairline cards everywhere:** every settings row, KPI, and feed item wrapped in identical `1px`-bordered rounded boxes (`RoundedRectangle`, `Card`, `Surface`, bordered `View`) instead of native grouped lists, sections, or typographic whitespace (`R-05`, `R-14`).
 - **Flat typographic register:** title, subtitle, and metadata clustered within a narrow `13–18 pt/sp` band with weak weight/scale separation and hardcoded sizes that ignore platform Dynamic Type / font-scale settings (`R-06`, `R-39`).
 - **Generic floating chrome:** decorative frosted/blur tab bars, pill badges above every screen title, identical thin-stroke icon grids, and card-in-card nesting replacing genuine platform ergonomics (`R-04`, `R-09`, `R-10`).
+- **Web navigation leaked into mobile apps:** breadcrumb trails (`Breadcrumbs`, `IonBreadcrumbs`) rendered inside phone screens instead of native navigation stacks and back gestures (`R-03`, `R-24`).
 - **Null-Action Calibration (`GEMINI.md` Rule 8):** Before rewriting an existing native screen, verify whether it actually violates Hard Gate rules (`Group 1`, zero waivers) or clusters multiple unmotivated tells. If a screen is already idiomatic, accessible, and legible on both themes and text scales, classify it as **Pass — Healthy (No-Op)** rather than forcing cosmetic churn.
 
 ---
@@ -71,25 +72,25 @@ Avoiding neon purple gradients and obvious marketing hype is only half the filte
 
 ---
 
-## 3. Optional Version-Pinned Static Pre-Scan (`unslop-anything` `v3.5.0`, MIT)
+## 3. Optional Version-Pinned Static Pre-Scan (`unslop-anything` `v4.0.0`, MIT)
 
-When Node `18+` is available and the **user explicitly opts in** to cloning an external static scanner for Swift, Kotlin, XML, Dart, React Native, and web files, you may optionally run `erkamyaman/unslop-anything` strictly at the **pinned tag `v3.5.0`** verified against its audited 40-character commit SHA (`88363dd597b7b875f9baa6192c06d2603a890d2b`).
+When Node `18+` is available and the **user explicitly opts in** to cloning an external static scanner for Swift, Kotlin, XML, Dart, React Native, Flutter `.arb` / iOS `.strings` / `.xcstrings` copy files, and web files, you may optionally run `erkamyaman/unslop-anything` strictly at the **pinned tag `v4.0.0`** verified against its audited 40-character commit SHA (`8d23bbf9f3dbe877ebd1f934147da6d534c17b06`).
 
-- **Supply-Chain Pinning (`GEMINI.md` Rule 12):** Never run unpinned `npx -y unslop-anything@latest`, unpinned `npm install`, `curl | bash`, or unverified moving tags. Obtain explicit user opt-in before network cloning, use a private `mktemp -d` directory with automatic cleanup (`set -euo pipefail`), verify `HEAD` against the audited 40-hex commit SHA for `v3.5.0` before executing `detect.js`, and never write to fixed shared temp directories:
+- **Supply-Chain Pinning (`GEMINI.md` Rule 12):** Never run unpinned `npx -y unslop-anything@latest`, unpinned `npm install`, `curl | bash`, or unverified moving tags. Obtain explicit user opt-in before network cloning, use a private `mktemp -d` directory with automatic cleanup (`set -euo pipefail`), verify `HEAD` against the audited 40-hex commit SHA for `v4.0.0` before executing `detect.js`, and never write to fixed shared temp directories:
 
 ```bash
 # Optional pinned pre-scan (Node 18+; requires explicit user opt-in; never use unpinned npx/@latest)
 set -euo pipefail
-AUDITED_SHA="88363dd597b7b875f9baa6192c06d2603a890d2b"
+AUDITED_SHA="8d23bbf9f3dbe877ebd1f934147da6d534c17b06"
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
-git clone --branch v3.5.0 --depth 1 https://github.com/erkamyaman/unslop-anything.git "$tmp_dir"
+git clone --branch v4.0.0 --depth 1 https://github.com/erkamyaman/unslop-anything.git "$tmp_dir"
 [ "$(git -C "$tmp_dir" rev-parse HEAD)" = "$AUDITED_SHA" ]
 node "$tmp_dir/skills/unslop-anything/scripts/detect.js" <target_dir>
 ```
 
 - **Hard Gate & Waiver Boundary:** Plumbwork does **not** adopt `.unslop-anything/chart.md` project waiver files. Core `Group 1: Hard Gate` rules (`R-02`, `R-03`, `R-17`, `R-18`, `R-23`–`R-28`, `R-32`–`R-40`) remain absolute with zero agent-editable waivers. Treat external scanner output as diagnostic input and verify every finding at `file:line`.
-- **Manual Fallback (`GEMINI.md` Rule 8):** When Node `18+` or the pinned `v3.5.0` checkout is unavailable, skip the external CLI cleanly without installing packages, apply Section 2's platform checklist manually alongside core `ui-refinery` Delivery Gate Blocks 1–4, and record `unslop-anything v3.5.0 static scan` under `Not verified`.
+- **Manual Fallback (`GEMINI.md` Rule 8):** When Node `18+` or the pinned `v4.0.0` checkout is unavailable, skip the external CLI cleanly without installing packages, apply Section 2's platform checklist manually alongside core `ui-refinery` Delivery Gate Blocks 1–4, and record `unslop-anything v4.0.0 static scan` under `Not verified`.
 
 ---
 

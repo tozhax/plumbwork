@@ -96,6 +96,31 @@ def _swarm_scope_key(
     except (OSError, RuntimeError):
         return f"ws:{os.path.abspath(str(ws_cand))}"
 
+def _normalize_swarm_token(raw: str, sigil: str = "") -> str:
+    strip_chars = f" \t\r\n{sigil}" if sigil else " \t\r\n"
+    return raw.lstrip(strip_chars).strip().lower()
+
+
+def _flatten_swarm_text(val: Any, out: List[str], *, depth: int = 0) -> None:
+    if val is None or depth > 3 or len(out) >= 64:
+        return
+    if isinstance(val, str):
+        s = val.strip()
+        if s:
+            out.append(s)
+    elif isinstance(val, list):
+        for item in val[:32]:
+            _flatten_swarm_text(item, out, depth=depth + 1)
+    elif isinstance(val, dict):
+        for k, v in list(val.items())[:32]:
+            _flatten_swarm_text(k, out, depth=depth + 1)
+            _flatten_swarm_text(v, out, depth=depth + 1)
+    else:
+        s = str(val).strip()
+        if s:
+            out.append(s)
+
+
 def _merge_swarm_entries(conv_entry: Any, scope_entry: Any) -> Optional[Dict[str, Any]]:
     """Merges conversation-level and workspace/swarm-scoped `swarm_workers.json` records."""
     c_ok = isinstance(conv_entry, dict)
@@ -123,13 +148,15 @@ def _merge_swarm_entries(conv_entry: Any, scope_entry: Any) -> Optional[Dict[str
             for ch_name, members in raw_ch.items():
                 if not isinstance(ch_name, str) or not ch_name.strip():
                     continue
-                ch_low = ch_name.strip().lstrip("#").lower()
+                ch_low = _normalize_swarm_token(ch_name, "#")
+                if not ch_low:
+                    continue
                 bucket = channels.setdefault(ch_low, [])
                 if isinstance(members, list):
                     for mem in members:
                         if isinstance(mem, str) and mem.strip():
-                            ml = mem.strip().lower()
-                            if ml not in bucket:
+                            ml = _normalize_swarm_token(mem, "@")
+                            if ml and ml not in bucket:
                                 bucket.append(ml)
     if channels:
         merged["channels"] = channels
@@ -158,19 +185,22 @@ def _apply_swarm_entry_mutation(
     prefixes = [str(x) for x in entry.get("prefixes", []) if isinstance(x, str)]
     downgraded = [str(x) for x in entry.get("downgraded", []) if isinstance(x, str)]
     custom_subagents = [str(x) for x in entry.get("custom_subagents", []) if isinstance(x, str)]
-    cust_channels = [str(x).strip().lstrip("#").lower() for x in entry.get("cust_channels", []) if isinstance(x, str) and x.strip()]
+    cust_channels = [
+        tok
+        for x in entry.get("cust_channels", [])
+        if isinstance(x, str) and (tok := _normalize_swarm_token(x, "#"))
+    ]
     conv_has_cust = bool(entry.get("conv_has_cust")) or conv_cust
     rec_scope_tag = str(entry.get("scope_key") or "").strip() or scope_tag.strip()
     channels: Dict[str, List[str]] = {}
     raw_channels = entry.get("channels")
     if isinstance(raw_channels, dict):
         for ck, cv in raw_channels.items():
-            if isinstance(ck, str) and ck.strip():
-                ch_low = ck.strip().lstrip("#").lower()
+            if isinstance(ck, str) and (ch_low := _normalize_swarm_token(ck, "#")):
                 mems = [
-                    str(m).strip().lower()
+                    tok
                     for m in (cv if isinstance(cv, list) else [])
-                    if isinstance(m, str) and m.strip()
+                    if isinstance(m, str) and (tok := _normalize_swarm_token(m, "@"))
                 ]
                 channels[ch_low] = list(dict.fromkeys(mems))[-128:]
 
@@ -194,26 +224,30 @@ def _apply_swarm_entry_mutation(
     if add_custom_subagent and add_custom_subagent not in custom_subagents:
         custom_subagents.append(add_custom_subagent)
     if channel_sub is not None:
-        sub_ch = str(channel_sub[0] or "").strip().lstrip("#").lower()
+        sub_ch = _normalize_swarm_token(str(channel_sub[0] or ""), "#")
         if sub_ch:
             bucket = channels.setdefault(sub_ch, [])
             for raw_m in channel_sub[1] or ():
-                ml = str(raw_m or "").strip().lower()
+                ml = _normalize_swarm_token(str(raw_m or ""), "@")
                 if ml and ml not in bucket:
                     bucket.append(ml)
             channels[sub_ch] = bucket[-128:]
     if cust_channel:
-        cch_low = cust_channel.strip().lstrip("#").lower()
+        cch_low = _normalize_swarm_token(cust_channel, "#")
         if cch_low and cch_low not in cust_channels:
             cust_channels.append(cch_low)
     if channel_unsub is not None:
-        un_ch = str(channel_unsub[0] or "").strip().lstrip("#").lower()
+        un_ch = _normalize_swarm_token(str(channel_unsub[0] or ""), "#")
         if un_ch and un_ch in channels:
-            drop_set = {str(m or "").strip().lower() for m in (channel_unsub[1] or ()) if str(m or "").strip()}
+            drop_set = {
+                tok
+                for m in (channel_unsub[1] or ())
+                if (tok := _normalize_swarm_token(str(m or ""), "@"))
+            }
             if drop_set:
                 channels[un_ch] = [m for m in channels[un_ch] if m not in drop_set]
     if archive_channel:
-        arch_low = archive_channel.strip().lstrip("#").lower()
+        arch_low = _normalize_swarm_token(archive_channel, "#")
         if arch_low:
             channels.pop(arch_low, None)
             cust_channels = [c for c in cust_channels if c != arch_low]
@@ -664,7 +698,7 @@ def _extract_swarm_tokens(args: Dict[str, Any], keys: Sequence[str], sigil: str)
         items = [val] if isinstance(val, str) else (val if isinstance(val, list) else [])
         for item in items:
             if isinstance(item, str) and item.strip():
-                tok = item.strip().lstrip(sigil).lower()
+                tok = _normalize_swarm_token(item, sigil)
                 if tok and tok not in out:
                     out.append(tok)
     return out
@@ -685,28 +719,92 @@ def _handle_swarm_pre_tool_use(
     ledger_ok, conv_entry, _emit_swarm_mutation = _swarm_ledger_context(payload, conv_id, scope_key=scope_key)
 
     existing_cust_channels = {
-        str(x).strip().lstrip("#").lower()
+        tok
         for x in ((conv_entry.get("cust_channels") or []) if isinstance(conv_entry, dict) else [])
-        if isinstance(x, str) and x.strip()
+        if isinstance(x, str) and (tok := _normalize_swarm_token(x, "#"))
     }
 
     if action == "channel":
-        ch_op = str(
-            args.get("op")
-            or args.get("subaction")
-            or args.get("channel_action")
-            or args.get("operation")
-            or ""
-        ).strip().lower()
-        ch_name = str(args.get("channel") or args.get("name") or "").strip().lstrip("#").lower()
-        topic = str(args.get("topic") or args.get("description") or "").strip()
+        r12_parts: List[str] = []
+        for r12_k in ("channel", "name", "topic", "description", "members", "workers", "member", "worker"):
+            _flatten_swarm_text(args.get(r12_k), r12_parts)
         r12_ch = _inspect_delegation_rule12_text(
-            f"{ch_name}\n{topic}".strip(), "swarm", workspaces, workspace, effective_cwd=effective_cwd
+            "\n".join(r12_parts).strip(), "swarm", workspaces, workspace, effective_cwd=effective_cwd
         )
         if r12_ch is not None:
             return r12_ch
+        for str_k in ("op", "subaction", "channel_action", "operation", "channel", "topic", "description"):
+            raw_v = args.get(str_k)
+            if raw_v is not None and not isinstance(raw_v, str):
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"[Harness Swarm Guard] Non-string `{str_k}` argument on `swarm(action='channel')` "
+                        "is prohibited (fail-closed; GEMINI.md Rule 17)."
+                    ),
+                }
+        for mem_k in ("members", "workers", "member", "worker"):
+            raw_mv = args.get(mem_k)
+            if raw_mv is not None and not (
+                isinstance(raw_mv, str)
+                or (isinstance(raw_mv, list) and all(isinstance(x, str) for x in raw_mv))
+            ):
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"[Harness Swarm Guard] Malformed `{mem_k}` argument on `swarm(action='channel')` "
+                        "is prohibited (fail-closed; GEMINI.md Rule 17)."
+                    ),
+                }
+        canon_op = (args.get("op") or "").strip().lower()
+        ch_op = (
+            canon_op
+            or (args.get("subaction") or "").strip().lower()
+            or (args.get("channel_action") or "").strip().lower()
+            or (args.get("operation") or "").strip().lower()
+        )
+        raw_ch = args.get("channel")
+        ch_raw = _normalize_swarm_token(raw_ch, "#") if isinstance(raw_ch, str) else ""
+        raw_name = args.get("name")
+        if raw_name is not None:
+            name_ok = (
+                isinstance(raw_name, str)
+                or (
+                    ch_raw
+                    and ch_op in ("subscribe", "unsubscribe")
+                    and isinstance(raw_name, list)
+                    and all(isinstance(x, str) for x in raw_name)
+                )
+            )
+            if not name_ok:
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        "[Harness Swarm Guard] Malformed `name` argument on `swarm(action='channel')` "
+                        "is prohibited (fail-closed; GEMINI.md Rule 17)."
+                    ),
+                }
+        ch_name = ch_raw or (_normalize_swarm_token(raw_name, "#") if isinstance(raw_name, str) else "")
+        topic = (args.get("topic") or args.get("description") or "").strip()
         if ch_op in ("", "list"):
             return {"decision": "allow"}
+        if ch_op in ("unsubscribe", "archive") and not canon_op:
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"[Harness Swarm Guard] Destructive `swarm(action='channel')` operation (`{ch_op}`) "
+                    "requires canonical `op` parameter (fail-closed; GEMINI.md Rule 17)."
+                ),
+            }
+        alias_members_present = bool(_extract_swarm_tokens(args, ("members", "workers", "member", "worker"), "@"))
+        if ch_op == "unsubscribe" and ch_raw and raw_name is not None and alias_members_present:
+            return {
+                "decision": "deny",
+                "reason": (
+                    "[Harness Swarm Guard] Mixing `name` with alias member keys on "
+                    "`swarm(action='channel', op='unsubscribe')` is prohibited (fail-closed; GEMINI.md Rule 17)."
+                ),
+            }
         if not ledger_ok:
             return {
                 "decision": "force_ask",
@@ -715,7 +813,13 @@ def _handle_swarm_pre_tool_use(
                     "(fail-closed human confirmation required; GEMINI.md Rule 17)."
                 ),
             }
-        member_list = _extract_swarm_tokens(args, ("members", "workers", "member", "worker"), "@")
+        if ch_op == "unsubscribe" and ch_raw and raw_name is not None:
+            member_keys: Tuple[str, ...] = ("name",)
+        elif ch_op in ("subscribe", "unsubscribe") and ch_raw:
+            member_keys = ("members", "workers", "member", "worker", "name")
+        else:
+            member_keys = ("members", "workers", "member", "worker")
+        member_list = _extract_swarm_tokens(args, member_keys, "@")
         if ch_op in ("create", "subscribe"):
             topic_cust = bool(
                 topic
@@ -1042,14 +1146,17 @@ def _handle_post_message_pre_tool_use(
         else {}
     )
     cust_channels_set = {
-        str(x).strip().lstrip("#").lower()
+        tok
         for x in ((conv_entry.get("cust_channels") or []) if isinstance(conv_entry, dict) else [])
-        if isinstance(x, str) and x.strip()
+        if isinstance(x, str) and (tok := _normalize_swarm_token(x, "#"))
     }
     target_channels = list(channel_mentions)
-    norm_arg_channel = channel.lstrip("#").rstrip(".").lower()
+    norm_arg_channel = _normalize_swarm_token(channel, "#")
     if norm_arg_channel and norm_arg_channel not in target_channels:
         target_channels.append(norm_arg_channel)
+    norm_arg_nodot = norm_arg_channel.rstrip(".")
+    if norm_arg_nodot and norm_arg_nodot not in target_channels:
+        target_channels.append(norm_arg_nodot)
     for ch_key in target_channels:
         subs = channels_map.get(ch_key)
         if isinstance(subs, list):

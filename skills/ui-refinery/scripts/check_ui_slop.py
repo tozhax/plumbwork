@@ -10,13 +10,13 @@ Rule families:
   UI-3  Unearned AI visual tells      (purple/pink HSL/OKLCH/OKLAB gradients, decorative blurred blobs, >2 backdrop-blur layers, continuous bounce/ping)
   UI-4  Programmer-art game primaries (raw #FF0000/#00FF00/#0000FF/#FFFF00/#FF00FF/#00FFFF in game/canvas files)
   UI-5  Dead interactive stubs        (href="#", href="javascript:void(0)", empty onClick={() => {}} handlers)
-  UI-6  Viewport zoom disabled        (<meta name="viewport"> with user-scalable=no or maximum-scale < 2)
+  UI-6  Viewport zoom disabled        (<meta name="viewport"> with user-scalable=no or maximum-scale < 2, or root touch-action blocking pinch-zoom)
   UI-7  Focus outline removed         (outline: none/0, outline-none, or outline-hidden without visible focus replacement)
   UI-8  Clickable non-interactive     (<div|span|article|section> click handler missing both role and tabIndex)
   UI-9  Image missing alt             (<img> without alt, decorative aria-hidden/presentation/none, or spread props)
   UI-10 Unlabeled placeholder input   (<input>/<textarea> placeholder-only without bound <label> or accessible name)
   UI-11 Gradient text                 (background-clip: text / bg-clip-text paired with CSS/Tailwind gradient) [blocking]
-  UI-12 Side-stripe accent tab        (thick colored single-side border >=3px on rounded container; exempts blockquote/alert) [blocking]
+  UI-12 Side-stripe accent tab        (thick colored single-side border >=3px on rounded container; exempts blockquote/td/th/alert/status/menuitem/callout/notice/toast/timeline) [blocking]
   UI-13 Skipped heading hierarchy     (sequential heading jump e.g. <h1> -> <h3> in the same file) [blocking]
   UI-14 Typography legibility         (extreme negative tracking <=-0.05em on non-headings or all-caps body <p> >=60 chars) [blocking]
   UI-15 Hard offset drop shadow       (zero-blur hard offset shadow e.g. 4px 4px 0 outside game mode) [advisory]
@@ -24,11 +24,11 @@ Rule families:
   UI-17 Repetitive kicker / eyebrow   (eyebrow/kicker/uppercase pill immediately preceding <h1>-<h3>) [advisory]
   UI-18 Decorative pattern background (repeating-linear-gradient stripes or 2-axis CSS grid outside game mode) [advisory]
   UI-19 DESIGN.md token drift         (hardcoded CSS color/font/radius/font-size outside project DESIGN.md tokens) [advisory]
-  UI-20 Hidden at rest                (.reveal*/.fade-*/[data-reveal] opacity: 0 without .js root guard or @starting-style) [blocking]
+  UI-20 Hidden at rest                (.reveal*/.fade-*/.aos-init/[data-reveal|gsap] opacity: 0 without .js guard, @starting-style, @media (scripting: enabled), or scripting: none fallback; exempts overlays) [blocking]
   UI-21 Hover without focus           (interactive :hover / hover: declared with zero :focus / :focus-visible / focus: rules in file) [blocking]
-  UI-22 Layout-property animation     (CSS transition or @keyframes animating width/height/top/left/right/bottom/margin/padding outside game mode) [blocking]
-  UI-23 Placeholder content           (pravatar/randomuser/via.placeholder/picsum URLs or Lorem ipsum/John Doe/Jane Doe/Acme Corp text, exempting input/textarea placeholder attrs) [blocking]
-  UI-24 RTL physical sides & tracking (physical left/right CSS/Tailwind sides or positive Arabic/Persian/Urdu letter-spacing in RTL files) [blocking]
+  UI-22 Layout-property animation     (CSS transition or @keyframes animating width/height/block-size/inline-size/top/left/right/bottom/inset/gap/margin/padding outside game mode) [blocking]
+  UI-23 Placeholder content           (stock placeholder avatar/image domains, v0 /placeholder*.{svg,jpg,png,webp}, or Lorem ipsum/John Doe/Jane Doe/Acme Corp text, exempting input/textarea placeholder attrs) [blocking]
+  UI-24 RTL physical sides & tracking (physical left/right CSS/Tailwind sides, offsets, corner radii, or positive Arabic/Persian/Urdu letter-spacing in RTL files) [blocking]
 
 Usage:
   python3 skills/ui-refinery/scripts/check_ui_slop.py PATH [PATH ...]
@@ -119,8 +119,8 @@ RULES: Dict[str, RuleSpec] = {
         "UI-6",
         "zoom-disabled",
         "high",
-        "Viewport meta disables pinch-to-zoom (user-scalable=no or maximum-scale < 2)",
-        "R-39 / WCAG 1.4.4: remove user-scalable=no and set maximum-scale >= 2 (or omit it) so zoom stays enabled.",
+        "Viewport meta or page-root touch-action disables pinch-to-zoom (user-scalable=no, maximum-scale < 2, or html/body/:root/* touch-action: none/pan-*)",
+        "R-39 / WCAG 1.4.4: remove user-scalable=no, set maximum-scale >= 2 (or omit it), and avoid zoom-blocking touch-action on html/body/:root/* (use manipulation or include pinch-zoom).",
     ),
     "UI-7": RuleSpec(
         "UI-7",
@@ -226,8 +226,8 @@ RULES: Dict[str, RuleSpec] = {
         "UI-20",
         "hidden-at-rest",
         "high",
-        "Scroll-reveal element hidden at rest (opacity: 0 without .js script guard or @starting-style)",
-        "R-40 / harden.md §3: gate scroll-reveal opacity: 0 under a script-applied root class (.js .reveal) or @starting-style so failed/late JS never ships a blank page.",
+        "Scroll-reveal element (.reveal*/.fade-*/.aos-init/[data-reveal|gsap]) hidden at rest (opacity: 0 without .js guard, @starting-style, @media (scripting: enabled), or scripting: none fallback)",
+        "R-40 / harden.md §3: gate scroll-reveal opacity: 0 under a script-applied root class (.js .reveal), @media (scripting: enabled), @starting-style, or a paired @media (scripting: none) fallback so failed/late JS never ships a blank page.",
         blocking=True,
     ),
     "UI-21": RuleSpec(
@@ -242,7 +242,7 @@ RULES: Dict[str, RuleSpec] = {
         "UI-22",
         "animate-layout",
         "medium",
-        "CSS transition or @keyframes animates layout-reflow property (width/height/top/left/right/bottom/margin/padding) outside game mode",
+        "CSS transition or @keyframes animates layout-reflow property (width/height/block-size/inline-size/top/left/right/bottom/inset/gap/margin/padding) outside game mode",
         "R-19 / R-40 / harden.md §3: animate compositor-only transform/opacity instead of layout-reflow properties.",
         blocking=True,
     ),
@@ -250,7 +250,7 @@ RULES: Dict[str, RuleSpec] = {
         "UI-23",
         "placeholder-content",
         "high",
-        "Stock placeholder avatar/image URL or dummy text (Lorem ipsum, John/Jane Doe, Acme Corp) in rendered content",
+        "Stock placeholder avatar/image URL, v0 /placeholder asset, or dummy text (Lorem ipsum, John/Jane Doe, Acme Corp) in rendered content",
         "R-17 / R-18: replace placeholder URLs and dummy copy with authentic domain data or explicit empty states.",
         blocking=True,
     ),
@@ -258,8 +258,8 @@ RULES: Dict[str, RuleSpec] = {
         "UI-24",
         "rtl-physical",
         "high",
-        "Physical horizontal CSS/Tailwind side or positive cursive letter-spacing in an RTL file",
-        "R-03 / harden.md §2: use CSS/Tailwind logical properties (margin-inline/padding-inline/ms-/me-/ps-/pe-/text-start) and zero positive letter-spacing on Arabic/Persian/Urdu text.",
+        "Physical horizontal CSS/Tailwind side, offset, corner radius, or positive cursive letter-spacing in an RTL file",
+        "R-03 / harden.md §2: use CSS/Tailwind logical properties (margin-inline/padding-inline/inset-inline/border-start-*-radius/ms-/me-/ps-/pe-/start-/end-/rounded-s/rounded-e/text-start) and zero positive letter-spacing on Arabic/Persian/Urdu text.",
         blocking=True,
     ),
 }
@@ -1721,17 +1721,54 @@ _TW_UNSHADED_AI_GRADIENT_STOP_RE = re.compile(
     r"^(?:[a-z0-9_-]+:)*(?:from|via|to)-(?:purple|violet|indigo|pink|fuchsia)$",
     re.IGNORECASE,
 )
-# UI-20..UI-24 patterns (unslop-anything v3.5.0 parity)
+# UI-20..UI-24 & v4.0.0 precision patterns (unslop-anything v4.0.0 parity)
 _CSS_REVEAL_SEL_RE = re.compile(
-    r"(?:^|[\s>+~,(])(?:\.(?:reveal[a-z0-9_-]*|fade-[a-z0-9_-]*)|\[data-reveal(?:=[^\]]*)?\])(?=$|[\s.:#\[>+~,)])",
+    r"(?:^|[\s>+~,(])(?:\.(?:reveal[a-z0-9_-]*|fade-[a-z0-9_-]*|aos-init)|\[data-(?:reveal|gsap)(?:=[^\]]*)?\])(?=$|[\s.:#\[>+~,)])",
     re.IGNORECASE,
 )
 _CSS_JS_GUARD_RE = re.compile(
     r"(?:^|[\s,(])(?:html|:root|body)?(?:\.(?:js|has-js|js-enabled|js-ready|hydrated)|\[data-js(?:=[^\]]*)?\])\)?(?=[\s>+~])",
     re.IGNORECASE,
 )
-_TW_REVEAL_CLASS_RE = re.compile(r"^(?:reveal[a-z0-9_-]*|fade-[a-z0-9_-]*)$", re.IGNORECASE)
-_DATA_REVEAL_ATTR_RE = re.compile(r"(?:^|\s)data-reveal(?:\s*=|\s|/|>|$)", re.IGNORECASE)
+_CSS_REVEAL_TOK_RE = re.compile(
+    r"\.(?:reveal[a-z0-9_-]*|fade-[a-z0-9_-]*|aos-init)|\[data-(?:reveal|gsap)(?:=[^\]]*)?\]",
+    re.IGNORECASE,
+)
+_CSS_MEDIA_NEG_OR_RE = re.compile(r"\b(?:not|or)\b", re.IGNORECASE)
+_CSS_IS_WHERE_WRAP_RE = re.compile(r"^:(?:is|where)\((.*)\)$", re.IGNORECASE)
+_TW_REVEAL_CLASS_RE = re.compile(r"^(?:reveal[a-z0-9_-]*|fade-[a-z0-9_-]*|aos-init)$", re.IGNORECASE)
+_DATA_REVEAL_ATTR_RE = re.compile(r"(?:^|\s)data-(?:reveal|gsap)(?:\s*=|\s|/|>|$)", re.IGNORECASE)
+_TW_UTILITY_PREFIXES = (
+    "bg-", "text-", "border-", "ring-", "outline-", "fill-", "stroke-", "from-", "via-", "to-",
+    "z-", "w-", "h-", "max-w-", "min-w-", "max-h-", "min-h-", "size-",
+    "p-", "px-", "py-", "pt-", "pr-", "pb-", "pl-", "ps-", "pe-",
+    "m-", "mx-", "my-", "mt-", "mr-", "mb-", "ml-", "ms-", "me-",
+    "gap-", "space-", "shadow-", "rounded-", "duration-", "delay-", "ease-", "animate-",
+    "font-", "tracking-", "leading-", "opacity-", "inset-", "top-", "right-", "bottom-", "left-",
+)
+_UI12_EXEMPT_CLASS_SEGMENTS = frozenset({"alert", "callout", "notice", "toast", "timeline"})
+_CSS_UI12_EXEMPT_SEL_RE = re.compile(
+    r"(?:(?<![.#a-zA-Z0-9_-])(?:blockquote|td|th)(?=$|[\s.:#\[>+~,)])"
+    r"|\[\s*role\s*=\s*[\"']?(?:alert|status|menuitem)[\"']?\s*\])",
+    re.IGNORECASE,
+)
+_UI20_OVERLAY_SEGMENTS = frozenset({
+    "modal", "dialog", "toast", "tooltip", "popover", "dropdown", "drawer", "offcanvas",
+})
+_CSS_UI20_OVERLAY_SEL_RE = re.compile(
+    r"(?:(?<![.#a-zA-Z0-9_-])dialog(?=$|[\s.:#\[>+~,)])"
+    r"|\[\s*role\s*=\s*[\"']?(?:dialog|alertdialog|tooltip)[\"']?\s*\])",
+    re.IGNORECASE,
+)
+_CSS_ROOT_ELEM_SEG_RE = re.compile(r"^(?:html|body|:root)(?=$|[.#:\[])", re.IGNORECASE)
+_CSS_ROOT_ANCESTOR_SEG_RE = re.compile(r"^(?:html|:root)(?=$|[.#:\[])", re.IGNORECASE)
+_TOUCH_ACTION_PAN_TOKENS = frozenset({"pan-x", "pan-y", "pan-left", "pan-right", "pan-up", "pan-down"})
+_TOUCH_ACTION_CSS_WIDE = frozenset({"inherit", "initial", "unset", "revert", "revert-layer"})
+_TOUCH_ACTION_ALLOW_TOKENS = frozenset({"auto", "manipulation", "pinch-zoom"}) | _TOUCH_ACTION_CSS_WIDE
+_TOUCH_ACTION_VALID_TOKENS = _TOUCH_ACTION_PAN_TOKENS | _TOUCH_ACTION_ALLOW_TOKENS | frozenset({"none"})
+_JSX_TOUCH_ACTION_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])touchAction\s*:\s*(?:\"([^\"]*)\"|'([^']*)'|`([^`]*)`)",
+)
 _TW_ANY_FOCUS_RE = re.compile(r"^(?:[a-z0-9_-]+:)*(?:focus|focus-visible|focus-within):", re.IGNORECASE)
 _TW_HOVER_RE = re.compile(r"^(?:[a-z0-9_-]+:)*hover:", re.IGNORECASE)
 _INTERACTIVE_TAGS = frozenset({"a", "button", "input", "select", "textarea", "summary"})
@@ -1746,12 +1783,13 @@ _CSS_INTERACTIVE_ATTR_RE = re.compile(
     re.IGNORECASE,
 )
 _CSS_INTERACTIVE_CLASS_RE = re.compile(
-    r"\.(?:btn|button|cta|link|nav-|tab|action|toggle|menu-|menuitem|chip|close|submit|icon-btn|pill-btn|dropdown-item)[a-z0-9_-]*(?=$|[\s.:#\[>+~,)])",
+    r"\.(?:(?:btn|button|cta|link|nav-|action|toggle|menu-|menuitem|chip|close|submit|icon-btn|pill-btn|dropdown-item)[a-z0-9_-]*|tab(?:[-_][a-z0-9_-]*)?)(?=$|[\s.:#\[>+~,)])",
     re.IGNORECASE,
 )
 _CSS_CLASS_TOKEN_IN_SEL_RE = re.compile(r"\.([a-zA-Z_-][a-zA-Z0-9_-]*)")
 _CSS_LAYOUT_PROP_RE = re.compile(
-    r"^(?:(?:min-|max-)?(?:width|height)|top|left|right|bottom|margin(?:-[a-z-]+)?|padding(?:-[a-z-]+)?)$",
+    r"^(?:(?:min-|max-)?(?:width|height|block-size|inline-size)|top|left|right|bottom|"
+    r"inset(?:-[a-z-]+)?|(?:row-|column-)?gap|margin(?:-[a-z-]+)?|padding(?:-[a-z-]+)?)$",
     re.IGNORECASE,
 )
 _TW_ARB_TRANSITION_RE = re.compile(r"^(?:[a-z0-9_-]+:)*transition-\[([^\]\s]{1,120})\]$", re.IGNORECASE)
@@ -1760,7 +1798,12 @@ _JSX_TRANSITION_RE = re.compile(
     re.IGNORECASE,
 )
 _PLACEHOLDER_IMG_URL_RE = re.compile(
-    r"(?:https?:)?//(?:[a-z0-9-]+\.)?(?:pravatar\.cc|randomuser\.me|via\.placeholder\.com|picsum\.photos)(?=[/?#\"'`\s>)]|$)",
+    r"(?:https?:)?//(?:[a-z0-9-]+\.){0,3}(?:"
+    r"pravatar\.cc|randomuser\.me|via\.placeholder\.com|picsum\.photos|"
+    r"ui-avatars\.com|api\.dicebear\.com|source\.unsplash\.com|lorem\.space|"
+    r"placedog\.net|placehold\.co|dummyimage\.com"
+    r")(?=[/?#\"'`\s>)]|$)"
+    r"|(?<=[\"'(\s`/=])placeholder(?:[-_][a-z0-9_-]{1,32})?\.(?:svg|jpe?g|png|webp)(?=[?#\"'`\s>)]|$)",
     re.IGNORECASE,
 )
 _PLACEHOLDER_COPY_RE = re.compile(
@@ -1789,13 +1832,17 @@ _CURSIVE_RTL_LANG_RE = re.compile(
 )
 _RTL_PHYSICAL_SIDE_PROPS = frozenset({
     "margin-left", "margin-right", "padding-left", "padding-right", "border-left", "border-right",
+    "left", "right",
+    "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius",
 })
 _RTL_ZERO_OR_NONE = frozenset({"0", "0px", "0rem", "0em", "none", "initial", "unset", "inherit"})
 _CSS_POS_LEN_RE = re.compile(r"^\+?([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:em|rem|px|ch|ex|%)$", re.IGNORECASE)
 _TW_RTL_PHYSICAL_RE = re.compile(
-    r"^(?:[a-z0-9_-]+:)*(?:-?(?:ml|mr|pl|pr)-(?!0(?:\.0)?$|\[0(?:px|rem|em)?\]$)(?:[a-z0-9/._-]+|\[[^\]\s]+\])"
-    r"|border-[lr](?:-(?!0$|\[0(?:px|rem|em)?\]$)(?:[a-z0-9/._-]+|\[[^\]\s]+\]))?"
-    r"|text-(?:left|right))$",
+    r"^(?:[a-z0-9_-]+:)*!?(?:-?(?:ml|mr|pl|pr)-(?!0(?:\.0)?!?$|\[0(?:px|rem|em)?\]!?$)(?:[a-z0-9/._-]+|\[[^\]\s]+\])"
+    r"|-?(?:left|right)-(?!0(?:\.0)?!?$|auto!?$|\[0(?:px|rem|em)?\]!?$)(?:[a-z0-9/._-]+|\[[^\]\s]+\])"
+    r"|border-[lr](?:-(?!0!?$|\[0(?:px|rem|em)?\]!?$)(?:[a-z0-9/._-]+|\[[^\]\s]+\]))?"
+    r"|rounded-(?:l|r|tl|tr|bl|br)(?:-(?!none!?$|0!?$|\[0(?:px|rem|em)?\]!?$)(?:[a-z0-9/._-]+|\[[^\]\s]+\]))?"
+    r"|text-(?:left|right))!?$",
     re.IGNORECASE,
 )
 _TW_POS_TRACKING_RE = re.compile(
@@ -1803,7 +1850,9 @@ _TW_POS_TRACKING_RE = re.compile(
     re.IGNORECASE,
 )
 _JSX_RTL_SIDE_RE = re.compile(
-    r"(?<![a-zA-Z0-9_-])(marginLeft|marginRight|paddingLeft|paddingRight|borderLeft|borderRight)\s*:\s*(?:\"([^\"]*)\"|'([^']*)'|([0-9.+-]+))",
+    r"(?<![a-zA-Z0-9_-])(marginLeft|marginRight|paddingLeft|paddingRight|borderLeft|borderRight|"
+    r"left|right|borderTopLeftRadius|borderTopRightRadius|borderBottomLeftRadius|borderBottomRightRadius)"
+    r"\s*:\s*(?:\"([^\"]*)\"|'([^']*)'|`([^`]*)`|([0-9.+-]+))",
 )
 _JSX_TEXT_ALIGN_RE = re.compile(
     r"(?<![a-zA-Z0-9_-])textAlign\s*:\s*[\"'](left|right)[\"']",
@@ -1917,6 +1966,158 @@ def _selector_part_is_interactive(part: str, interactive_classes: Set[str]) -> b
         for cm in _CSS_CLASS_TOKEN_IN_SEL_RE.finditer(stripped):
             if cm.group(1).lower() in interactive_classes:
                 return True
+    return False
+
+
+def _class_tokens_hit_segments(tokens_lower: Iterable[str], segments: frozenset[str]) -> bool:
+    for tok in tokens_lower:
+        if ":" in tok:
+            continue
+        bare = tok.strip("!")
+        if not bare or bare.startswith(_TW_UTILITY_PREFIXES):
+            continue
+        for seg in re.split(r"[-_]+", bare):
+            if seg in segments:
+                return True
+    return False
+
+
+def _strip_css_not_clauses(sel: str) -> str:
+    """Removes balanced `:not(...)` clauses (quote-aware) so negated selectors never trigger exemptions."""
+    out: List[str] = []
+    n = len(sel)
+    i = 0
+    low = sel.lower()
+    while i < n:
+        if low.startswith(":not(", i):
+            depth = 1
+            j = i + 5
+            q: Optional[str] = None
+            while j < n and depth > 0:
+                ch = sel[j]
+                if q is not None:
+                    if ch == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if ch == q:
+                        q = None
+                elif ch in ("\"", "'"):
+                    q = ch
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                j += 1
+            i = j
+            continue
+        out.append(sel[i])
+        i += 1
+    return "".join(out)
+
+
+def _split_css_combinators(sel: str) -> List[str]:
+    """Splits a single CSS selector part on top-level combinators (` `, `>`, `+`, `~`) outside quotes/[]/()."""
+    parts: List[str] = []
+    buf: List[str] = []
+    paren = 0
+    bracket = 0
+    q: Optional[str] = None
+    i = 0
+    n = len(sel)
+    while i < n:
+        ch = sel[i]
+        if q is not None:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(sel[i + 1])
+                i += 2
+                continue
+            if ch == q:
+                q = None
+            i += 1
+            continue
+        if ch in ("\"", "'"):
+            q = ch
+            buf.append(ch)
+        elif ch == "(":
+            paren += 1
+            buf.append(ch)
+        elif ch == ")":
+            if paren > 0:
+                paren -= 1
+            buf.append(ch)
+        elif ch == "[":
+            bracket += 1
+            buf.append(ch)
+        elif ch == "]":
+            if bracket > 0:
+                bracket -= 1
+            buf.append(ch)
+        elif paren == 0 and bracket == 0 and ch in (" ", "\t", "\r", "\n", ">", "+", "~"):
+            seg = "".join(buf).strip()
+            if seg:
+                parts.append(seg)
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _media_requires_scripting(at_rule: str, expected: str) -> bool:
+    if not at_rule.startswith("@media"):
+        return False
+    body = at_rule[6:].strip()
+    if not body:
+        return False
+    branches = [b.strip() for b in body.split(",") if b.strip()]
+    if not branches:
+        return False
+    pat = re.compile(rf"\(\s*scripting\s*:\s*{expected}\s*\)", re.IGNORECASE)
+    return all(bool(pat.search(b)) and not bool(_CSS_MEDIA_NEG_OR_RE.search(b)) for b in branches)
+
+
+def _touch_action_status(val_l: str) -> Optional[bool]:
+    """Returns True if valid zoom-blocking touch-action, False if valid zoom-allowing, or None if invalid/empty."""
+    toks = set(val_l.replace("!important", "").split())
+    if not toks or not toks.issubset(_TOUCH_ACTION_VALID_TOKENS):
+        return None
+    if "none" in toks:
+        return True if len(toks) == 1 else None
+    if "pinch-zoom" in toks or "manipulation" in toks or "auto" in toks or bool(toks & _TOUCH_ACTION_CSS_WIDE):
+        return False
+    return True if (toks & _TOUCH_ACTION_PAN_TOKENS) else None
+
+
+def _tw_touch_action_blocks_zoom(tokens_lower: Sequence[str]) -> bool:
+    buckets: Dict[str, List[str]] = {}
+    for tok in tokens_lower:
+        prefix, raw_base = tok.rsplit(":", 1) if ":" in tok else ("", tok)
+        base = raw_base.strip("!")
+        if base.startswith("touch-"):
+            buckets.setdefault(prefix, []).append(base.removeprefix("touch-"))
+    for vals in buckets.values():
+        has_none = False
+        has_pan = False
+        has_pinch = False
+        for v in vals:
+            if v in ("auto", "manipulation"):
+                has_none = False
+                has_pan = False
+            elif v == "none":
+                has_none = True
+                has_pan = False
+                has_pinch = False
+            elif v == "pinch-zoom":
+                has_pinch = True
+            elif v in _TOUCH_ACTION_PAN_TOKENS:
+                has_pan = True
+                has_none = False
+        if has_none or (has_pan and not has_pinch):
+            return True
     return False
 _CSS_REPEATING_STRIPE_RE = re.compile(r"\brepeating-(?:linear|conic)-gradient\s*\(", re.IGNORECASE)
 _CSS_GRID_GRADIENT_PAIR_RE = re.compile(
@@ -2528,9 +2729,11 @@ def _css_block_scan_extended(
     interactive_classes: Optional[Set[str]] = None,
     hover_candidates: Optional[List[Tuple[int, str]]] = None,
 ) -> bool:
-    """Single-pass CSS scanner for UI-3 (plain-CSS blobs/@apply), UI-11..UI-12, UI-14..UI-16, UI-18..UI-22, UI-24; returns whether any positive :focus/focus: exists."""
+    """Single-pass CSS scanner for UI-3 (plain-CSS blobs/@apply), UI-6 (root touch-action), UI-11..UI-12, UI-14..UI-16, UI-18..UI-22, UI-24; returns whether any positive :focus/focus: exists."""
     iclasses = interactive_classes if interactive_classes is not None else set()
     reported_kf_ui22: Set[str] = set()
+    ui20_candidates: List[Tuple[Set[str], int, str]] = []
+    scripting_none_visible: Set[str] = set()
     has_focus = False
     for raw_sel, selector, sel_off, decls, apply_dirs, at_ctx, in_keyframes in _iter_css_blocks_ctx(clean_css):
         if in_keyframes:
@@ -2552,12 +2755,61 @@ def _css_block_scan_extended(
         if ":focus" in sel_no_not_focus:
             has_focus = True
         is_heading_sel = bool(_CSS_HEADING_SEL_RE.search(sel_l))
-        is_exempt_side_sel = any(tok in sel_l for tok in ("blockquote", "[role=\"alert\"]", "[role='alert']", "[role=\"status\"]", "[role='status']"))
-        in_starting_style = any(a.startswith("@starting-style") for a in at_ctx)
-        is_reveal_sel = any(
-            _CSS_REVEAL_SEL_RE.search(part) and not _CSS_JS_GUARD_RE.search(part)
-            for part in sel_parts
+        is_exempt_side_sel = bool(sel_parts)
+        for part in sel_parts:
+            p_segs = _split_css_combinators(part)
+            subj_no_not = _strip_css_not_clauses(p_segs[-1]) if p_segs else ""
+            if not (
+                bool(_CSS_UI12_EXEMPT_SEL_RE.search(subj_no_not))
+                or _class_tokens_hit_segments(
+                    (cm.group(1).lower() for cm in _CSS_CLASS_TOKEN_IN_SEL_RE.finditer(subj_no_not)),
+                    _UI12_EXEMPT_CLASS_SEGMENTS,
+                )
+            ):
+                is_exempt_side_sel = False
+                break
+        in_safe_reveal_at = any(
+            a.startswith("@starting-style") or _media_requires_scripting(a, "enabled")
+            for a in at_ctx
         )
+        in_scripting_none_at = any(_media_requires_scripting(a, "none") for a in at_ctx)
+        reveal_tokens: Set[str] = set()
+        all_reveal_tokens: Set[str] = set()
+        for part in sel_parts:
+            clean_part = _strip_css_not_clauses(part)
+            p_toks = {m.group(0).lower() for m in _CSS_REVEAL_TOK_RE.finditer(clean_part)}
+            if p_toks:
+                all_reveal_tokens.update(p_toks)
+            if (
+                _CSS_REVEAL_SEL_RE.search(clean_part)
+                and not _CSS_JS_GUARD_RE.search(clean_part)
+                and not (
+                    bool(_CSS_UI20_OVERLAY_SEL_RE.search(clean_part))
+                    or _class_tokens_hit_segments(
+                        (cm.group(1).lower() for cm in _CSS_CLASS_TOKEN_IN_SEL_RE.finditer(clean_part)),
+                        _UI20_OVERLAY_SEGMENTS,
+                    )
+                )
+            ):
+                reveal_tokens.update(p_toks or {clean_part.strip().lower()})
+        is_page_root_sel = False
+        for part in sel_parts:
+            m_wrap = _CSS_IS_WHERE_WRAP_RE.match(part.strip())
+            root_cands = _split_css_selector_list(m_wrap.group(1)) if m_wrap else [part]
+            for rc in root_cands:
+                r_segs = _split_css_combinators(rc)
+                if not r_segs or "::" in r_segs[-1]:
+                    continue
+                subj_r, anc_r = r_segs[-1], r_segs[:-1]
+                subj_rl = subj_r.lower()
+                if (subj_rl == "*" or subj_rl.startswith("*:not(")) and all(_CSS_ROOT_ELEM_SEG_RE.match(a) for a in anc_r):
+                    is_page_root_sel = True
+                    break
+                if _CSS_ROOT_ELEM_SEG_RE.match(subj_r) and all(_CSS_ROOT_ANCESTOR_SEG_RE.match(a) for a in anc_r):
+                    is_page_root_sel = True
+                    break
+            if is_page_root_sel:
+                break
 
         # UI-21: collect positive :hover candidates (cached block interactivity for @apply)
         block_is_interactive: Optional[bool] = None
@@ -2568,12 +2820,21 @@ def _css_block_scan_extended(
                     block_is_interactive = True
                     break
 
-        # @apply checks (UI-3 blob/unshaded AI gradient, UI-11, UI-20 opacity-0, UI-21 hover/focus, UI-22, UI-24)
+        # @apply checks (UI-3 blob/unshaded AI gradient, UI-6 root touch-action, UI-11, UI-20 opacity-0, UI-21 hover/focus, UI-22, UI-24)
         apply_op_zero: Optional[Tuple[int, str]] = None
+        apply_op_visible = False
+        last_apply_touch: Optional[Tuple[int, bool, str]] = None
         if apply_dirs:
             all_ap_tokens = [tok for _, raw_ap in apply_dirs for tok in raw_ap.split()[1:]]
             all_ap_lower = [t.lower() for t in all_ap_tokens]
             first_ap_off, first_ap_raw = apply_dirs[0]
+            if is_page_root_sel:
+                last_t_ap: Optional[Tuple[int, str]] = None
+                for ap_off_t, raw_ap_t in apply_dirs:
+                    if any(t.rsplit(":", 1)[-1].strip("!").lower().startswith("touch-") for t in raw_ap_t.split()[1:]):
+                        last_t_ap = (ap_off_t, raw_ap_t)
+                if last_t_ap is not None:
+                    last_apply_touch = (last_t_ap[0], _tw_touch_action_blocks_zoom(all_ap_lower), last_t_ap[1])
             if _is_tw_decorative_blob(all_ap_lower):
                 raw_hits.append(("UI-3", base_offset + first_ap_off, first_ap_raw))
             if any(_TW_GRADIENT_BG_RE.match(t) for t in all_ap_tokens) and any(
@@ -2593,8 +2854,10 @@ def _css_block_scan_extended(
                     tl = t.lower()
                     if tl == "opacity-0":
                         apply_op_zero = (ap_off, raw_ap)
+                        apply_op_visible = False
                     elif tl.startswith("opacity-") and tl != "opacity-0":
                         apply_op_zero = None
+                        apply_op_visible = True
                 if hover_candidates is not None and not hover_ap_recorded and any(_TW_HOVER_RE.match(t) for t in ap_toks):
                     if block_is_interactive is None:
                         block_is_interactive = any(_selector_part_is_interactive(p, iclasses) for p in sel_parts)
@@ -2616,8 +2879,12 @@ def _css_block_scan_extended(
 
         parsed = list(_parse_css_decls(decls))
         if not parsed:
-            if not in_starting_style and apply_op_zero is not None and is_reveal_sel:
-                raw_hits.append(("UI-20", base_offset + apply_op_zero[0], apply_op_zero[1]))
+            if in_scripting_none_at and apply_op_visible and all_reveal_tokens:
+                scripting_none_visible.update(all_reveal_tokens)
+            elif not in_safe_reveal_at and apply_op_zero is not None and reveal_tokens:
+                ui20_candidates.append((reveal_tokens, base_offset + apply_op_zero[0], apply_op_zero[1]))
+            if is_page_root_sel and last_apply_touch is not None and last_apply_touch[1]:
+                raw_hits.append(("UI-6", base_offset + last_apply_touch[0], last_apply_touch[2]))
             continue
 
         # UI-3: Plain-CSS decorative blurred hero blob
@@ -2633,8 +2900,14 @@ def _css_block_scan_extended(
         has_thin_border = False
         wide_shadow_hit: Optional[Tuple[int, str]] = None
         last_opacity: Optional[Tuple[int, str, str]] = None
+        last_touch_action: Optional[Tuple[int, bool, str]] = None
 
         for d_off, prop_l, val_l, raw_decl in parsed:
+            # UI-6: page-root touch-action blocking pinch-zoom (ignore empty/invalid values)
+            if is_page_root_sel and prop_l == "touch-action":
+                ta_status = _touch_action_status(val_l)
+                if ta_status is not None:
+                    last_touch_action = (d_off, ta_status, raw_decl)
             # UI-11: gradient text
             if prop_l in ("background-clip", "-webkit-background-clip") and val_l == "text":
                 has_bg_clip_text = True
@@ -2686,7 +2959,11 @@ def _css_block_scan_extended(
 
             # UI-24: RTL physical horizontal sides & positive cursive letter-spacing
             if has_rtl_context:
-                if prop_l in _RTL_PHYSICAL_SIDE_PROPS and val_l not in _RTL_ZERO_OR_NONE:
+                if (
+                    prop_l in _RTL_PHYSICAL_SIDE_PROPS
+                    and val_l not in _RTL_ZERO_OR_NONE
+                    and not (prop_l in ("left", "right") and val_l == "auto")
+                ):
                     raw_hits.append(("UI-24", base_offset + d_off, raw_decl))
                 elif prop_l == "text-align" and val_l in ("left", "right"):
                     raw_hits.append(("UI-24", base_offset + d_off, raw_decl))
@@ -2699,11 +2976,27 @@ def _css_block_scan_extended(
             raw_hits.append(("UI-12", base_offset + side_tab_hit[0], side_tab_hit[1]))
         if has_thin_border and wide_shadow_hit is not None:
             raw_hits.append(("UI-16", base_offset + wide_shadow_hit[0], wide_shadow_hit[1]))
-        if not in_starting_style and is_reveal_sel:
+        if in_scripting_none_at and all_reveal_tokens:
+            if (last_opacity is not None and last_opacity[1] not in ("0", "0.0", "0%")) or (
+                last_opacity is None and apply_op_visible
+            ):
+                scripting_none_visible.update(all_reveal_tokens)
+        if not in_safe_reveal_at and reveal_tokens:
             if last_opacity is not None and last_opacity[1] in ("0", "0.0", "0%"):
-                raw_hits.append(("UI-20", base_offset + last_opacity[0], last_opacity[2]))
+                ui20_candidates.append((reveal_tokens, base_offset + last_opacity[0], last_opacity[2]))
             elif last_opacity is None and apply_op_zero is not None:
-                raw_hits.append(("UI-20", base_offset + apply_op_zero[0], apply_op_zero[1]))
+                ui20_candidates.append((reveal_tokens, base_offset + apply_op_zero[0], apply_op_zero[1]))
+        if is_page_root_sel:
+            eff_ta: Optional[Tuple[int, bool, str]] = None
+            if last_touch_action is not None and last_apply_touch is not None:
+                eff_ta = last_apply_touch if last_apply_touch[0] > last_touch_action[0] else last_touch_action
+            else:
+                eff_ta = last_touch_action or last_apply_touch
+            if eff_ta is not None and eff_ta[1]:
+                raw_hits.append(("UI-6", base_offset + eff_ta[0], eff_ta[2]))
+    for cand_toks, c_off, c_span in ui20_candidates:
+        if not cand_toks.issubset(scripting_none_visible):
+            raw_hits.append(("UI-20", c_off, c_span))
     return has_focus
 
 
@@ -2756,7 +3049,7 @@ def _scan_extended_rules(
     design_tokens: Optional[DesignTokens],
     raw_hits: List[Tuple[str, int, str]],
 ) -> None:
-    """Runs ADR-0024 UI-11..UI-19 and v3.5.0 UI-20..UI-24 (+ UI-3/UI-11 precision) checks skipping comments and <script> blocks."""
+    """Runs ADR-0024 UI-11..UI-19 and v4.0.0 UI-6/UI-20..UI-24 (+ UI-3/UI-11/UI-12 precision) checks skipping comments and <script> blocks."""
     ext = Path(path).suffix.lower() if path and path != "<stdin>" else ""
     is_jsx = ext in {".jsx", ".tsx"} or ext == ""
     is_strict_jsx = ext in {".jsx", ".tsx"}
@@ -2914,8 +3207,30 @@ def _scan_extended_rules(
         if has_tw_grad_text or (has_inline_clip and has_inline_grad) or has_jsx_grad_text:
             raw_hits.append(("UI-11", offset, whole))
 
-        # UI-12: Side-stripe accent bar on rounded container (exempts blockquote & alert/status roles)
-        if tag != "blockquote" and role_val not in {"alert", "status"}:
+        # UI-6: Page-root inline/JSX/Tailwind touch-action blocking pinch-zoom (ignore empty/invalid overrides)
+        if tag in ("html", "body"):
+            in_ta_states = [
+                st for _, p, v, _ in inline_parsed if p == "touch-action" and (st := _touch_action_status(v)) is not None
+            ]
+            has_in_ta_block = bool(in_ta_states and in_ta_states[-1])
+            has_in_ta_allow = bool(in_ta_states and not in_ta_states[-1])
+            jsx_ta_states = [
+                st
+                for m_ta in (_JSX_TOUCH_ACTION_RE.finditer(jsx_style) if jsx_style else ())
+                if (st := _touch_action_status((m_ta.group(1) or m_ta.group(2) or m_ta.group(3) or "").strip().lower())) is not None
+            ]
+            has_jsx_ta_block = bool(jsx_ta_states and jsx_ta_states[-1])
+            has_jsx_ta_allow = bool(jsx_ta_states and not jsx_ta_states[-1])
+            has_tw_ta_block = _tw_touch_action_blocks_zoom(cls_lower) and not (has_in_ta_allow or has_jsx_ta_allow)
+            if has_in_ta_block or has_jsx_ta_block or has_tw_ta_block:
+                raw_hits.append(("UI-6", offset, whole))
+
+        # UI-12: Side-stripe accent bar on rounded container (exempts blockquote, table cells, alert/status/menuitem, & semantic callout/toast/timeline)
+        if (
+            tag not in {"blockquote", "td", "th"}
+            and role_val not in {"alert", "status", "menuitem"}
+            and not _class_tokens_hit_segments(cls_lower, _UI12_EXEMPT_CLASS_SEGMENTS)
+        ):
             has_tw_rounded = any(_TW_ROUNDED_NON_NONE_RE.match(c) for c in cls_lower)
             has_tw_side_tab = any(_TW_SIDE_TAB_WIDTH_RE.match(c) for c in cls_lower)
             has_in_radius = any(p == "border-radius" and v not in ("0", "0px", "none") for _, p, v, _ in inline_parsed)
@@ -2981,12 +3296,14 @@ def _scan_extended_rules(
                 if "var(" not in v:
                     _check_css_decl_design_drift(p, v, raw_decl, offset, design_tokens, raw_hits)
 
-        # UI-20: Markup reveal element hidden at rest (bare opacity-0, inline opacity: 0, or JSX opacity: 0)
+        # UI-20: Markup reveal element hidden at rest (bare opacity-0, inline opacity: 0, or JSX opacity: 0; exempts overlays)
         is_reveal_el = bool(_DATA_REVEAL_ATTR_RE.search(attrs)) or any(_TW_REVEAL_CLASS_RE.match(c) for c in cls_lower)
         if (
             is_reveal_el
+            and tag != "dialog"
             and not _has_hidden_or_aria_hidden(attrs)
             and role_val not in {"dialog", "alertdialog", "tooltip"}
+            and not _class_tokens_hit_segments(cls_lower, _UI20_OVERLAY_SEGMENTS)
         ):
             in_op_vals = [v for _, p, v, _ in inline_parsed if p == "opacity"]
             has_inline_op0 = bool(in_op_vals and in_op_vals[-1] in ("0", "0.0", "0%"))
@@ -3024,15 +3341,20 @@ def _scan_extended_rules(
                 ui24_hit = any(_is_tw_pos_tracking(c) for c in cls_tokens)
             if not ui24_hit and inline_parsed:
                 for _, p, v, _ in inline_parsed:
-                    if (p in _RTL_PHYSICAL_SIDE_PROPS and v not in _RTL_ZERO_OR_NONE) or (
+                    if (
+                        p in _RTL_PHYSICAL_SIDE_PROPS
+                        and v not in _RTL_ZERO_OR_NONE
+                        and not (p in ("left", "right") and v == "auto")
+                    ) or (
                         p == "text-align" and v in ("left", "right")
                     ) or (has_cursive_rtl and p == "letter-spacing" and _is_positive_css_length(v)):
                         ui24_hit = True
                         break
             if not ui24_hit and jsx_style:
                 for jm in _JSX_RTL_SIDE_RE.finditer(jsx_style):
-                    jval = (jm.group(2) or jm.group(3) or jm.group(4) or "").strip().lower()
-                    if jval and jval not in _RTL_ZERO_OR_NONE:
+                    jprop = jm.group(1)
+                    jval = (jm.group(2) or jm.group(3) or jm.group(4) or jm.group(5) or "").strip().lower()
+                    if jval and jval not in _RTL_ZERO_OR_NONE and not (jprop in ("left", "right") and jval == "auto"):
                         ui24_hit = True
                         break
                 if not ui24_hit and _JSX_TEXT_ALIGN_RE.search(jsx_style):

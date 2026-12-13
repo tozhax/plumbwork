@@ -276,6 +276,26 @@
   > [Verify with the user or source, then state plainly; omit unverified numbers (R-17).]
 - **Rule:** R-02, R-17.
 
+### Narrated UI Controls
+
+- **The pattern:** instructional prose describing the control immediately next to it ("Click the button below to get started", "Use the form above to reach us", "Use the search bar above", "Hover over a bar to see the value").
+- **Why it reads as AI:** states the obvious instead of letting a clear label or affordance do the job.
+- **Before:**
+  > Click the button below to start billing.
+- **After:**
+  > (Delete the narration; keep the specific button label `"Start billing"`.)
+- **Rule:** R-02, R-16.
+
+### Boilerplate Reassurance Notes
+
+- **The pattern:** standalone cliché reassurance lines tucked under every CTA ("No credit card required", "Cancel anytime", "No signup required", "No spam, ever").
+- **Why it reads as AI:** generic SaaS template padding unmoored from real product terms.
+- **Before:**
+  > No credit card required. Cancel anytime.
+- **After:**
+  > (Remove boilerplate; state a verified policy with its real terms only where the user decides.)
+- **Rule:** R-02, R-16, R-36.
+
 ## What NOT to flag
 
 A clean human writer can hit several patterns above or in [copywriting-patterns.md](./copywriting-patterns.md) without any AI involvement. Before editing, sanity-check that you are not gutting legitimate prose. These are **not** reliable indicators on their own:

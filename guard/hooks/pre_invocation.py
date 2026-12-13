@@ -811,12 +811,12 @@ _ECOSYSTEM_ROUTING_HINTS_RAW: Tuple[Tuple[str, str, str], ...] = (
     (
         "route:builtin:native_swarm",
         (
-            rf"(?:{_SLASH_PRE}/(?:swarm|native_swarm|native_swarm_coordination){_SLASH_POST}|{_PATH_WORD_PRE}(?:"
-            r"native[- _]swarm(?:[- _]coordination)?|agent\s+swarm|swarm\s+(?:mode|board|workers?)|"
+            rf"(?:{_SLASH_PRE}/(?:swarm|native_swarm|native_swarm_coordination|native_swarm_sizing){_SLASH_POST}|{_PATH_WORD_PRE}(?:"
+            r"native[- _]swarm(?:[- _](?:coordination|sizing))?|agent\s+swarm|swarm\s+(?:mode|board|workers?)|"
             r"ajan\s+sürüsü\w*|paylaşımlı\s+mesaj\s+panosu\w*"
             rf"){_PATH_WORD_POST})"
         ),
-        "Built-in Skill `native_swarm_coordination`/`native_swarm` (`swarm` tool & `~/.gemini/antigravity/builtin/skills/{native_swarm_coordination,native_swarm}/SKILL.md`; obey GEMINI.md Rule 15f & Rule 17: never downgrade worker `model` when editing customization/governance files, and isolate parallel authors with `workspace='share'`/`'branch'`)",
+        "Built-in Skill `native_swarm_coordination`/`native_swarm_sizing`/`native_swarm` (`swarm` tool & `~/.gemini/antigravity/builtin/skills/{native_swarm_coordination,native_swarm_sizing,native_swarm}/SKILL.md`; obey GEMINI.md Rule 15f & Rule 17: never downgrade worker `model` when editing customization/governance files, and isolate parallel authors with `workspace='share'`/`'branch'`)",
     ),
     (
         "route:builtin:migrate-agent-settings",
@@ -854,7 +854,7 @@ _ROUTE_SLASH_ALIASES: Dict[str, Tuple[str, ...]] = {
     "route:mcp:rea_rea": ("rea",),
     "route:builtin:automation": ("automation",),
     "route:builtin:plugin": ("plugin",),
-    "route:builtin:native_swarm": ("swarm", "native_swarm", "native_swarm_coordination"),
+    "route:builtin:native_swarm": ("swarm", "native_swarm", "native_swarm_coordination", "native_swarm_sizing"),
     "route:builtin:migrate-agent-settings": ("migrate-agent-settings",),
     "route:builtin:mcp-app-development": ("mcp-app-development",),
 }
@@ -874,7 +874,7 @@ _ROUTE_EXPLICIT_SLUGS: Dict[str, Tuple[str, ...]] = {
     "route:builtin:agy-customizations": ("agy-customizations",),
     "route:subagent:meta-auditor": ("meta-auditor",),
     "route:subagent:image-generator": ("image-generator-subagent",),
-    "route:builtin:native_swarm": ("native_swarm", "native-swarm", "native_swarm_coordination", "native-swarm-coordination"),
+    "route:builtin:native_swarm": ("native_swarm", "native-swarm", "native_swarm_coordination", "native-swarm-coordination", "native_swarm_sizing", "native-swarm-sizing"),
     "route:builtin:migrate-agent-settings": ("migrate-agent-settings",),
     "route:builtin:mcp-app-development": ("mcp-app-development",),
 }

@@ -106,7 +106,7 @@ Plumbwork keeps `agents/` fixed at `10` read-only personas and never adds a cust
 
 ## 5. Swarm Execution Topology & Role Alignment (`harness` §5.F)
 
-Pair `native_swarm_coordination`/`native_swarm` (`swarm` tool, `~/.gemini/antigravity/builtin/skills/native_swarm_coordination/SKILL.md`) and `swarm_pane` (`~/.gemini/antigravity/builtin/skills/swarm_pane/SKILL.md`) with harness gates (`.agents/rules/harness-maintainer.md` Rules 15f & 17): default focused/coupled work to `1` task worker on `workspace:"inherit"` (omitting `monitor` and separate `verifier`); fan out to `2+` workers only for genuinely independent writable slices:
+Pair `native_swarm_coordination`/`native_swarm_sizing`/`native_swarm` (`swarm` tool, `~/.gemini/antigravity/builtin/skills/{native_swarm_coordination,native_swarm_sizing}/SKILL.md`) and `swarm_pane` (`~/.gemini/antigravity/builtin/skills/swarm_pane/SKILL.md`) with harness gates (`.agents/rules/harness-maintainer.md` Rules 15f & 17): default focused/coupled work to `1` task worker on `workspace:"inherit"` (omitting `monitor` and separate `verifier`, or keeping 1-file coupled fixes outside `swarm` mode on Tier 1/2); fan out to `2+` workers only for genuinely independent writable slices:
 
 1. **Coordinator / Orchestrator (`coordinator`):** Non-coding scope, board, Overview, and merge arbiter.
    * Assigns disjoint `OWNS:` slices, sets `swarm{action:"title"}`, loads `swarm_pane` first, and writes `<appDataDir>/brain/<conversation-id>/.system_generated/swarm/plan.json` (`goal`, `tasks`, `threads`; UI workers save screenshots in their brain dir and post `Screenshot: <absolute path> | <summary>`).

@@ -246,6 +246,7 @@ class TestAntigravityV232ModelAndBuiltinSeed(unittest.TestCase):
                 "migrate-workflows",
                 "native_swarm",
                 "native_swarm_coordination",
+                "native_swarm_sizing",
                 "permissioned-github",
                 "plugin",
                 "run-workflow",
@@ -256,7 +257,7 @@ class TestAntigravityV232ModelAndBuiltinSeed(unittest.TestCase):
             ]
         )
         self.assertEqual(seed.get("recorded_builtin_skills"), expected_builtins)
-        self.assertEqual(len(seed.get("recorded_builtin_skills", [])), 17)
+        self.assertEqual(len(seed.get("recorded_builtin_skills", [])), 18)
         self.assertRegex(str(seed.get("builtin_skills_hash", "")), r"^[0-9a-f]{64}$")
         self.assertNotEqual(
             seed.get("builtin_skills_hash"),

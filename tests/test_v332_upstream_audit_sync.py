@@ -418,24 +418,24 @@ class TestAC2AndAC3DocsAndPins(unittest.TestCase):
         self.assertIn("Interactive Wiring Preservation", harden_md)
 
         mobile_md = (REPO_ROOT / "skills" / "ui-refinery" / "references" / "native-mobile.md").read_text(encoding="utf-8")
-        self.assertIn("v3.5.0", mobile_md)
-        self.assertIn("88363dd597b7b875f9baa6192c06d2603a890d2b", mobile_md)
+        self.assertIn("v4.0.0", mobile_md)
+        self.assertIn("8d23bbf9f3dbe877ebd1f934147da6d534c17b06", mobile_md)
         self.assertIn("LocalLayoutDirection", mobile_md)
 
         ui_skill = (REPO_ROOT / "skills" / "ui-refinery" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("UI-1`–`UI-10", ui_skill)
         self.assertIn("UI-20", ui_skill)
         self.assertIn("UI-24", ui_skill)
-        self.assertIn("v3.5.0", ui_skill)
+        self.assertIn("v4.0.0", ui_skill)
 
         rustify_skill = (REPO_ROOT / "skills" / "rustify" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("=5.3.0 --locked", rustify_skill)
+        self.assertIn("=5.3.1 --locked", rustify_skill)
         for token in (".rust-anything/tests.json", "[[size]]", "known-failures.txt", "gate-settings.json"):
             self.assertIn(token, rustify_skill)
 
         managed_md = (REPO_ROOT / "skills" / "rustify" / "references" / "managed-go-python.md").read_text(encoding="utf-8")
         for token in (
-            "=5.3.0 --locked",
+            "=5.3.1 --locked",
             "{source, flags}",
             "`&$n`",
             "2^63..u64::MAX",
@@ -778,22 +778,22 @@ class TestAC5LedgerAndCalibrationParity(unittest.TestCase):
         seed = json.loads(SEED_PATH.read_text(encoding="utf-8"))
         self.assertEqual(
             seed["builtin_skills_hash"],
-            "61571bf587eca12a1c64f4bff6eec409d763be12a29e5089b915f5a7e3cb4a63",
+            "4d0e21b32dc0ec33c218eda847bd5113e1f48d32878f726b610f72d121244e39",
         )
         self.assertEqual(seed["builtin_bundle_checksum"], guard_upstream.DEFAULT_BUILTIN_BUNDLE_CHECKSUM)
-        self.assertIn("builtin:b073bc1b8e3cd687267d8642b54de9908d84e7cfa94f01acd7631731b5b7c973", seed["builtin_bundle_checksum"])
+        self.assertIn("builtin:5836de107caea933bb157c494ece2c66bd51dc9c319a4930f5bbb7e915f57d02", seed["builtin_bundle_checksum"])
         self.assertIn("contrib:f60cbedd453502d7324e2f5832e7ea010b30d021a75b2f13989f2a125c06dccd", seed["builtin_bundle_checksum"])
-        self.assertEqual(len(seed["recorded_builtin_skills"]), 17)
+        self.assertEqual(len(seed["recorded_builtin_skills"]), 18)
         self.assertIn("native_swarm_coordination", seed["recorded_builtin_skills"])
         self.assertEqual(list(guard_upstream.KNOWN_BUILTIN_SKILLS), seed["recorded_builtin_skills"])
 
         tracked = seed["tracked_repositories"]
         self.assertEqual(tracked["rea"]["last_synced_commit"], "rea-agents-7.1.0")
-        self.assertEqual(tracked["rust-anything"]["last_synced_commit"], "v5.3.0")
-        self.assertEqual(tracked["unslop-anything"]["last_synced_commit"], "v3.5.0")
+        self.assertEqual(tracked["rust-anything"]["last_synced_commit"], "v5.3.1")
+        self.assertEqual(tracked["unslop-anything"]["last_synced_commit"], "v4.0.0")
 
         up_skill = (REPO_ROOT / "skills" / "upstream-auditor" / "SKILL.md").read_text(encoding="utf-8")
-        for needle in ("native_swarm_coordination", "rea-agents-7.1.0", "v5.3.0", "invocationNum == 0"):
+        for needle in ("native_swarm_coordination", "rea-agents-7.1.0", "v5.3.1", "invocationNum == 0"):
             self.assertIn(needle, up_skill)
 
         mc_doc = (
