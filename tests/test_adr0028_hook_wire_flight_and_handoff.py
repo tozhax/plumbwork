@@ -259,7 +259,13 @@ class TestADR0028ZeroMetadataWireContract(_IsolatedHarnessCase):
         self.assertTrue(any("operator advisory only" in t.lower() for t in t1_texts), res_t1)
 
         # 2. Turkish & English [COMPLETE] HANDOFF.md /retro notices + multi-root ws_name sanitization
-        ws_dirty_name = self.root / "bad\x1b[31m`ws`[name]\nline2"
+        # Directly verify ANSI/newline/markdown-delimiter stripping across all OSes (Windows NTFS forbids \x1b/\n in mkdir)
+        self.assertEqual(
+            h_pi._RetroAdvisory.sanitize_ws_label("bad\x1b[31m`ws`[name]\nline2"),
+            "bad ws name line2",
+        )
+        dirty_dir_name = "bad`ws`[name](link)" if os.name == "nt" else "bad\x1b[31m`ws`[name]\nline2"
+        ws_dirty_name = self.root / dirty_dir_name
         ws_other = self.root / "second_ws"
         ws_dirty_name.mkdir(parents=True, exist_ok=True)
         ws_other.mkdir(parents=True, exist_ok=True)
@@ -284,7 +290,11 @@ class TestADR0028ZeroMetadataWireContract(_IsolatedHarnessCase):
         en_texts = _assert_no_metadata(self, res_en)
         self.assertTrue(any("[Retro Advisory]" in t and "[COMPLETE]" in t for t in en_texts), res_en)
         self.assertTrue(any("operator notice only" in t.lower() for t in en_texts), res_en)
-        self.assertFalse(any("\x1b" in t or "\nline2" in t for t in en_texts), en_texts)
+        self.assertTrue(any("bad ws name" in t for t in en_texts), en_texts)
+        self.assertFalse(
+            any("\x1b" in t or "\nline2" in t or "`ws`" in t or "[name]" in t for t in en_texts),
+            en_texts,
+        )
 
         # Reset retro ledger so TR prompt fires freshly too
         retro_file = self.state_dir / "retro_advisory.json"
@@ -301,7 +311,11 @@ class TestADR0028ZeroMetadataWireContract(_IsolatedHarnessCase):
         tr_texts = _assert_no_metadata(self, res_tr)
         self.assertTrue(any("[Retro Hatırlatıcı]" in t and "[COMPLETE]" in t for t in tr_texts), res_tr)
         self.assertTrue(any("yalnızca operatör notu" in t.lower() for t in tr_texts), tr_texts)
-        self.assertFalse(any("\x1b" in t or "\nline2" in t for t in tr_texts), tr_texts)
+        self.assertTrue(any("bad ws name" in t for t in tr_texts), tr_texts)
+        self.assertFalse(
+            any("\x1b" in t or "\nline2" in t or "`ws`" in t or "[name]" in t for t in tr_texts),
+            tr_texts,
+        )
 
 
 class TestADR0028StopGateScalingAndMemoization(_IsolatedHarnessCase):
