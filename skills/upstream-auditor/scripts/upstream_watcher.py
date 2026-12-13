@@ -1268,8 +1268,7 @@ def run_hook(payload: dict) -> dict:
         "injectSteps": [
             {
                 "systemMessage": {
-                    "systemMessage": "",
-                    "metadata": {"user_markdown": build_notice(active, first_time=first_time)},
+                    "systemMessage": build_notice(active, first_time=first_time),
                 }
             }
         ]

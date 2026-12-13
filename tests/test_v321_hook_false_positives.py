@@ -934,7 +934,14 @@ class TestV321HookFalsePositives(unittest.TestCase):
             "touched_files": ["tests/test_existing.py"],
             "last_stop_findings_count": 1,
         }
-        rec_live = dict(rec_blk, conversation_id="conv-live", status="in_flight", seq=2, touched_files=["src/app.py"])
+        rec_live = dict(
+            rec_blk,
+            conversation_id="conv-live",
+            status="in_flight",
+            seq=2,
+            updated_at=agy_hooks._utc_now_iso(),
+            touched_files=["src/app.py"],
+        )
         agy_hooks._flight_recorder_file().write_text(
             json.dumps({ws_act_key: dict(rec_live, conversations={"conv-blk": rec_blk, "conv-live": rec_live})}),
             encoding="utf-8",
@@ -991,7 +998,7 @@ class TestV321HookFalsePositives(unittest.TestCase):
                 "conversation_id": "conv-tl-race",
                 "status": "in_flight",
                 "seq": 2,
-                "updated_at": "2026-11-29T10:01:00Z",
+                "updated_at": agy_hooks._utc_now_iso(),
                 "base_head": c0_tl,
                 "pre_edit_stash": "",
                 "last_tool": "edit_file",

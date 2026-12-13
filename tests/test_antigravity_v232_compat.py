@@ -394,9 +394,9 @@ class TestAntigravityV232HookModernization(unittest.TestCase):
         self.assertNotIn("ephemeralMessage", step)
         sm = step.get("systemMessage")
         self.assertIsInstance(sm, dict)
-        self.assertEqual(sm.get("systemMessage"), "")
-        md = ((sm.get("metadata") or {}).get("user_markdown") if isinstance(sm, dict) else "") or ""
-        self.assertIn("[UPSTREAM WATCHDOG", md)
+        self.assertNotIn("metadata", sm)
+        msg_txt = str(sm.get("systemMessage") or "")
+        self.assertIn("[UPSTREAM WATCHDOG", msg_txt)
 
     def test_meta_audit_extract_pre_invocation_text_supports_nested_system_message(self) -> None:
         from scripts.meta_audit import MetaAuditEngine

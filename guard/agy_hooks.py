@@ -57,197 +57,111 @@ PRE_TOOL_USE_MATCHER_TOOLS: tuple[str, ...] = (
 PRE_TOOL_USE_MATCHER: str = "|".join(PRE_TOOL_USE_MATCHER_TOOLS)
 
 _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
-    'common': (
-        'CONTINUATION_WORDS', 'MAX_CONTEXT_SIGNALS', 'MAX_EXPLICIT_HINTS', 'MAX_HINTS', 'MAX_STRIKES',
-        'MIN_PROMPT_CHARS', 'REHINT_TURN_GAP', 'WRITE_TOOL_NAMES', '_AUTH_HEADING_RE',
-        '_AUXILIARY_PROMPT_ROLE_RE', '_AUXILIARY_READONLY_ROLE_NAMES', '_BENIGN_STDERR_REDIR_RE',
-        '_CLEAN_BUILD_PASS_RE', '_COMPILER_OR_TEST_CMD_VERBS', '_CONV_ID_FALLBACK_RE',
-        '_EMPTY_AUTH_TOKENS', '_EXPLICIT_CMD_TOKEN_RE', '_FENCE_RE', '_FenceStripper',
-        '_HARNESS_PLUGIN_NAMES', '_HEX_OID_RE', '_HOST_FIXTURE_SECRET_KEY_SUBSTRS',
-        '_HOST_FIXTURE_SECRET_VAL_RE', '_INLINE_CODE_RE', '_INLINE_TAG_CODE_RE', '_LazyRegex',
-        '_NONZERO_EXIT_CODE_RE', '_PASTED_RE', '_PATH_WORD_POST', '_PATH_WORD_PRE',
-        '_PLUGIN_SKILL_TO_PACK', '_PY_M_BUILD_MODULES', '_SHELL_EXEC_TOOL_NAMES', '_SLASH_POST',
-        '_SLASH_PRE', '_STALE_IN_FLIGHT_SECONDS', '_SUBCMD_BUILD_RUNNERS', '_UNICODE_NEWLINE_RE',
-        '_UNRECOVERED_FLIGHT_STATES', '_USER_REQUEST_TAG_RE', '_VIABLE_HINT_TOKEN_RE',
-        '_VerificationCmdSpecs', '_WRITE_TARGET_ARG_KEYS', '_classify_verification_command',
-        '_conversation_id', '_extract_cmd_from_args_obj', '_extract_entry_command_line',
-        '_extract_latest_user_prompt', '_extract_normalized_auth_section', '_extract_user_request_prose',
-        '_extract_user_request_with_inline', '_extract_write_targets',
-        '_extract_ws_flight_conversations', '_facade_attr', '_flight_recorder_file',
-        '_inspect_transcript_turn_state', '_inspect_transcript_turn_state_ex',
-        '_invokes_compiler_or_test_runner', '_is_auxiliary_readonly_context', '_is_git_repo_workspace',
-        '_is_harness_repo_root', '_iter_jsonl_tail_entries', '_maybe_record_host_fixture',
-        '_normalize_markdown_newlines', '_parse_file_uri', '_parse_iso_utc',
-        '_prune_missing_flight_workspaces', '_put_bounded_lru', '_read_bounded_markdown',
-        '_read_bounded_markdown_checked', '_read_ledger_checked', '_read_ledger_safe',
-        '_rebuild_ws_flight_entry', '_redact_fixture_str', '_resolve_transcript_path', '_safe_int',
-        '_sanitize_host_fixture_payload', '_scan_transcript_turn_window',
-        '_scrub_shell_quotes_and_substitutions', '_strip_html_comments', '_strip_non_user_prose',
-        '_upstream_seed_candidates', '_utc_now_iso', '_workspace_from_payload',
-        '_workspaces_from_payload',
-    ),
-    'pre_invocation': (
-        'ECOSYSTEM_ROUTING_HINTS', 'SKILL_HINTS', '_ANY_EXPLICIT_SLUG_RE', '_AUDIO_VIDEO_EXTS',
-        '_BENIGN_SEARCH_VERBS', '_BINARY_ARTIFACT_EXTS', '_CAMPAIGN_ID_RE', '_CANVAS_RE',
-        '_COMPILER_TRACE_MARKER_RE', '_CTX_DEFAULT_STEP_BURN', '_CTX_FRESH_WINDOW_BASELINE',
-        '_CTX_HANDOFF_TIER1_KEY', '_CTX_HANDOFF_TIER2_KEY', '_CTX_MAX_STEP_BURN', '_CTX_MIN_STEP_BURN',
-        '_DISTINCTIVE_SKILL_SLUGS', '_ECOSYSTEM_ROUTING_HINTS_RAW', '_GAME_PKG_RE', '_HANDOFF_COMMIT_RE',
-        '_HANDOFF_COMPLETE_RE', '_HANDOFF_IN_PROGRESS_RE', '_HEAVY_WORKFLOW_PROSE_RE',
-        '_HEAVY_WORKFLOW_SLASH_RE', '_KNOWN_INLINE_EXPLICIT_SLUGS', '_KNOWN_INLINE_SLASH_ALIASES',
-        '_MEDIA_ASSET_DIRS', '_NON_EXEC_READ_TOOLS', '_PASTED_AUDIT_FINDING_LINE_RE',
-        '_PASTED_BLOCKQUOTE_LINE_RE', '_PASTED_DIFF_LINE_RE', '_PASTED_REPORT_BOUNDARY_RE',
-        '_PASTED_REPORT_SIGNAL_RE', '_PASTED_TABLE_LINE_RE', '_PROMPT_LIST_ITEM_RE',
-        '_QUESTION_ONLY_ACTION_VERB_RE', '_QUESTION_ONLY_OPENER_RE', '_QUESTION_ONLY_TR_CLITIC_RE',
-        '_RAF_RE', '_RASTER_MEDIA_EXTS', '_READONLY_HINT_ALLOWLIST_ROUTES',
-        '_READONLY_HINT_ALLOWLIST_SKILLS', '_READONLY_SLASH_RE', '_ROUTE_EXPLICIT_SLUGS',
-        '_ROUTE_HINT_BY_KEY', '_ROUTE_SLASH_ALIASES', '_RUST_BRIDGE_RE', '_RetroAdvisory',
-        '_SHORT_ACTION_INTENT_RE', '_SHORT_UNATTRIBUTED_BUILD_RE', '_SKILL_HINTS_RAW',
-        '_SKILL_HINT_BY_NAME', '_SKILL_SLASH_ALIASES', '_SPRITE_NAME_RE', '_TASKS_BLOCKED_RE',
-        '_TASKS_NEXT_ROW_RE', '_TASKS_PARTIAL_RE', '_TASKS_PENDING_RE', '_TASKS_UNCHECKED_LINE_RE',
-        '_TRACE_ERROR_MARKER_RE', '_TRIVIAL_MICRO_EDIT_RE', '_WEB_ICON_IGNORE_RE', '_WS_SKIP_DIRS',
-        '_acknowledge_interrupted_flight', '_call_recovery_hint',
-        '_collect_context_domain_and_transcript_hints', '_collect_invocation_skill_hints',
-        '_commit_retro_advisory_state', '_detect_transcript_tool_signals',
-        '_detect_workspace_domain_signals', '_detect_workspace_recovery_hint',
-        '_effective_compaction_ceiling', '_estimate_next_job_cost',
-        '_evaluate_predictive_handoff_advisory', '_evaluate_retro_advisory',
-        '_extract_explicit_inline_command_tokens', '_extract_mistakes_entry_digests',
-        '_extract_necessary_literals', '_extract_planner_token_total', '_has_any_explicit_slug_mention',
-        '_has_explicit_route_slug_mention', '_has_explicit_slash_command', '_has_explicit_slug_mention',
-        '_inspect_transcript_context_metrics', '_inspect_workspace_remaining_tasks',
-        '_is_harness_plugin_active', '_is_pure_readonly_or_question_prompt',
-        '_is_pure_search_or_diff_command', '_is_rea_mcp_available', '_load_conv_hint_state',
-        '_load_model_compaction_ceilings', '_match_hint_pattern', '_optional_plugin_skill_available',
-        '_read_bounded_bytes_nofollow', '_read_bounded_json_nofollow', '_resolve_hint_skill_path',
-        '_select_tiered_hints', '_strip_pasted_review_and_quote_blocks', 'handle_pre_invocation',
-    ),
-    'pre_tool_use': (
-        'COMMAND_TOOL_NAMES', 'HIGH_RISK_MCP_TOOL_NAMES', '_ALLOWED_TOP_EFFORT_VALUES',
-        '_BROAD_RUNTIME_DOTDIR_SEAMS', '_CUSTOMIZATION_BASENAMES', '_CUSTOMIZATION_DIR_SEGMENTS',
-        '_CUST_CMD_HARNESS_DIRS_PAT', '_CUST_CMD_HARNESS_SLASH_DIRS_PAT', '_CUST_CMD_TARGET_PAT',
-        '_CUST_CMD_UNIVERSAL_TARGET_PAT', '_HARNESS_SOURCE_FILES', '_HARNESS_SOURCE_TOP_DIRS',
-        '_HIGHEST_EFFORT_SLUG_SUFFIXES', '_MODEL_EMBEDDED_EFFORT_RE', '_NON_FLAGSHIP_MODEL_TOKEN_RE',
-        '_PLUGIN_EXEC_SUFFIXES', '_PLUGIN_GOVERNANCE_SEGMENTS', '_PRO_ORCHESTRATOR_RE', '_PRO_TIER_TOKEN_RE',
-        '_READONLY_SUBAGENT_TYPES', '_RUNTIME_CONFIG_SUBDIRS', '_SETTINGS_EFFORT_RE', '_SETTINGS_KV_EFFORT_RE',
-        '_SETTINGS_KV_MODEL_RE', '_SETTINGS_MODEL_RE', '_URI_SCHEME_PREFIX_RE', '_USER_REQUEST_BLOCK_RE',
-        '_USER_SETTINGS_BLOCK_RE', '_active_artifact_dir',
-        '_allowed_slug_suffixes_for_effort', '_canonicalize_check_path', '_capture_git_baseline',
-        '_catalog_top_model_spec', '_check_customization_model_and_effort', '_config_root_candidates',
-        '_custom_enforced_governance_roots', '_enrich_force_ask_response', '_environments_registry_corrupt',
-        '_evaluate_customization_model_and_effort', '_expand_highest_effort_slug_aliases',
-        '_extract_transcript_model_and_effort', '_extract_transcript_model_setting',
-        '_find_harness_repo_root', '_format_force_ask_reason', '_governance_roots', '_handle_pre_tool_use_core',
-        '_has_linked_git_file', '_infer_effort_from_model_label', '_inspect_workflow_script',
-        '_is_model_placeholder', '_is_path_strictly_within_dir', '_is_plugin_governance_path',
-        '_is_pro_orchestrator_slug', '_is_readonly_subagent', '_is_runtime_config_subdir', '_normalize_effort_value',
-        '_normalize_model_slug', '_normalize_shell_paths', '_payload_cwd',
-        '_record_flight_pre_write', '_seed_placeholder_diagnostic', '_state_root_candidates',
-        '_targets_customization_structure', '_targets_governance_dir', '_text_targets_customization',
-        '_workspace_for_target', '_workspaces_in_harness_scope', 'handle_pre_tool_use',
-    ),
-    '_shell_guard': (
-        '_ANY_PYTHON_INLINE_OR_HEREDOC_RE', '_BACKTICK_SPAN_RE', '_BENIGN_FD_NULL_AT_BARE_RE',
-        '_BENIGN_FD_NULL_AT_SEP_RE', '_CALL_ONLY_PY_NAMES', '_CD_SEG_RE', '_CMD_WRAPPER_PREFIX',
-        '_C_FLAG_LAUNCH_WRAPPERS', '_DANGEROUS_PY_ENV_RE', '_DELEGATION_GUARD_ADMIN_RE',
-        '_DELEGATION_INSTALL_EXEC_RE', '_DESTRUCTIVE_CMD_PATTERNS', '_EXACT_NPM_VER_RE', '_EXACT_PY_PIN_RE',
-        '_EXEC_CALL_ARGV_RE', '_FIND_EXEC_EXTRACT_RE', '_FORBIDDEN_INLINE_PY_ATTRS', '_FlightShellClassifier',
-        '_GIT_GLOBAL_OPTS',
-        '_GIT_HOOK_BYPASS_RE', '_GIT_OPT_ARG', '_GUARD_ADMIN_BODY', '_GUARD_ADMIN_RE', '_GUARD_API_TOKEN_PAT',
-        '_GUARD_INLINE_PY_RE', '_HARNESS_CHECKOUT_GATE_ENTRIES', '_HEREDOC_PY_HEADER_RE', '_INLINE_DIR_FLAG_RE',
-        '_INSTALL_PY_RE', '_INTERP_SCRIPT_SEG_RE', '_JsEvalInspector', '_NON_PYTHON_INTERP_RE', '_NON_SHELL_C_FLAG_OWNERS',
-        '_NPX_SEGMENT_RE', '_PATHLIB_CLASS_NAMES', '_PEP263_ENCODING_RE', '_PIPE_TO_SH_EXTRACT_RE',
-        '_PURE_READONLY_PY_MODULES', '_PY_INTERP_OPTS', '_PY_MODULE_SCRIPT_RUNNERS', '_QUOTED_ARG_TOKEN_RE',
-        '_QUOTED_ITEM_RE', '_QUOTED_SPAN_RE', '_READONLY_PY_MODULE_ATTRS', '_READONLY_PY_M_MODULES',
-        '_REMOTE_INTERPRETER_PAT', '_RM_OR_MV_SEGMENT_RE', '_SAFE_ENVIRON_READ_METHODS', '_SAFE_PY_CLI_OPT_RE',
-        '_SAFE_READONLY_OBJECT_METHODS', '_SAFE_READONLY_PY_BUILTINS', '_SCRIPT_C_EXTRACT_RE',
-        '_SHELL_C_EXTRACT_RE', '_SHELL_DOTDOT_TOKEN_RE', '_SHELL_MUTATION_INDICATOR_RE', '_SHELL_PUNCT_CHARS',
-        '_SHELL_VERB_SKIP_NAMES', '_SIMPLE_VAR_ASSIGN_RE', '_SINGLE_WRAPPER_PAT', '_STR_ARGV_TOKEN_RE',
-        '_STR_LIST_SEQ_RE', '_SUBPARSER_OPTS', '_ShellLex', '_SkillAndCredShellGuard', '_TERMINAL_INJECTION_RE',
-        '_TERMINAL_MUX_SEGMENT_RE',
-        '_WORKFLOW_ARCHIVE_READONLY_MODE_RE', '_WORKFLOW_INSTALL_EXEC_BODY', '_WORKFLOW_INSTALL_EXEC_RE',
-        '_WORKFLOW_MAX_ARG_DEPTH', '_WORKFLOW_MAX_BYTES', '_WORKFLOW_MAX_FOLDED_LEN', '_WORKFLOW_READONLY_MODE_RE',
-        '_WRAPPER_VAL_FLAGS', '_blank_quoted_spans', '_check_pep263_cookie', '_cmd_input_buffer_key',
-        '_collect_workflow_arg_strings', '_command_mutates_customization_in_cwd',
-        '_command_mutates_customization_structure', '_command_mutates_governance',
-        '_command_mutates_governance_in_cwd', '_compiled_cfg_subdir_patterns', '_compiled_governance_root_patterns',
-        '_compiled_state_staging_pattern', '_compute_trailing_cmd_buffer', '_detect_harness_plugin_cli_mutation',
-        '_detect_out_of_workspace_rm_or_mv', '_detect_plugin_directory_drop', '_detect_unpinned_package_exec',
-        '_eval_workflow_path_expr', '_eval_workflow_str_expr', '_expand_simple_shell_vars',
-        '_extract_c_flag_payloads', '_extract_code_map_trace_target', '_extract_dollar_paren_payloads',
-        '_extract_indirect_exec_payloads', '_extract_shell_c_payloads', '_extract_shell_path_tokens',
-        '_extract_workflow_sources', '_extract_workflow_sources_ex', '_handle_command_pre_tool_use',
-        '_handle_workflow_pre_tool_use', '_has_unclosed_shell_quote', '_inspect_external_script_command',
-        '_is_pinned_npm_spec', '_is_pinned_py_spec', '_is_pure_readonly_python_snippet', '_is_readonly_open_call',
-        '_iter_shell_segments_with_cwd', '_join_shell_line_continuations', '_load_cmd_input_prefix',
-        '_mask_quoted_operators', '_normalize_governance_globs', '_python_ast_targets_governance',
-        '_resolve_shell_dir_token', '_save_cmd_input_prefix', '_scrub_verified_readonly_python_invocations',
-        '_segment_has_unquoted_redirection_or_subst', '_shell_has_unquoted_mutation', '_shell_targets_tasks_md',
-        '_strip_benign_fd_null_redirections', '_strip_unquoted_shell_comments', '_try_extract_standalone_py_c',
-        '_unescape_dq_payload', '_unescape_safe_dq_py', '_unquote_single_tokens', '_unwrap_shell_command_tokens',
-    ),
-    '_swarm_guard': (
-        '_DELEGATION_MUTATION_VERB_RE', '_DELEGATION_PATH_TOKEN_RE', '_SWARM_CHANNEL_MENTION_RE',
-        '_SWARM_MENTION_RE', '_SWARM_MUTATION_KEYS', '_SWARM_SCOPE_TTL_SECONDS', '_apply_swarm_entry_mutation',
-        '_batch_update_swarm_workers_ledger', '_check_delegated_model_gate', '_extract_swarm_tokens',
-        '_handle_define_subagent_pre_tool_use', '_handle_invoke_subagent_pre_tool_use',
-        '_handle_post_message_pre_tool_use', '_handle_schedule_pre_tool_use', '_handle_send_message_pre_tool_use',
-        '_handle_swarm_pre_tool_use', '_inspect_delegation_rule12_text', '_is_tracked_swarm_cust_worker',
-        '_merge_swarm_entries', '_persist_post_message_cust_mentions', '_read_swarm_workers_ledger',
-        '_record_swarm_cust_worker', '_swarm_entry_has_cust', '_swarm_ledger_context', '_swarm_scope_key',
-        '_swarm_targets_customization', '_swarm_workers_file', '_text_mutates_governance_path',
-        '_transcript_subagent_is_downgraded', '_update_swarm_workers_ledger', '_worker_matches_downgraded',
-    ),
-    '_mcp_guard': (
-        '_MCP_DEBUGGER_ESCAPE_RE', '_MCP_MUTATING_TOOL_HINT_RE', '_MCP_PATH_ARG_KEYS_LOWER',
-        '_READONLY_MCP_ALLOWLIST', '_collect_mcp_strings', '_extract_mcp_target_paths', '_inspect_mcp_tool_call',
-        '_normalize_mcp_path_value',
-    ),
-    '_write_guard': (
-        '_EDIT_REPLACEMENT_KEYS', '_EDIT_TARGET_KEYS', '_HANDOFF_ANY_STATUS_RE',
-        '_HANDOFF_COMPLETE_STATUS_RE', '_auth_sections_differ', '_check_worktree_paths_clean_for_reset',
-        '_extract_edit_pair', '_handoff_file_allows_stale_reset', '_inspect_agent_config_write',
-        '_is_safe_stale_auth_reset', '_old_auth_has_only_parsed_entries', '_resolve_tasks_md_state',
-        '_simulate_tasks_write_candidates', '_summarize_authorized_test_mutation_diff',
-        '_write_mutates_authorized_test_section',
-    ),
-    '_workflow_ast': (
-        '_ALLOWED_STDLIB_WORKFLOW_MODULES', '_FORBIDDEN_ASYNCIO_EXEC_NAMES', '_FORBIDDEN_CALLABLE_BUILTINS',
-        '_FORBIDDEN_CHILD_PROC_MODULES', '_FORBIDDEN_DIRECT_FS_ATTRS', '_FORBIDDEN_DUNDER_NAMES',
-        '_FORBIDDEN_EXEC_ATTRS', '_FORBIDDEN_FRAME_ATTRS', '_FORBIDDEN_OS_EXEC_NAMES', '_FORBIDDEN_OS_FS_NAMES',
-        '_FORBIDDEN_REEXPORT_ATTRS', '_FORBIDDEN_REFLECTIVE_ATTRS', '_FORBIDDEN_SYS_ATTRS',
-        '_FORBIDDEN_WORKFLOW_MODULES', '_NON_ALIASABLE_FS_ATTRS', '_NON_ALIASABLE_WORKFLOW_NAMES',
-        '_PROTECTED_HOST_PRIMITIVES', '_SAFE_WORKFLOW_BUILTINS', '_SAFE_WORKFLOW_HOST_CALLABLES', '_STDLIB_MODULES',
-        '_UNCONDITIONAL_FORBIDDEN_SYS_ATTRS', '_eval_workflow_const_value', '_extract_partial_text_and_dynamic',
-    ),
-    'stop_gate': (
-        '_ACTIVE_TEST_ASSERT_RE', '_ANSI_OSC_CTRL_RE', '_CLOCK_INJECTION_RE', '_CODE_EXTS_FOR_STALE_NEG',
-        '_COMMENT_ADDED_LINE_RE', '_INSCOPE_UNTRACKED_CODE_EXTS', '_ISO_TIMEBOMB_RE', '_LIVE_CLOCK_CALL_RE',
-        '_MD_LINK_RE', '_NEW_FILE_CAPABILITY_SKIP_RE', '_NON_GIT_MAX_FILE_BYTES', '_NON_GIT_MAX_TOUCHED_FILES',
-        '_NON_GIT_SCAN_EXTS', '_NON_GIT_WALK_SKIP_DIRS',
-        '_NON_NORMAL_STOP_REASONS', '_PLACEHOLDER_LINK_RE', '_PY_TEST_DEF_RE', '_RELAXED_JS_RE',
-        '_RELAXED_PY_CMP_RE', '_RELAXED_PY_TRUTHY_RE', '_RELAXED_UNITTEST_RE', '_SCANNER_EXEMPT_SUFFIXES',
-        '_STOP_GATE_UI_FINDING_MAX_BYTES', '_STOP_GATE_UI_MAX_FINDINGS_PER_FILE',
-        '_STRICT_JS_EQ_RE', '_STRICT_PY_EQ_RE', '_STRICT_READONLY_TOOL_NAMES', '_STRICT_UNITTEST_EQ_RE',
-        '_STRING_LIT_RE', '_StopQualityRules', '_TAUTOLOGY_JS_RE', '_TAUTOLOGY_PY_RE',
-        '_TEST_RUNNER_SNIFF_RE', '_TEST_SKIP_RE', '_UI_SLOP_EXTENSIONS', '_UI_SLOP_SCANNER_LOADED',
-        '_UI_SLOP_SCANNER_MOD', '_UNTRACKED_MAX_BYTES', '_UNTRACKED_MAX_FILES', '_audit_stop_strike',
-        '_authorized_test_modification_text', '_clear_stop_strikes', '_collect_workspace_diff',
-        '_collect_workspace_diff_status', '_collect_workspace_diff_status_ex',
-        '_committed_untouched_test_paths', '_compute_workspace_excluded_test_paths',
-        '_conversation_has_recorded_writes', '_conversation_write_provenance', '_extract_diff_paths',
-        '_extract_latest_assistant_message', '_extract_relaxed_assert_subject',
-        '_extract_strict_assert_subject', '_filter_diff_excluding_paths', '_finding_structural_key',
-        '_format_ui_slop_finding', '_has_authorized_test_modifications', '_inspect_markdown_added_links',
-        '_inspect_non_git_touched_files', '_is_deferrable_question', '_is_exempt_harness_scanner_path',
-        '_is_git_unborn_head', '_is_test_path', '_load_ui_slop_scanner', '_normalize_assert_subject',
-        '_notify_stop_circuit_breaker', '_pre_existing_dirty_test_paths', '_record_flight_stop',
-        '_resolve_session_flight_base_head', '_sanitize_operator_text',
-        '_scan_stale_negative_assertions', '_scan_ui_slop_blocking_findings', '_session_flight_base_head',
-        '_should_use_session_base_head', '_transcript_proves_readonly_turn',
-        '_ui_slop_finding_identity', '_unquote_git_diff_path',
-        '_verify_all_workspaces_test_boundary', '_verify_workspace_test_boundary', 'handle_stop',
-        'inspect_git_diff', 'validate_structured_content', 'validate_ui_slop_content',
-    ),
+    "common": tuple("""CONTINUATION_WORDS MAX_CONTEXT_SIGNALS MAX_EXPLICIT_HINTS MAX_HINTS MAX_STRIKES MIN_PROMPT_CHARS REHINT_TURN_GAP WRITE_TOOL_NAMES
+_AUTH_HEADING_RE _AUXILIARY_PROMPT_ROLE_RE _AUXILIARY_READONLY_ROLE_NAMES _BENIGN_STDERR_REDIR_RE _CLEAN_BUILD_PASS_RE _COMPILER_OR_TEST_CMD_VERBS
+_CONV_ID_FALLBACK_RE _EMPTY_AUTH_TOKENS _EXPLICIT_CMD_TOKEN_RE _FENCE_RE _FenceStripper _FlightReconciliation _HARNESS_PLUGIN_NAMES _HEX_OID_RE
+_HOST_FIXTURE_SECRET_KEY_SUBSTRS _HOST_FIXTURE_SECRET_VAL_RE _INLINE_CODE_RE _INLINE_TAG_CODE_RE _LazyRegex _NONZERO_EXIT_CODE_RE _PASTED_RE
+_PATH_WORD_POST _PATH_WORD_PRE _PLUGIN_SKILL_TO_PACK _PY_M_BUILD_MODULES _SHELL_EXEC_TOOL_NAMES _SLASH_POST _SLASH_PRE _STALE_IN_FLIGHT_SECONDS
+_SUBCMD_BUILD_RUNNERS _UNICODE_NEWLINE_RE _UNRECOVERED_FLIGHT_STATES _USER_REQUEST_TAG_RE _VIABLE_HINT_TOKEN_RE _VerificationCmdSpecs
+_WRITE_TARGET_ARG_KEYS _classify_verification_command _conversation_id _extract_cmd_from_args_obj _extract_entry_command_line
+_extract_latest_user_prompt _extract_normalized_auth_section _extract_user_request_prose _extract_user_request_with_inline _extract_write_targets
+_extract_ws_flight_conversations _facade_attr _flight_recorder_file _inspect_transcript_turn_state _inspect_transcript_turn_state_ex
+_invokes_compiler_or_test_runner _is_auxiliary_readonly_context _is_fresh_in_flight _is_git_repo_workspace _is_harness_repo_root
+_is_substantive_flight_record _iter_jsonl_tail_entries _maybe_record_host_fixture _normalize_markdown_newlines _parse_file_uri _parse_iso_utc
+_prune_missing_flight_workspaces _put_bounded_lru _read_bounded_markdown _read_bounded_markdown_checked _read_ledger_checked _read_ledger_safe
+_rebuild_ws_flight_entry _redact_fixture_str _resolve_transcript_path _safe_int _sanitize_host_fixture_payload _scan_transcript_turn_window
+_scrub_shell_quotes_and_substitutions _strip_html_comments _strip_non_user_prose _upstream_seed_candidates _utc_now_iso _workspace_from_payload
+_workspaces_from_payload""".split()),
+    "pre_invocation": tuple("""ECOSYSTEM_ROUTING_HINTS SKILL_HINTS _ANY_EXPLICIT_SLUG_RE _AUDIO_VIDEO_EXTS _BENIGN_SEARCH_VERBS _BINARY_ARTIFACT_EXTS
+_CAMPAIGN_ID_RE _CANVAS_RE _COMPILER_TRACE_MARKER_RE _CTX_DEFAULT_STEP_BURN _CTX_FRESH_WINDOW_BASELINE _CTX_HANDOFF_TIER1_KEY
+_CTX_HANDOFF_TIER2_KEY _CTX_MAX_STEP_BURN _CTX_MIN_STEP_BURN _DISTINCTIVE_SKILL_SLUGS _ECOSYSTEM_ROUTING_HINTS_RAW _GAME_PKG_RE
+_HANDOFF_COMMIT_RE _HANDOFF_COMPLETE_RE _HANDOFF_IN_PROGRESS_RE _HEAVY_WORKFLOW_PROSE_RE _HEAVY_WORKFLOW_SLASH_RE _KNOWN_INLINE_EXPLICIT_SLUGS
+_KNOWN_INLINE_SLASH_ALIASES _MEDIA_ASSET_DIRS _NON_EXEC_READ_TOOLS _PASTED_AUDIT_FINDING_LINE_RE _PASTED_BLOCKQUOTE_LINE_RE _PASTED_DIFF_LINE_RE
+_PASTED_REPORT_BOUNDARY_RE _PASTED_REPORT_SIGNAL_RE _PASTED_TABLE_LINE_RE _PROMPT_LIST_ITEM_RE _PredictiveHandoff _QUESTION_ONLY_ACTION_VERB_RE
+_QUESTION_ONLY_OPENER_RE _QUESTION_ONLY_TR_CLITIC_RE _RAF_RE _RASTER_MEDIA_EXTS _READONLY_HINT_ALLOWLIST_ROUTES _READONLY_HINT_ALLOWLIST_SKILLS
+_READONLY_SLASH_RE _ROUTE_EXPLICIT_SLUGS _ROUTE_HINT_BY_KEY _ROUTE_SLASH_ALIASES _RUST_BRIDGE_RE _RetroAdvisory _SHORT_ACTION_INTENT_RE
+_SHORT_UNATTRIBUTED_BUILD_RE _SKILL_HINTS_RAW _SKILL_HINT_BY_NAME _SKILL_SLASH_ALIASES _SPRITE_NAME_RE _TASKS_BLOCKED_RE _TASKS_NEXT_ROW_RE
+_TASKS_PARTIAL_RE _TASKS_PENDING_RE _TASKS_UNCHECKED_LINE_RE _TRACE_ERROR_MARKER_RE _TRIVIAL_MICRO_EDIT_RE _WEB_ICON_IGNORE_RE _WS_SKIP_DIRS
+_acknowledge_interrupted_flight _call_recovery_hint _collect_context_domain_and_transcript_hints _collect_invocation_skill_hints
+_commit_retro_advisory_state _detect_transcript_tool_signals _detect_workspace_domain_signals _detect_workspace_recovery_hint
+_effective_compaction_ceiling _estimate_next_job_cost _evaluate_predictive_handoff_advisory _evaluate_retro_advisory
+_extract_explicit_inline_command_tokens _extract_mistakes_entry_digests _extract_necessary_literals _extract_planner_token_total
+_has_any_explicit_slug_mention _has_explicit_route_slug_mention _has_explicit_slash_command _has_explicit_slug_mention
+_inspect_transcript_context_metrics _inspect_workspace_remaining_tasks _is_harness_plugin_active _is_pure_readonly_or_question_prompt
+_is_pure_search_or_diff_command _is_rea_mcp_available _load_conv_hint_state _load_model_compaction_ceilings _match_hint_pattern
+_optional_plugin_skill_available _read_bounded_bytes_nofollow _read_bounded_json_nofollow _resolve_hint_skill_path _select_tiered_hints
+_strip_non_active_tasks_sections _strip_pasted_review_and_quote_blocks handle_pre_invocation""".split()),
+    "pre_tool_use": tuple("""COMMAND_TOOL_NAMES HIGH_RISK_MCP_TOOL_NAMES _ALLOWED_TOP_EFFORT_VALUES _BROAD_RUNTIME_DOTDIR_SEAMS _CUSTOMIZATION_BASENAMES
+_CUSTOMIZATION_DIR_SEGMENTS _CUST_CMD_HARNESS_DIRS_PAT _CUST_CMD_HARNESS_SLASH_DIRS_PAT _CUST_CMD_TARGET_PAT _CUST_CMD_UNIVERSAL_TARGET_PAT
+_HARNESS_SOURCE_FILES _HARNESS_SOURCE_TOP_DIRS _HIGHEST_EFFORT_SLUG_SUFFIXES _MODEL_EMBEDDED_EFFORT_RE _NON_FLAGSHIP_MODEL_TOKEN_RE
+_PLUGIN_EXEC_SUFFIXES _PLUGIN_GOVERNANCE_SEGMENTS _PRO_ORCHESTRATOR_RE _PRO_TIER_TOKEN_RE _READONLY_SUBAGENT_TYPES _RUNTIME_CONFIG_SUBDIRS
+_SETTINGS_EFFORT_RE _SETTINGS_KV_EFFORT_RE _SETTINGS_KV_MODEL_RE _SETTINGS_MODEL_RE _URI_SCHEME_PREFIX_RE _USER_REQUEST_BLOCK_RE
+_USER_SETTINGS_BLOCK_RE _active_artifact_dir _allowed_slug_suffixes_for_effort _canonicalize_check_path _capture_git_baseline _catalog_top_model_spec
+_check_customization_model_and_effort _config_root_candidates _custom_enforced_governance_roots _enrich_force_ask_response
+_environments_registry_corrupt _evaluate_customization_model_and_effort _expand_highest_effort_slug_aliases _extract_transcript_model_and_effort
+_extract_transcript_model_setting _find_harness_repo_root _format_force_ask_reason _governance_roots _handle_pre_tool_use_core _has_linked_git_file
+_infer_effort_from_model_label _inspect_workflow_script _is_model_placeholder _is_path_strictly_within_dir _is_plugin_governance_path
+_is_pro_orchestrator_slug _is_readonly_subagent _is_runtime_config_subdir _normalize_effort_value _normalize_model_slug _normalize_shell_paths
+_payload_cwd _record_flight_pre_write _seed_placeholder_diagnostic _state_root_candidates _targets_customization_structure _targets_governance_dir
+_text_targets_customization _workspace_for_target _workspaces_in_harness_scope handle_pre_tool_use""".split()),
+    "_shell_guard": tuple("""_ANY_PYTHON_INLINE_OR_HEREDOC_RE _BACKTICK_SPAN_RE _BENIGN_FD_NULL_AT_BARE_RE _BENIGN_FD_NULL_AT_SEP_RE _CALL_ONLY_PY_NAMES
+_CD_SEG_RE _CMD_WRAPPER_PREFIX _C_FLAG_LAUNCH_WRAPPERS _DANGEROUS_PY_ENV_RE _DELEGATION_GUARD_ADMIN_RE _DELEGATION_INSTALL_EXEC_RE
+_DESTRUCTIVE_CMD_PATTERNS _EXACT_NPM_VER_RE _EXACT_PY_PIN_RE _EXEC_CALL_ARGV_RE _FIND_EXEC_EXTRACT_RE _FORBIDDEN_INLINE_PY_ATTRS
+_FlightShellClassifier _GIT_GLOBAL_OPTS _GIT_HOOK_BYPASS_RE _GIT_OPT_ARG _GUARD_ADMIN_BODY _GUARD_ADMIN_RE _GUARD_API_TOKEN_PAT _GUARD_INLINE_PY_RE
+_HARNESS_CHECKOUT_GATE_ENTRIES _HEREDOC_PY_HEADER_RE _INLINE_DIR_FLAG_RE _INSTALL_PY_RE _INTERP_SCRIPT_SEG_RE _JsEvalInspector _NON_PYTHON_INTERP_RE
+_NON_SHELL_C_FLAG_OWNERS _NPX_SEGMENT_RE _PATHLIB_CLASS_NAMES _PEP263_ENCODING_RE _PIPE_TO_SH_EXTRACT_RE _PURE_READONLY_PY_MODULES _PY_INTERP_OPTS
+_PY_MODULE_SCRIPT_RUNNERS _QUOTED_ARG_TOKEN_RE _QUOTED_ITEM_RE _QUOTED_SPAN_RE _READONLY_PY_MODULE_ATTRS _READONLY_PY_M_MODULES
+_REMOTE_INTERPRETER_PAT _RM_OR_MV_SEGMENT_RE _SAFE_ENVIRON_READ_METHODS _SAFE_PY_CLI_OPT_RE _SAFE_READONLY_OBJECT_METHODS _SAFE_READONLY_PY_BUILTINS
+_SCRIPT_C_EXTRACT_RE _SHELL_C_EXTRACT_RE _SHELL_DOTDOT_TOKEN_RE _SHELL_MUTATION_INDICATOR_RE _SHELL_PUNCT_CHARS _SHELL_VERB_SKIP_NAMES
+_SIMPLE_VAR_ASSIGN_RE _SINGLE_WRAPPER_PAT _STR_ARGV_TOKEN_RE _STR_LIST_SEQ_RE _SUBPARSER_OPTS _ShellLex _SkillAndCredShellGuard
+_TERMINAL_INJECTION_RE _TERMINAL_MUX_SEGMENT_RE _WORKFLOW_ARCHIVE_READONLY_MODE_RE _WORKFLOW_INSTALL_EXEC_BODY _WORKFLOW_INSTALL_EXEC_RE
+_WORKFLOW_MAX_ARG_DEPTH _WORKFLOW_MAX_BYTES _WORKFLOW_MAX_FOLDED_LEN _WORKFLOW_READONLY_MODE_RE _WRAPPER_VAL_FLAGS _blank_quoted_spans
+_check_pep263_cookie _cmd_input_buffer_key _collect_workflow_arg_strings _command_mutates_customization_in_cwd
+_command_mutates_customization_structure _command_mutates_governance _command_mutates_governance_in_cwd _compiled_cfg_subdir_patterns
+_compiled_governance_root_patterns _compiled_state_staging_pattern _compute_trailing_cmd_buffer _detect_harness_plugin_cli_mutation
+_detect_out_of_workspace_rm_or_mv _detect_plugin_directory_drop _detect_unpinned_package_exec _eval_workflow_path_expr _eval_workflow_str_expr
+_expand_simple_shell_vars _extract_c_flag_payloads _extract_code_map_trace_target _extract_dollar_paren_payloads _extract_indirect_exec_payloads
+_extract_shell_c_payloads _extract_shell_path_tokens _extract_workflow_sources _extract_workflow_sources_ex _handle_command_pre_tool_use
+_handle_workflow_pre_tool_use _has_unclosed_shell_quote _inspect_external_script_command _is_pinned_npm_spec _is_pinned_py_spec
+_is_pure_readonly_python_snippet _is_readonly_open_call _iter_shell_segments_with_cwd _join_shell_line_continuations _load_cmd_input_prefix
+_mask_quoted_operators _normalize_governance_globs _python_ast_targets_governance _resolve_shell_dir_token _save_cmd_input_prefix
+_scrub_verified_readonly_python_invocations _segment_has_unquoted_redirection_or_subst _shell_has_unquoted_mutation _shell_targets_tasks_md
+_strip_benign_fd_null_redirections _strip_unquoted_shell_comments _try_extract_standalone_py_c _unescape_dq_payload _unescape_safe_dq_py
+_unquote_single_tokens _unwrap_shell_command_tokens""".split()),
+    "_swarm_guard": tuple("""_DELEGATION_MUTATION_VERB_RE _DELEGATION_PATH_TOKEN_RE _SWARM_CHANNEL_MENTION_RE _SWARM_MENTION_RE _SWARM_MUTATION_KEYS
+_SWARM_SCOPE_TTL_SECONDS _apply_swarm_entry_mutation _batch_update_swarm_workers_ledger _check_delegated_model_gate _extract_swarm_tokens
+_handle_define_subagent_pre_tool_use _handle_invoke_subagent_pre_tool_use _handle_post_message_pre_tool_use _handle_schedule_pre_tool_use
+_handle_send_message_pre_tool_use _handle_swarm_pre_tool_use _inspect_delegation_rule12_text _is_tracked_swarm_cust_worker _merge_swarm_entries
+_persist_post_message_cust_mentions _read_swarm_workers_ledger _record_swarm_cust_worker _swarm_entry_has_cust _swarm_ledger_context _swarm_scope_key
+_swarm_targets_customization _swarm_workers_file _text_mutates_governance_path _transcript_subagent_is_downgraded _update_swarm_workers_ledger
+_worker_matches_downgraded""".split()),
+    "_mcp_guard": tuple("""_MCP_DEBUGGER_ESCAPE_RE _MCP_MUTATING_TOOL_HINT_RE _MCP_PATH_ARG_KEYS_LOWER _READONLY_MCP_ALLOWLIST
+_collect_mcp_strings _extract_mcp_target_paths _inspect_mcp_tool_call _normalize_mcp_path_value""".split()),
+    "_write_guard": tuple("""_EDIT_REPLACEMENT_KEYS _EDIT_TARGET_KEYS _HANDOFF_ANY_STATUS_RE _HANDOFF_COMPLETE_STATUS_RE _auth_sections_differ
+_check_worktree_paths_clean_for_reset _extract_edit_pair _handoff_file_allows_stale_reset _inspect_agent_config_write _is_safe_stale_auth_reset
+_old_auth_has_only_parsed_entries _resolve_tasks_md_state _simulate_tasks_write_candidates _summarize_authorized_test_mutation_diff
+_write_mutates_authorized_test_section""".split()),
+    "_workflow_ast": tuple("""_ALLOWED_STDLIB_WORKFLOW_MODULES _FORBIDDEN_ASYNCIO_EXEC_NAMES _FORBIDDEN_CALLABLE_BUILTINS _FORBIDDEN_CHILD_PROC_MODULES
+_FORBIDDEN_DIRECT_FS_ATTRS _FORBIDDEN_DUNDER_NAMES _FORBIDDEN_EXEC_ATTRS _FORBIDDEN_FRAME_ATTRS _FORBIDDEN_OS_EXEC_NAMES _FORBIDDEN_OS_FS_NAMES
+_FORBIDDEN_REEXPORT_ATTRS _FORBIDDEN_REFLECTIVE_ATTRS _FORBIDDEN_SYS_ATTRS _FORBIDDEN_WORKFLOW_MODULES _NON_ALIASABLE_FS_ATTRS
+_NON_ALIASABLE_WORKFLOW_NAMES _PROTECTED_HOST_PRIMITIVES _SAFE_WORKFLOW_BUILTINS _SAFE_WORKFLOW_HOST_CALLABLES _STDLIB_MODULES
+_UNCONDITIONAL_FORBIDDEN_SYS_ATTRS _eval_workflow_const_value _extract_partial_text_and_dynamic""".split()),
+    "stop_gate": tuple("""_ACTIVE_TEST_ASSERT_RE _ANSI_OSC_CTRL_RE _CLOCK_INJECTION_RE _CODE_EXTS_FOR_STALE_NEG _COMMENT_ADDED_LINE_RE
+_INSCOPE_UNTRACKED_CODE_EXTS _ISO_TIMEBOMB_RE _LIVE_CLOCK_CALL_RE _MD_LINK_RE _NEW_FILE_CAPABILITY_SKIP_RE _NON_GIT_MAX_FILE_BYTES
+_NON_GIT_MAX_TOUCHED_FILES _NON_GIT_SCAN_EXTS _NON_GIT_WALK_SKIP_DIRS _NON_NORMAL_STOP_REASONS _PLACEHOLDER_LINK_RE _PY_TEST_DEF_RE _RELAXED_JS_RE
+_RELAXED_PY_CMP_RE _RELAXED_PY_TRUTHY_RE _RELAXED_UNITTEST_RE _SCANNER_EXEMPT_SUFFIXES _STOP_GATE_UI_FINDING_MAX_BYTES
+_STOP_GATE_UI_MAX_FINDINGS_PER_FILE _STRICT_JS_EQ_RE _STRICT_PY_EQ_RE _STRICT_READONLY_TOOL_NAMES _STRICT_UNITTEST_EQ_RE _STRING_LIT_RE
+_StopQualityRules _TAUTOLOGY_JS_RE _TAUTOLOGY_PY_RE _TEST_RUNNER_SNIFF_RE _TEST_SKIP_RE _UI_SLOP_EXTENSIONS _UI_SLOP_SCANNER_LOADED
+_UI_SLOP_SCANNER_MOD _UNTRACKED_MAX_BYTES _UNTRACKED_MAX_FILES _audit_stop_strike _authorized_test_modification_text _clear_stop_strikes
+_collect_workspace_diff _collect_workspace_diff_status _collect_workspace_diff_status_ex _committed_untouched_test_paths
+_compute_workspace_excluded_test_paths _conversation_has_recorded_writes _conversation_write_provenance _extract_diff_paths
+_extract_latest_assistant_message _extract_relaxed_assert_subject _extract_strict_assert_subject _filter_diff_excluding_paths
+_finding_structural_key _format_ui_slop_finding _has_authorized_test_modifications _inspect_markdown_added_links _inspect_non_git_touched_files
+_is_deferrable_question _is_exempt_harness_scanner_path _is_git_unborn_head _is_test_path _load_ui_slop_scanner _normalize_assert_subject
+_notify_stop_circuit_breaker _pre_existing_dirty_test_paths _record_flight_stop _resolve_session_flight_base_head _sanitize_operator_text
+_scan_stale_negative_assertions _scan_ui_slop_blocking_findings _session_flight_base_head _should_use_session_base_head
+_transcript_proves_readonly_turn _ui_slop_finding_identity _unquote_git_diff_path _verify_all_workspaces_test_boundary
+_verify_workspace_test_boundary handle_stop inspect_git_diff validate_structured_content validate_ui_slop_content""".split()),
 }
 _SYMBOL_TO_SUBMODULE: dict[str, str] = {s: m for m, syms in _SUBMODULE_EXPORTS.items() for s in syms}
 _SYNTHETIC_PKG_NAME = f"_agy_hooks_pkg_{os.urandom(6).hex()}"
@@ -438,12 +352,22 @@ def _is_fast_pre_invocation_noop(payload: dict[str, object]) -> bool:
         tx_path = os.path.expanduser(raw_tx.strip())
     else:
         cid = str(payload.get("conversationId") or payload.get("conversation_id") or "").strip()
-        if not cid or cid == "default" or not re.match(r"^[A-Za-z0-9._-]{1,128}$", cid):
+        if not cid or cid in ("default", ".", "..") or ".." in cid or not re.match(r"^[A-Za-z0-9._-]{1,128}$", cid):
             return False
-        tx_path = os.path.join(
-            os.path.expanduser("~"), ".gemini", "antigravity", "brain", cid,
-            ".system_generated", "logs", "transcript.jsonl",
-        )
+        tx_path = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity", "brain", cid, ".system_generated", "logs", "transcript.jsonl")
+    if os.path.basename(tx_path) == "transcript.jsonl":
+        sib = os.path.join(os.path.dirname(tx_path), "transcript_full.jsonl")
+        try:
+            st_f = os.lstat(sib)
+            if not stat.S_ISLNK(st_f.st_mode) and stat.S_ISREG(st_f.st_mode) and st_f.st_size > 0:
+                try:
+                    st_c = os.lstat(tx_path)
+                    if st_f.st_size >= st_c.st_size and st_f.st_mtime >= st_c.st_mtime:
+                        tx_path = sib
+                except OSError:
+                    tx_path = sib
+        except OSError:
+            pass
     try:
         lst = os.lstat(tx_path)
         if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
@@ -473,7 +397,50 @@ def _is_fast_pre_invocation_noop(payload: dict[str, object]) -> bool:
     slice_low = (tail[cut:] if cut >= 0 else tail).lower()
     if any(tok in slice_low for tok in (b"error", b"fail", b"traceback", b"\\u")):
         return False
-    return not re.search(rb"command\s+exited\s+with\s+code\s+[1-9]", slice_low)
+    if re.search(rb"command\s+exited\s+with\s+code\s+[1-9]", slice_low):
+        return False
+    ck_pos = max((m.start() for m in re.finditer(rb'"type"\s*:\s*"CHECKPOINT"', tail, re.IGNORECASE)), default=-1)
+    post_ck = tail[ck_pos:] if ck_pos >= 0 else tail
+    lines = post_ck.splitlines()[1:] if (st_size > read_sz and ck_pos < 0) else post_ck.splitlines()
+    p_model = next((pv.strip().lower() for pk in ("modelName", "model_name", "model")
+                    if isinstance((pv := payload.get(pk)), str) and pv.strip() and pv.strip().lower() != "auto"), "")
+    saw_tok = False
+    for raw_ln in reversed(lines):
+        if b"planner_response" not in raw_ln.lower():
+            continue
+        try:
+            ent = json.loads(raw_ln.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        if not isinstance(ent, dict) or str(ent.get("type", "")).upper() != "PLANNER_RESPONSE":
+            continue
+        if str(ent.get("status", "")).upper() in ("ERROR", "FAILED", "CANCELLED", "CANCELED"):
+            continue
+        u = ent.get("usage") if isinstance(ent.get("usage"), dict) else {}
+
+        def _tok(ks: tuple[str, ...]) -> int:
+            for d in (ent, u):
+                for k in ks:
+                    v = d.get(k)
+                    if v is not None and not isinstance(v, bool):
+                        try:
+                            if (n := int(v)) > 0:
+                                return n
+                        except (TypeError, ValueError):
+                            pass
+            return 0
+
+        ti = _tok(("input_tokens", "inputTokens"))
+        inc = not ti and bool(ti := _tok(("prompt_tokens", "promptTokens")))
+        tc = _tok(("cache_read_tokens", "cacheReadTokens", "cache_read_input_tokens"))
+        tk = _tok(("cache_creation_input_tokens", "cacheCreationTokens"))
+        if (tot := (max(ti, tc) + tk) if inc else (ti + tc + tk)) > 0:
+            saw_tok = True
+            m_use = p_model or str(ent.get("model") or ent.get("modelName") or ent.get("model_name") or "").strip().lower()
+            if tot >= (340_000 if (re.search(r"\bgemini[- _]?[34]\b", m_use) and "placeholder" not in m_use) else 90_000):
+                return False
+            break
+    return not (not saw_tok and ck_pos < 0 and b"planner_response" in post_ck.lower())
 
 
 def dispatch_hook(event: str, payload: dict[str, object]) -> dict[str, object]:

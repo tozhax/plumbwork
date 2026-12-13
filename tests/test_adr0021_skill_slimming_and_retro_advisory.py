@@ -73,17 +73,23 @@ def _load_watcher(env: dict[str, str]):
 
 def _extract_step_texts(res: dict) -> tuple[list[str], list[str]]:
     sys_msgs: list[str] = []
-    user_mds: list[str] = []
+    advisory_msgs: list[str] = []
     for step in res.get("injectSteps", []) or []:
         sm = step.get("systemMessage")
         if isinstance(sm, dict):
+            if "metadata" in sm:
+                raise AssertionError(f"ADR-0028 forbids systemMessage.metadata (proto_utils.go:34 panic): {sm}")
             body = sm.get("systemMessage")
             if isinstance(body, str) and body:
-                sys_msgs.append(body)
-            md = (sm.get("metadata") or {}).get("user_markdown")
-            if isinstance(md, str) and md:
-                user_mds.append(md)
-    return sys_msgs, user_mds
+                for para in body.split("\n\n"):
+                    p = para.strip()
+                    if not p:
+                        continue
+                    if p.startswith(("[Retro Advisory]", "[Retro Hatırlatıcı]", "[Context Advisory]")):
+                        advisory_msgs.append(p)
+                    else:
+                        sys_msgs.append(p)
+    return sys_msgs, advisory_msgs
 
 
 def _make_mistakes(count: int, *, start_idx: int = 1) -> str:
@@ -732,8 +738,10 @@ class TestADR0021RetroZeroTokenAdvisory(_IsolatedEnvCase):
         self.assertIn("[Retro Advisory]", user_mds[0])
         self.assertIn("3 new incident entries", user_mds[0])
         self.assertIn("/retro", user_mds[0])
-        # Exact wire structure: systemMessage == "" alongside metadata.user_markdown
-        self.assertEqual(res_3_en["injectSteps"][0]["systemMessage"]["systemMessage"], "")
+        # Exact wire structure (ADR-0028): plain non-empty systemMessage with zero `metadata` key
+        sm_en = res_3_en["injectSteps"][0]["systemMessage"]
+        self.assertNotIn("metadata", sm_en)
+        self.assertIn("[Retro Advisory]", sm_en["systemMessage"])
         # MISTAKES.md must NEVER be mutated
         self.assertEqual(hashlib.sha256(mistakes.read_bytes()).hexdigest(), digest_before)
 
@@ -1321,7 +1329,7 @@ class TestADR0021RetroZeroTokenAdvisory(_IsolatedEnvCase):
         pruned_ledger = json.loads(retro_file.read_text(encoding="utf-8"))
         self.assertLessEqual(len(pruned_ledger), 50)
 
-        # 5. Co-emission: matched skill hint (systemMessage) + retro advisory (systemMessage="" user_markdown)
+        # 5. Co-emission: matched skill hint + retro advisory in plain systemMessage without metadata
         ws_co = self.root / "ws_coemit"
         ws_co.mkdir()
         (ws_co / "MISTAKES.md").write_text(_make_mistakes(3), encoding="utf-8", newline="\n")
@@ -1338,10 +1346,10 @@ class TestADR0021RetroZeroTokenAdvisory(_IsolatedEnvCase):
         self.assertIn("`audit`", sys_co[0])
         self.assertEqual(len(md_co), 1)
         self.assertIn("[Retro Advisory]", md_co[0])
-        self.assertEqual(len(r_co["injectSteps"]), 2)
-        self.assertEqual(r_co["injectSteps"][1]["systemMessage"]["systemMessage"], "")
+        self.assertEqual(len(r_co["injectSteps"]), 1)
+        self.assertNotIn("metadata", r_co["injectSteps"][0]["systemMessage"])
 
-        # 6. Co-emission: Tier-1 ctx_advisory + retro_advisory joined by \n\n with systemMessage == ""
+        # 6. Co-emission: Tier-1 ctx_advisory + retro_advisory joined by \n\n in plain systemMessage without metadata
         ws_ctx = self.root / "ws_coemit_ctx"
         ws_ctx.mkdir()
         (ws_ctx / "MISTAKES.md").write_text(_make_mistakes(3), encoding="utf-8", newline="\n")
@@ -1360,9 +1368,10 @@ class TestADR0021RetroZeroTokenAdvisory(_IsolatedEnvCase):
             )
         sys_b, md_b = _extract_step_texts(r_both)
         self.assertEqual(sys_b, [])
-        self.assertEqual(len(md_b), 1)
-        self.assertIn("[Context Advisory] Headroom tight.\n\n[Retro Advisory]", md_b[0])
-        self.assertEqual(r_both["injectSteps"][0]["systemMessage"]["systemMessage"], "")
+        self.assertEqual(len(md_b), 2)
+        body_both = r_both["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertNotIn("metadata", r_both["injectSteps"][0]["systemMessage"])
+        self.assertIn("[Context Advisory] Headroom tight.\n\n[Retro Advisory]", body_both)
 
 
 if __name__ == "__main__":

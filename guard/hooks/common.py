@@ -733,6 +733,197 @@ def _parse_iso_utc(ts: str) -> Optional[datetime]:
     except ValueError:
         return None
 
+def _is_fresh_in_flight(
+    rec: Any,
+    ref_now: Optional[datetime] = None,
+    *,
+    fail_closed_on_missing: bool = False,
+) -> bool:
+    """
+    True when `rec` has `status == 'in_flight'` and `updated_at` falls within
+    `[-60s, _STALE_IN_FLIGHT_SECONDS)` of `ref_now` (rejecting future clock skew > 60s).
+    When `updated_at` is missing or unparseable, returns `fail_closed_on_missing`.
+    """
+    if not isinstance(rec, dict) or str(rec.get("status") or "") != "in_flight":
+        return False
+    ts = _parse_iso_utc(str(rec.get("updated_at") or ""))
+    if ts is None:
+        return fail_closed_on_missing
+    now_dt = ref_now if isinstance(ref_now, datetime) else datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    else:
+        now_dt = now_dt.astimezone(timezone.utc)
+    age_s = (now_dt - ts).total_seconds()
+    return -60.0 <= age_s < _STALE_IN_FLIGHT_SECONDS
+
+
+def _is_substantive_flight_record(rec: Any) -> bool:
+    """True when `rec` records workspace writes, shell-write activity, or a concrete git `base_head`."""
+    return bool(
+        isinstance(rec, dict)
+        and (
+            rec.get("touched_files")
+            or rec.get("has_shell_write")
+            or _HEX_OID_RE.match(str(rec.get("base_head") or "").strip())
+        )
+    )
+
+
+class _FlightReconciliation:
+    """Shared flight-recorder sibling reconciliation, supersession, and Lock-2 TOCTOU helpers (ADR-0028)."""
+
+    @staticmethod
+    def has_non_ledger_write(rec: Any) -> bool:
+        if not isinstance(rec, dict):
+            return False
+        if rec.get("has_shell_write") or rec.get("touched_overflow") or rec.get("touched_files_overflow"):
+            return True
+        for raw_item in rec.get("touched_files") or ():
+            if not isinstance(raw_item, str):
+                continue
+            s_item = raw_item.strip()
+            if not s_item:
+                continue
+            if s_item.startswith("<"):
+                return True
+            norm_i = s_item.replace("\\", "/").lstrip("./").lower()
+            if norm_i and norm_i not in ("tasks.md", "handoff.md"):
+                return True
+        return False
+
+    @staticmethod
+    def is_reconcilable(
+        cid: str,
+        rec: Any,
+        self_conv_id: str,
+        ref_now: datetime,
+    ) -> bool:
+        if cid == self_conv_id or not isinstance(rec, dict):
+            return False
+        st = str(rec.get("status") or "")
+        if st in ("interrupted_notified", "in_progress_blocked"):
+            return True
+        return st == "in_flight" and not _is_fresh_in_flight(rec, ref_now, fail_closed_on_missing=True)
+
+    @classmethod
+    def is_superseded_by_complete(
+        cls,
+        rec: Dict[str, Any],
+        convs: Dict[str, Dict[str, Any]],
+        rec_cid: str = "",
+    ) -> bool:
+        """
+        True strictly when `rec` was not explicitly rejected by reconciliation and another
+        non-deferred substantive `turn_complete` sibling completed cleanly after `rec`
+        (strictly higher `seq` AND non-older `updated_at`, with non-ledger writes or valid `base_head`).
+        """
+        if rec.get("reconcile_rejected"):
+            return False
+        rec_has_bh = bool(_HEX_OID_RE.match(str(rec.get("base_head") or "").strip()))
+        r_seq = _safe_int(rec.get("seq"), default=0)
+        r_ts = _parse_iso_utc(str(rec.get("updated_at") or ""))
+        for cid, c_rec in convs.items():
+            if cid == rec_cid or not isinstance(c_rec, dict):
+                continue
+            if str(c_rec.get("status") or "") != "turn_complete":
+                continue
+            if (
+                c_rec.get("deferred_question")
+                or c_rec.get("workspace_clean") is False
+                or c_rec.get("skipped_sibling_reconcile")
+            ):
+                continue
+            if rec_has_bh and "workspace_clean" in c_rec:
+                continue
+            if not (cls.has_non_ledger_write(c_rec) or _HEX_OID_RE.match(str(c_rec.get("base_head") or "").strip())):
+                continue
+            c_seq = _safe_int(c_rec.get("seq"), default=0)
+            if c_seq <= r_seq:
+                continue
+            c_ts = _parse_iso_utc(str(c_rec.get("updated_at") or ""))
+            if c_ts is None:
+                continue
+            if r_ts is not None and c_ts < r_ts:
+                continue
+            return True
+        return False
+
+    @classmethod
+    def collect_candidates(
+        cls,
+        convs: Dict[str, Dict[str, Any]],
+        self_conv_id: str,
+        ref_now: datetime,
+    ) -> List[Tuple[str, Dict[str, Any]]]:
+        out: List[Tuple[str, Dict[str, Any]]] = []
+        for cid, rec in reversed(list(convs.items())):
+            if cls.is_reconcilable(cid, rec, self_conv_id, ref_now):
+                rec_copy = dict(rec)
+                if cls.is_superseded_by_complete(rec, convs, cid):
+                    rec_copy["_superseded_by_complete"] = True
+                out.append((cid, rec_copy))
+        return out
+
+    @staticmethod
+    def matches_snapshot(rec: Any, snap_rec: Any) -> bool:
+        if not isinstance(rec, dict) or not isinstance(snap_rec, dict):
+            return False
+        return (
+            rec.get("status") == snap_rec.get("status")
+            and rec.get("updated_at") == snap_rec.get("updated_at")
+            and rec.get("seq") == snap_rec.get("seq")
+            and rec.get("base_head") == snap_rec.get("base_head")
+            and rec.get("last_stop_findings_count") == snap_rec.get("last_stop_findings_count")
+            and rec.get("touched_files") == snap_rec.get("touched_files")
+        )
+
+    @staticmethod
+    def verify_clean_git_toctou(ws_resolved: Path, verified_head: str) -> bool:
+        """Lock-2 TOCTOU re-check: HEAD matches, tree is clean, and zero index-hiding bits were set."""
+        if not verified_head:
+            return False
+        try:
+            hp = subprocess.run(
+                ["git", "-C", str(ws_resolved), "rev-parse", "--verify", "HEAD^{commit}"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=2,
+                check=False,
+            )
+            if hp.returncode != 0 or hp.stdout.strip() != verified_head:
+                return False
+            sp = subprocess.run(
+                ["git", "-C", str(ws_resolved), "status", "--porcelain", "--untracked-files=all"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=2,
+                check=False,
+            )
+            if sp.returncode != 0 or sp.stdout.strip() != "":
+                return False
+            lp = subprocess.run(
+                ["git", "-C", str(ws_resolved), "ls-files", "-v", "-z"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=2,
+                check=False,
+            )
+            if lp.returncode != 0:
+                return False
+            for entry in lp.stdout.split(b"\0"):
+                if entry and not entry.startswith(b"H "):
+                    return False
+            return True
+        except (OSError, subprocess.SubprocessError):
+            return False
+
 def _extract_ws_flight_conversations(ws_entry: Any) -> Dict[str, Dict[str, Any]]:
     """
     Normalizes a workspace `flight_recorder.json` record into `{conv_id: record}`, migrating

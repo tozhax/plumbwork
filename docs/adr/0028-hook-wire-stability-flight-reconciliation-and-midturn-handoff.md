@@ -1,0 +1,75 @@
+# ADR-0028: Hook Wire Stability, Flight-Recorder Reconciliation, Stop-Gate Scaling, and Mid-Turn Predictive Handoff
+
+**Date**: 2026-12-13
+**Status**: accepted
+**Amends**: [ADR-0005](0005-antigravity-v2-32-compatibility-and-hook-modernization.md) (partial: replaces `metadata.user_markdown` operator-only `systemMessage` payloads in `upstream_watcher.py` with plain `systemMessage` without `metadata` while Antigravity's `utils.ScrubInternalFields` panics on `map<string, string>`), [ADR-0014](0014-predictive-handoff-rust-greenfield-decision-provenance-and-procoder-archival.md) (partial: replaces Tier-1 `metadata.user_markdown` with plain `systemMessage`, extends Predictive Context Handoff to mid-turn `invocationNum >= 2` and short continuation approvals, scopes latches to `CHECKPOINT` epochs, suppresses Tier-2 on pure read-only questions, and recognizes single-L `"CANCELED"`), [ADR-0021](0021-skill-ecosystem-slimming-and-retro-cadence.md) (partial: delivers `/retro` cadence advisories via plain single-line `systemMessage` without `metadata` while preserving `MISTAKES.md` read-only semantics, conversation latching, and `24h` cross-session throttling)
+**Deciders**: Human Operator (`tugay`), Plumbwork Maintainers
+**Proposed By**: Human Operator (`tugay`) & Model (Gemini 4 Neon, XHigh)
+**Approved By**: User
+**Authority**: User Constraint (ratified `A1`–`A3` `ask_question` decisions and Rule 9 `## Authorized Test Modifications`) & Model Recommendation
+
+## Context
+
+Live session forensics across Antigravity host logs (`~/.config/Antigravity/logs/language_server.log`), 50+ recent conversation transcripts, and `~/.local/state/plumbwork/{flight_recorder,hook_hints,retro_advisory}.json` exposed four compounding runtime defects:
+
+1. **Antigravity `proto_utils.go:34` Panic on `metadata.user_markdown`:** Despite Antigravity's own `hooks.md` documenting `systemMessage.metadata.user_markdown`, the shipped Antigravity host binary calls `utils.ScrubInternalFields` -> `utils.scrubMessage` (`proto_utils.go:33-34`) -> `(*mapReflect).Range` -> `protoreflect.Value.Message()` on every non-empty entry in the `map<string, string>` `metadata` field without checking `MessageKind`, triggering an unrecoverable Go panic (`type mismatch: cannot convert string to message`). Whenever `PreInvocation` emits a `/retro` advisory or Tier-1 `[Context Advisory]` alongside recovery or skill/Tier-2 hints, or whenever `SessionStart` (`upstream_watcher.py`) emits a drift notice, the host drops the **entire** hook output after Plumbwork has already latched the keys in `hook_hints.json` / `upstream_state.json`.
+2. **`39.15s` Per-Line `is_harness_non_test_path` Storm & O(N×M) Stale-Negative-Assertion Hotspot in `Stop` Gate:** Inside `inspect_git_diff()` (`guard/hooks/stop_gate.py`), `_is_test_path()` and `_is_exempt_harness_scanner_path()` were re-evaluated on every added line of `guard/test_boundary.py` (`~250` lines × `2` calls), each invoking `TestBoundaryGuard.is_harness_non_test_path()` (JSON manifest read + `2` `git` subprocesses + full AST parse of `guard/test_boundary.py`, `~156 ms`/call = `39.15s` on a single `8 KB` diff, `47.96s` across `878a41fb..HEAD` vs. `15s` `Stop` timeout). In addition, `_scan_stale_negative_assertions()` re-split all lines of up to `60` test files for each of up to `25` removed literals without a substring prefilter (`if lit not in t_content: continue`).
+3. **Self-Perpetuating Flight-Recorder Poisoning & Stale `tasks.md` Recovery False Positives:**
+   - `has_active_sibling` (`pre_tool_use.py`) and `active_in_flight_sibling` (`stop_gate.py`) ignored `_STALE_IN_FLIGHT_SECONDS` (`1800s`), allowing a single timed-out or crashed `in_flight` session to permanently block `verify_cleanly_resolved_unrecovered()`.
+   - `_record_flight_stop()` (`stop_gate.py`) marked a fixing session `turn_complete` (`0` findings) without clearing the prior `in_progress_blocked` / `interrupted_notified` siblings whose `base_head` lineage it had just inherited and verified clean.
+   - `verify_cleanly_resolved_unrecovered()` unconditionally skipped synthetic `base_head == ""` records even on verified-clean git repositories, and `_detect_workspace_recovery_hint()` surfaced multi-day-old blocked records despite newer substantive `turn_complete` sessions.
+   - `tasks.md` parsing in both `_detect_workspace_recovery_hint()` and `_inspect_workspace_remaining_tasks()` scanned historical `## Completed Windows Log` rows and parked `### VALUABLE` / `### OUT OF SCOPE` checkboxes, producing false `pending`/`partial` recovery warnings on sealed `[COMPLETE]` campaigns and `3x`-inflated `is_heavy_job` context-handoff estimates, while computing `head_advanced` even on `[COMPLETE]` campaigns.
+4. **Predictive Context-Window Handoff Blind Spots:** Five real high-context sessions (`c456f9d4`, `ac504a4c`, `7c16d59c`, `4ad59611`, `a327cebf`) climbed to `501K–511K / 512K` and hit hard `CHECKPOINT` compaction inside a single turn without ever triggering `_evaluate_predictive_handoff_advisory` because it never ran mid-turn (`invocationNum >= 2`). Short bulk/continuation approvals (`"Fix All"` at `431K` and `464K`) were skipped as `is_short_or_continuation`; pure brainstorming questions containing heavy keywords burned the conversation-wide Tier-2 latch forever (not reset across `CHECKPOINT` compaction); and single-L `"CANCELED"` entries were not excluded alongside `"CANCELLED"`.
+
+All surface freezes remain unchanged: zero third-party dependencies, `25`-subcommand `guard/cli.py`, `guard/agy_hooks.py <= 32,768` B, `GEMINI.md <= 6,500` B, `SKILL.md` bodies `<= 24,000` B, `.harness/token_budget.json` ceilings, `10` read-only agents, and `inv=2` cold-start latency `< 100 ms` below threshold.
+
+## Decision
+
+1. **Zero-`metadata` Plain `systemMessage` Hook Wire Contract (`pre_invocation.py`, `upstream_watcher.py`):**
+   - Stop emitting `"metadata": {"user_markdown": ...}` on `PreInvocation` and `SessionStart` `injectSteps` payloads until Antigravity fixes `proto_utils.go:34`.
+   - Deliver Tier-1 `[Context Advisory]`, `/retro` cadence advisories, and `SessionStart` `[UPSTREAM WATCHDOG]` notices via plain `{"systemMessage": {"systemMessage": "..."}}` (no `metadata` key), preserving one-time latching, `24h` cross-session `/retro` throttling, and explicit operator-only non-derailment guardrails (`GEMINI.md` Rule 5) so notices render reliably in both IDE and SSH/remote sessions without crashing co-emitted hints.
+2. **Sub-Second `inspect_git_diff` Path Memoization & `_scan_stale_negative_assertions` Prefilter (`stop_gate.py`):**
+   - Memoize `_is_test_path` and `_is_exempt_harness_scanner_path` per relative path inside each `inspect_git_diff()` invocation (call-scoped caches, zero cross-call staleness), dropping `guard/test_boundary.py` diff inspection from `39.15s` to `0.55s` (`71x`) and the full `110`-file `3.07 MB` diff from `47.96s` to `5.70s` (`8.4x`, cleanly under the `15s` `Stop` timeout).
+   - Check `if lit not in t_content: continue` in `_scan_stale_negative_assertions()` before compiling `neg_re` or splitting test lines, and lazily cache per-file comment-stripped function blocks.
+3. **Fail-Safe Flight-Recorder Reconciliation & Active-Only `tasks.md` Parsing (`common.py`, `pre_tool_use.py`, `stop_gate.py`, `pre_invocation.py`):**
+   - Add shared `_is_fresh_in_flight(rec, ref_now, fail_closed_on_missing=...)` (`-60s <= age < _STALE_IN_FLIGHT_SECONDS`, rejecting future clock skew) and shared `_FlightReconciliation` helpers so live concurrent writers (`< 30 min`) continue failing closed while stale `in_flight` crashes participate in clean-lineage reconciliation instead of deadlocking it permanently.
+   - Bump `seq` monotonically on every `_record_flight_stop` transition, tag `deferred_question`, `workspace_clean`, and `skipped_sibling_reconcile`, and reconcile older `in_progress_blocked`, `interrupted_notified`, and stale `in_flight` siblings on clean git `Stop` (`findings_count == 0`, `workspace_clean == True`, no active sibling) strictly through two-phase out-of-lock `verify_cleanly_resolved_unrecovered` + Lock-2 TOCTOU verification (`HEAD`, `git status`, `git ls-files -v -z`, and full snapshot match), tagging rejected siblings `reconcile_rejected` (in both `pre_tool_use.py` and `stop_gate.py`) and keeping non-git substantive `Stop` / dirty-tree / concurrent `pre_edit_stash` / committed-`C1` / self-supersession paths strictly fail-closed (non-git clean read-only `Stop` clears only `interrupted_notified`).
+   - Inside verified-clean git repos (clean `git status`, zero index-hiding bits/excludes, intact `TestBoundaryGuard` snapshot, clean property ledger), allow resolving synthetic `base_head == ""` records only when `_FlightReconciliation.has_non_ledger_write(rec)` is false (checking `touched_files`, `has_shell_write`, `touched_overflow`, and `"<...>"` sentinels) or superseded by a strictly newer clean non-deferred substantive `turn_complete` session (`is_superseded_by_complete`).
+   - Ignore older non-rejected unrecovered records in `_detect_workspace_recovery_hint()` when `is_superseded_by_complete` holds; skip `head_advanced` on non-superseded `[COMPLETE]` `HANDOFF.md`; sanitize multi-root workspace labels in `/retro` notices; and strip HTML comments, fenced blocks, `## Completed Windows Log`, `### VALUABLE`, `### OUT OF SCOPE`, and `## Parked` sections (anchored to CommonMark `0..3`-space headings at `level >= 2`, with delimited heading titles) before counting active tasks in both recovery and context-handoff sizing.
+4. **Mid-Turn, Short-Continuation, Question-Aware & `CHECKPOINT`-Epoch Predictive Handoff (`agy_hooks.py`, `pre_invocation.py`):**
+   - Update `guard/agy_hooks.py::_is_fast_pre_invocation_noop()` to prefer newer/larger `transcript_full.jsonl` siblings and inspect trailing `PLANNER_RESPONSE` vs `CHECKPOINT` token totals in the already-read `64 KiB` tail (falling through to `handle_pre_invocation` above `340K` for Gemini `3`/`4` or `90K` for other models, or whenever a post-`CHECKPOINT` `PLANNER_RESPONSE` entry cannot be parsed) so live CLI `invocationNum >= 2` turns reach mid-turn evaluation without breaking the `< 100 ms` below-threshold fast path or large tool-only transcript fast noops.
+   - Extend the `is_mid_turn` fast-path (non-auxiliary roles only, `active_tokens >= 90_000` floor) with a bounded tail-read check (`< 100 ms` cold-start median when headroom is comfortable) that emits a one-time-per-`CHECKPOINT`-epoch terse `[Harness Context Handoff]` `systemMessage` when `remaining_headroom < min(ceiling // 5, max(2 * safety_buffer, 5 * effective_burn + safety_buffer))`.
+   - Allow short bulk/continuation approvals (`"Fix All"`, `"hepsini düzelt"`, `"devam"`, `"continue"`, `"proceed"`, `"apply"`, `"uygula"`) to evaluate headroom while keeping explicit trivial micro-edits and `1` small task suppressed.
+   - Downgrade pure read-only question turns (`is_question_only`) from Tier-2 to Tier-1 so questions never burn the edit-gate latch; scan past `8` `PLANNER_RESPONSE` samples (up to `400` entries) and persist monotonic `__ctx_ckpt_epoch__` (plus deterministic signature epochs when a `CHECKPOINT` lacks positive `step_index`) while tolerating malformed JSONL lines; append an explicit operator-only non-derailment guardrail to Tier-1 `[Context Advisory]`; and exclude single-L `"CANCELED"` `PLANNER_RESPONSE` entries alongside `"CANCELLED"`.
+
+## Alternatives Considered
+
+### Alternative 1: Route `/retro` and `SessionStart` Upstream Notices Exclusively to Desktop Notifications + `stderr`
+- **Pros**: Strictly `0` model tokens on `PreInvocation` / `SessionStart`.
+- **Cons**: Invisible during headless or remote SSH/Termius workflows where desktop notification daemons are unreachable, and breaks operator visibility of drift notices inside the conversation timeline.
+- **Why not**: Rejected by operator decision (`A1`) in favor of concise one-time-latched plain `systemMessage` delivery (~25–60 tokens once per session/epoch) with explicit non-derailment guardrails.
+
+### Alternative 2: Keep `invocationNum >= 2` Mid-Turn Predictive Handoff Permanently Silent (`ADR-0014` Baseline)
+- **Pros**: Preserves `ADR-0014` `test_case_e` unchanged with zero mid-turn transcript scans.
+- **Cons**: Leaves single-prompt marathon windows (`c456f9d4`, `ac504a4c`, `7c16d59c`, `4ad59611`, `a327cebf`) completely unwarned as they climb to `512K` and trigger involuntary context compaction.
+- **Why not**: Rejected by operator decision (`A2`); bounded single-tail evaluation keeps comfortable mid-turn calls `< 100 ms` while catching real compaction runs before `CHECKPOINT`.
+
+## Consequences
+
+### Positive
+- Eliminates silent `PreInvocation` and `SessionStart` panics (`proto_utils.go:34`) that dropped co-emitted recovery, skill, routing, and Tier-2 handoff hints.
+- Reduces `inspect_git_diff` latency on `guard/test_boundary.py` from `39.15s` to `0.55s` (and full `110`-file diffs from `47.96s` to `5.70s`), eliminating spurious `15s` `Stop` hook timeouts.
+- Breaks the flight-recorder poisoning cycle and removes false `[COMPLETE]` recovery / `3x` cost-inflation noise from parked `tasks.md` sections.
+- Delivers timely `HANDOFF.md` advisories during single-turn marathons, `"Fix All"` continuations, and post-compaction epochs without misfiring on pure questions.
+
+### Negative
+- One-time `/retro`, Tier-1 `[Context Advisory]`, and `SessionStart` `[UPSTREAM WATCHDOG]` notices consume ~25–60 model tokens once per session/epoch until Antigravity fixes `proto_utils.go:34`.
+- Requires operator-authorized updates to 7 existing test files pinned to the superseded `metadata.user_markdown` wire shape, `invocationNum >= 2` silence at `455K/512K`, and hardcoded `2026-11-29` live-sibling timestamps.
+
+### Risks
+- **Mid-turn latency regression:** Mitigated by keeping the initial mid-turn tail scan bounded (`128 KiB`), reusing `_resolve_transcript_path`, skipping workspace/`tasks.md` I/O on the mid-turn path, and pinning the `< 100 ms` `inv=2` cold-start median benchmark in `tests/test_adr0014_predictive_handoff_rust_decisions_procoder.py`.
+- **Over-eager reconciliation hiding a genuine Rule 9 mutation:** Mitigated by keeping live `< 30 min` siblings fail-closed, requiring `findings_count == 0` + matching/covered lineage on `Stop` clear, requiring clean git tree + intact `TestBoundaryGuard` snapshot + clean property ledger for empty-`base_head` cleanup, and keeping non-git / dirty / amended / hidden-index paths strictly fail-closed.
+
+## Failure Modes & Rollback
+- **Unreadable or locked state files (`hook_hints.json`, `flight_recorder.json`, `retro_advisory.json`):** Continues failing safe without latching undelivered advisories or clobbering corrupt ledgers.
+- **Rollback:** Reverting the `ADR-0028` commits restores prior hook behavior with zero schema migrations or irreversible disk mutations; the human operator runs `python3 install.py` after reviewing changes to refresh `~/.local/share/plumbwork/runtime/` and reconcile legacy entries in `~/.local/state/plumbwork/flight_recorder.json`.

@@ -149,8 +149,8 @@ class TestW1BuiltinBundleChecksumAndCalibration(unittest.TestCase):
         res = self._run_watcher_hook(conversationId="conv-drift")
         self.assertIn("injectSteps", res, res)
         sm = res["injectSteps"][0]["systemMessage"]
-        self.assertEqual(sm["systemMessage"], "")
-        md = sm["metadata"]["user_markdown"]
+        self.assertNotIn("metadata", sm)
+        md = sm["systemMessage"]
         self.assertIn("builtin/.checksum", md)
         self.assertIn("First-seen signature:", md)
 
@@ -408,21 +408,25 @@ class TestW1BuiltinBundleChecksumAndCalibration(unittest.TestCase):
 
 def _extract_step_texts(resp: dict) -> tuple[list[str], list[str]]:
     sys_msgs: list[str] = []
-    user_mds: list[str] = []
+    advisory_msgs: list[str] = []
     for step in resp.get("injectSteps") or []:
         if not isinstance(step, dict):
             continue
         sm = step.get("systemMessage")
         if isinstance(sm, dict):
+            if "metadata" in sm:
+                raise AssertionError(f"ADR-0028 forbids systemMessage.metadata (proto_utils.go:34 panic): {sm}")
             txt = sm.get("systemMessage")
             if isinstance(txt, str) and txt:
-                sys_msgs.append(txt)
-            meta = sm.get("metadata")
-            if isinstance(meta, dict):
-                md = meta.get("user_markdown")
-                if isinstance(md, str) and md:
-                    user_mds.append(md)
-    return sys_msgs, user_mds
+                for para in txt.split("\n\n"):
+                    p = para.strip()
+                    if not p:
+                        continue
+                    if p.startswith(("[Context Advisory]", "[UPSTREAM WATCHDOG")):
+                        advisory_msgs.append(p)
+                    else:
+                        sys_msgs.append(p)
+    return sys_msgs, advisory_msgs
 
 
 def _write_transcript(path: Path, entries: list[dict]) -> None:
@@ -969,7 +973,7 @@ class TestW1PredictiveContextHandoffAdvisory(unittest.TestCase):
                 {"role": "monitor"},
                 {"role": "verifier"},
                 {"readOnly": True},
-                {"invocationNum": 2},
+                {"role": "monitor", "invocationNum": 2},
             )
         ):
             with self.subTest(extra=extra):
@@ -986,6 +990,29 @@ class TestW1PredictiveContextHandoffAdvisory(unittest.TestCase):
                 self.assertFalse(any("[Harness Context Handoff]" in m for m in sys_m), (extra, res))
                 self.assertFalse(any("[Context Advisory]" in m for m in user_m), (extra, res))
 
+        # ADR-0028: non-auxiliary mid-turn (inv=2) near compaction emits once per epoch, then latches silent
+        res_mid_1 = self.agy_hooks.handle_pre_invocation(
+            {
+                "conversationId": "conv-w1-mid-fire",
+                "invocationNum": 2,
+                "cwd": str(self.ws_dir),
+                "transcriptPath": str(tx),
+                "prompt": heavy_prompt,
+            }
+        )
+        mid_sys_1, _ = _extract_step_texts(res_mid_1)
+        self.assertTrue(any("[Harness Context Handoff]" in m for m in mid_sys_1), res_mid_1)
+        res_mid_2 = self.agy_hooks.handle_pre_invocation(
+            {
+                "conversationId": "conv-w1-mid-fire",
+                "invocationNum": 3,
+                "cwd": str(self.ws_dir),
+                "transcriptPath": str(tx),
+                "prompt": heavy_prompt,
+            }
+        )
+        self.assertEqual(res_mid_2, {}, res_mid_2)
+
         # Facade byte-size & line-readability budget (<= 32 KiB, max line <= 160 chars)
         hooks_py = REPO_ROOT / "guard" / "agy_hooks.py"
         hooks_raw = hooks_py.read_bytes()
@@ -993,7 +1020,7 @@ class TestW1PredictiveContextHandoffAdvisory(unittest.TestCase):
         self.assertLessEqual(len(hooks_raw), 32_768)
         self.assertLessEqual(max((len(line) for line in hooks_lines), default=0), 160)
 
-        # Repeatable inv=2 cold-start median latency < 100 ms (N=5)
+        # Repeatable inv=2 cold-start median latency < 100 ms (N=5) when headroom is comfortable
         import statistics
         import time
 
@@ -1002,7 +1029,7 @@ class TestW1PredictiveContextHandoffAdvisory(unittest.TestCase):
             tx_clean,
             [
                 {"step_index": 1, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Run checks"},
-                _planner_step(2, 455_000),
+                _planner_step(2, 220_000),
                 {"step_index": 3, "type": "TOOL_RESULT", "status": "DONE", "content": "Ran 12 tests\nOK"},
             ],
         )

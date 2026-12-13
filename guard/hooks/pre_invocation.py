@@ -29,6 +29,7 @@ from .common import (
     _CLEAN_BUILD_PASS_RE,
     _EXPLICIT_CMD_TOKEN_RE,
     _FENCE_RE,
+    _FlightReconciliation,
     _HARNESS_PLUGIN_NAMES,
     _INLINE_CODE_RE,
     _LazyRegex,
@@ -57,8 +58,10 @@ from .common import (
     _inspect_transcript_turn_state_ex,
     _invokes_compiler_or_test_runner,
     _is_auxiliary_readonly_context,
+    _is_fresh_in_flight,
     _is_git_repo_workspace,
     _is_harness_repo_root,
+    _is_substantive_flight_record,
     _iter_jsonl_tail_entries,
     _normalize_markdown_newlines,
     _parse_iso_utc,
@@ -1205,6 +1208,29 @@ _TASKS_UNCHECKED_LINE_RE = _LazyRegex(
     r"(?m)^[^\S\r\n]*(?:[-*][^\S\r\n]*\[(?: |~|!)\][^\S\r\n]+([^\r\n]+)|\|[^\r\n]*\[(?: |~|!)\][^\r\n]*)"
 )
 
+def _strip_non_active_tasks_sections(ttext: str) -> str:
+    """Drops historical (`Completed Windows Log`) and parked/excluded (`VALUABLE`, `OUT OF SCOPE`, `Parked`) `tasks.md` sections."""
+    cleaned = _strip_html_comments(ttext)
+    kept: List[str] = []
+    skip_level: Optional[int] = None
+    for line in cleaned.splitlines():
+        hm = _PredictiveHandoff.TASKS_HEADING_RE.match(line)
+        if hm:
+            level = len(hm.group(1))
+            raw_title = re.sub(r"[ \t]+#+[ \t]*$", "", hm.group(2))
+            title_clean = re.sub(r"[`*_~]+", "", raw_title).strip()
+            title_clean = re.sub(r"^(?:\d+[.)]\s*|\[[^\]]*\]\s*)+", "", title_clean).strip()
+            if skip_level is not None and (
+                level <= skip_level or _PredictiveHandoff.TASKS_ACTIVE_HEADING_RE.match(title_clean)
+            ):
+                skip_level = None
+            if skip_level is None and level >= 2 and _PredictiveHandoff.TASKS_NON_ACTIVE_HEADING_RE.match(title_clean):
+                skip_level = level
+                continue
+        if skip_level is None:
+            kept.append(line)
+    return "\n".join(kept)
+
 _PROMPT_LIST_ITEM_RE = _LazyRegex(r"(?m)^[^\S\r\n]*(?:[-*•]|\d+[.)])[^\S\r\n]+\S")
 
 _CTX_HANDOFF_TIER1_KEY = "__ctx_handoff_tier1__"
@@ -1215,7 +1241,7 @@ _CTX_MIN_STEP_BURN = 6_000
 _CTX_MAX_STEP_BURN = 40_000
 
 class _RetroAdvisory:
-    """Internal constants, patterns, and snapshot/ledger helpers for `0`-token `/retro` advisories."""
+    """Internal constants, patterns, and snapshot/ledger helpers for plain `systemMessage` `/retro` advisories."""
 
     KEY = "__retro_advisory__"
     ENTRY_THRESHOLD = 3
@@ -1228,6 +1254,15 @@ class _RetroAdvisory:
     TR_PROMPT_HINT_RE = _LazyRegex(
         r"[çğıöşüÇĞİÖŞÜ]|(?i:(?<!['’])\b(?:ve|bir|bu|icin|ile|nasil|nedir|devam|yap|ekle|duzelt|guncelle|oku|uygula|kontrol)\b)"
     )
+
+    @staticmethod
+    def sanitize_ws_label(ws_name: str) -> str:
+        cleaned = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", ws_name or "")
+        cleaned = re.sub(r"[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069`\[\]\(\)]+", " ", cleaned)
+        cleaned = " ".join(cleaned.split())
+        if len(cleaned) > 64:
+            cleaned = cleaned[:61].rstrip() + "..."
+        return cleaned or "workspace"
 
     @staticmethod
     def inspect_handoff_complete_tag(ws: Path) -> str:
@@ -1369,6 +1404,196 @@ _TRIVIAL_MICRO_EDIT_RE = _LazyRegex(
     rf"){_PATH_WORD_POST}",
     re.IGNORECASE,
 )
+
+class _PredictiveHandoff:
+    """Internal regexes, transcript epoch scanning, and mid-turn headroom checks for ADR-0014 & ADR-0028."""
+
+    CKPT_EPOCH_KEY = "__ctx_ckpt_epoch__"
+    CKPT_SIG_PREFIX = "__ctx_ckpt_sig__:"
+
+    TASKS_HEADING_RE = _LazyRegex(r"^[ ]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*$")
+    TASKS_NON_ACTIVE_HEADING_RE = _LazyRegex(
+        r"^(?:completed\s+windows?\s+log|out\s+of\s+scope|parked|valuable)(?:\s*(?:$|[(:—–/\-]))",
+        re.IGNORECASE,
+    )
+    TASKS_ACTIVE_HEADING_RE = _LazyRegex(
+        r"^(?:required|necessary|marathon|window\s+plan|quad[- ]classified)"
+        r"(?:\s*(?:$|[(:—–/\-]|tasks?\b|items?\b|work\b|steps?\b|matrix\b|checklist\b))",
+        re.IGNORECASE,
+    )
+    BULK_FIX_APPROVAL_RE = _LazyRegex(
+        r"^\s*(?:fix\s+all|apply\s+all|hepsini\s+düzelt|tümünü\s+düzelt|hepsini\s+uygula)(?:\b|$)",
+        re.IGNORECASE,
+    )
+    CONTINUATION_APPROVAL_RE = _LazyRegex(
+        r"^\s*(?:devam(?:\s+et)?|continue|proceed|go\s+ahead|apply|uygula|onayl[ıi]yorum|kabul|isterim|"
+        r"evet|yes|başla|basla|start|yap)(?:\b|$)",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def resolve_ckpt_epoch(
+        cls,
+        ckpt_step: int,
+        ckpt_sig: str,
+        seen_turns: Dict[str, int],
+        epoch_updates: Optional[Dict[str, int]] = None,
+    ) -> int:
+        prev_epoch = _safe_int(seen_turns.get(cls.CKPT_EPOCH_KEY), default=0)
+        if ckpt_step > 0:
+            eff = max(ckpt_step, prev_epoch)
+        elif ckpt_sig:
+            sig_key = f"{cls.CKPT_SIG_PREFIX}{ckpt_sig}"
+            existing = _safe_int(seen_turns.get(sig_key), default=0)
+            if existing > 0:
+                eff = max(existing, prev_epoch)
+            else:
+                eff = prev_epoch + 1
+                if epoch_updates is not None:
+                    epoch_updates[sig_key] = eff
+        else:
+            eff = prev_epoch
+        if eff > prev_epoch and epoch_updates is not None:
+            epoch_updates[cls.CKPT_EPOCH_KEY] = eff
+        return eff
+
+    @staticmethod
+    def compute_headroom(active_tokens: int, effective_burn: int, active_model: str) -> Tuple[int, str, int, int]:
+        safety_buffer = max(12_000, min(36_000, 2 * effective_burn))
+        ceilings, placeholders = _load_model_compaction_ceilings()
+        ceiling, model_slug = _effective_compaction_ceiling(active_model, ceilings, placeholders)
+        remaining_headroom = max(0, ceiling - active_tokens)
+        return ceiling, model_slug, remaining_headroom, safety_buffer
+
+    @staticmethod
+    def inspect_metrics_ex(
+        payload: Dict[str, Any],
+        *,
+        initial_scan_bytes: int = 512 * 1024,
+    ) -> Optional[Tuple[int, int, str, int, str]]:
+        tx_path = _resolve_transcript_path(payload)
+        if tx_path is None:
+            return None
+        try:
+            if tx_path.is_symlink() or not tx_path.is_file():
+                return None
+            with open(tx_path, "rb") as probe_fh:
+                probe_fh.read(1)
+        except OSError as exc:
+            sys.stderr.write(f"[Harness PreInvocation] Failed to tail-read `{tx_path}` for context metrics: {exc}\n")
+            return None
+
+        def _scan(scan_bytes: int) -> Tuple[List[Tuple[int, str]], bool, int, str]:
+            found: List[Tuple[int, str]] = []
+            hit_checkpoint = False
+            ckpt_step = 0
+            ckpt_sig = ""
+            scanned = 0
+            for entry in _iter_jsonl_tail_entries(tx_path, max_scan_bytes=scan_bytes, raise_on_error=False):
+                scanned += 1
+                step_type = str(entry.get("type", "")).upper()
+                if step_type == "CHECKPOINT":
+                    hit_checkpoint = True
+                    raw_ck = entry.get("step_index")
+                    if raw_ck is None:
+                        raw_ck = entry.get("stepIdx")
+                    parsed_ck = _safe_int(raw_ck, default=0)
+                    if parsed_ck > 0:
+                        ckpt_step = parsed_ck
+                    else:
+                        ck_raw = json.dumps(entry, sort_keys=True, default=str)[:512]
+                        ckpt_sig = hashlib.sha256(ck_raw.encode("utf-8")).hexdigest()[:8]
+                    break
+                if step_type == "PLANNER_RESPONSE" and len(found) < 8:
+                    status = str(entry.get("status", "")).upper()
+                    if status in ("ERROR", "FAILED", "CANCELLED", "CANCELED"):
+                        continue
+                    total = _extract_planner_token_total(entry)
+                    if total > 0:
+                        raw_m = entry.get("model") or entry.get("modelName") or entry.get("model_name") or ""
+                        model_val = raw_m.strip() if isinstance(raw_m, str) else ""
+                        found.append((total, model_val))
+                if scanned >= 400:
+                    break
+            return found, hit_checkpoint, ckpt_step, ckpt_sig
+
+        samples, saw_checkpoint, ckpt_step, ckpt_sig = _scan(initial_scan_bytes)
+        if not samples and not saw_checkpoint and initial_scan_bytes < 2 * 1024 * 1024:
+            samples, saw_checkpoint, ckpt_step, ckpt_sig = _scan(2 * 1024 * 1024)
+
+        if not samples:
+            return None
+        samples.reverse()
+        active_tokens = samples[-1][0]
+
+        active_model = ""
+        for pk in ("modelName", "model_name", "model"):
+            pv = payload.get(pk)
+            if isinstance(pv, str) and pv.strip() and pv.strip().lower() != "auto":
+                active_model = pv.strip()
+                break
+        if not active_model:
+            for _tok, m_val in reversed(samples):
+                if m_val and m_val.lower() != "auto":
+                    active_model = m_val
+                    break
+
+        if len(samples) >= 2:
+            pos_deltas = sorted(
+                delta
+                for i in range(1, len(samples))
+                for delta in (samples[i][0] - samples[i - 1][0],)
+                if 0 < delta <= 100_000
+            )
+            if pos_deltas:
+                mid = len(pos_deltas) // 2
+                burn_rate = (
+                    pos_deltas[mid]
+                    if (len(pos_deltas) % 2 == 1)
+                    else (pos_deltas[mid - 1] + pos_deltas[mid]) // 2
+                )
+            else:
+                burn_rate = _CTX_MIN_STEP_BURN
+        else:
+            burn_rate = _CTX_DEFAULT_STEP_BURN
+        clamped_burn = max(_CTX_MIN_STEP_BURN, min(burn_rate, _CTX_MAX_STEP_BURN))
+        return active_tokens, clamped_burn, active_model, ckpt_step, ckpt_sig
+
+    @classmethod
+    def evaluate_mid_turn(
+        cls,
+        payload: Dict[str, Any],
+        seen_turns: Dict[str, int],
+        *,
+        epoch_updates: Optional[Dict[str, int]] = None,
+    ) -> Optional[Tuple[str, str]]:
+        metrics = cls.inspect_metrics_ex(payload, initial_scan_bytes=128 * 1024)
+        if metrics is None:
+            return None
+        active_tokens, effective_burn, active_model, ckpt_step, ckpt_sig = metrics
+        eff_ckpt = cls.resolve_ckpt_epoch(ckpt_step, ckpt_sig, seen_turns, epoch_updates)
+        if active_tokens < 90_000:
+            return None
+        tier2_key = _CTX_HANDOFF_TIER2_KEY if eff_ckpt == 0 else f"{_CTX_HANDOFF_TIER2_KEY}:{eff_ckpt}"
+        if tier2_key in seen_turns:
+            return None
+
+        ceiling, _model_slug, remaining_headroom, safety_buffer = cls.compute_headroom(
+            active_tokens, effective_burn, active_model
+        )
+        mid_turn_floor = min(ceiling // 5, max(2 * safety_buffer, (5 * effective_burn) + safety_buffer))
+        if remaining_headroom >= mid_turn_floor:
+            return None
+
+        active_k = (active_tokens + 500) // 1000
+        ceil_k = (ceiling + 500) // 1000
+        rem_k = (remaining_headroom + 500) // 1000
+        burn_k = max(1, (effective_burn + 500) // 1000)
+        tier2_msg = (
+            f"[Harness Context Handoff] Active ~{active_k}K/{ceil_k}K (~{rem_k}K left, burn ~{burn_k}K/step). "
+            "Finish the current atomic step cleanly and offer or write HANDOFF.md for a new window before compaction."
+        )
+        return (tier2_key, tier2_msg)
 
 
 def _load_model_compaction_ceilings() -> Tuple[Dict[str, int], Dict[str, str]]:
@@ -1548,84 +1773,12 @@ def _inspect_transcript_context_metrics(payload: Dict[str, Any]) -> Optional[Tup
     Tail-reads `transcriptPath` up to the latest `CHECKPOINT` compaction boundary and returns
     `(active_tokens, clamped_burn_rate_per_step, active_model)` from post-checkpoint `PLANNER_RESPONSE` steps.
     """
-    tx_path = _resolve_transcript_path(payload)
-    if tx_path is None:
-        return None
-
-    def _scan(scan_bytes: int) -> Tuple[List[Tuple[int, str]], bool]:
-        found: List[Tuple[int, str]] = []
-        hit_checkpoint = False
-        scanned = 0
-        for entry in _iter_jsonl_tail_entries(tx_path, max_scan_bytes=scan_bytes, raise_on_error=True):
-            scanned += 1
-            step_type = str(entry.get("type", "")).upper()
-            if step_type == "CHECKPOINT":
-                hit_checkpoint = True
-                break
-            if step_type == "PLANNER_RESPONSE":
-                status = str(entry.get("status", "")).upper()
-                if status in ("ERROR", "FAILED", "CANCELLED"):
-                    continue
-                total = _extract_planner_token_total(entry)
-                if total > 0:
-                    raw_m = entry.get("model") or entry.get("modelName") or entry.get("model_name") or ""
-                    model_val = raw_m.strip() if isinstance(raw_m, str) else ""
-                    found.append((total, model_val))
-                    if len(found) >= 8:
-                        break
-            if scanned >= 400:
-                break
-        return found, hit_checkpoint
-
-    try:
-        samples, saw_checkpoint = _scan(512 * 1024)
-        if not samples and not saw_checkpoint:
-            samples, _ = _scan(2 * 1024 * 1024)
-    except OSError as exc:
-        sys.stderr.write(f"[Harness PreInvocation] Failed to tail-read `{tx_path}` for context metrics: {exc}\n")
-        return None
-
-    if not samples:
-        return None
-    samples.reverse()
-    active_tokens = samples[-1][0]
-
-    active_model = ""
-    for pk in ("modelName", "model_name", "model"):
-        pv = payload.get(pk)
-        if isinstance(pv, str) and pv.strip() and pv.strip().lower() != "auto":
-            active_model = pv.strip()
-            break
-    if not active_model:
-        for _tok, m_val in reversed(samples):
-            if m_val and m_val.lower() != "auto":
-                active_model = m_val
-                break
-
-    if len(samples) >= 2:
-        pos_deltas = sorted(
-            delta
-            for i in range(1, len(samples))
-            for delta in (samples[i][0] - samples[i - 1][0],)
-            if 0 < delta <= 100_000
-        )
-        if pos_deltas:
-            mid = len(pos_deltas) // 2
-            burn_rate = (
-                pos_deltas[mid]
-                if (len(pos_deltas) % 2 == 1)
-                else (pos_deltas[mid - 1] + pos_deltas[mid]) // 2
-            )
-        else:
-            burn_rate = _CTX_MIN_STEP_BURN
-    else:
-        burn_rate = _CTX_DEFAULT_STEP_BURN
-    clamped_burn = max(_CTX_MIN_STEP_BURN, min(burn_rate, _CTX_MAX_STEP_BURN))
-    return active_tokens, clamped_burn, active_model
+    res = _PredictiveHandoff.inspect_metrics_ex(payload)
+    return res[:3] if res is not None else None
 
 
 def _inspect_workspace_remaining_tasks(workspaces: Sequence[Path]) -> Tuple[int, bool]:
-    """Counts unchecked checklist/table items in the primary workspace's `tasks.md` and detects 1 small remaining item."""
+    """Counts active unchecked checklist/table items in the primary workspace's `tasks.md` and detects 1 small item."""
     for ws in workspaces:
         try:
             if not ws.is_dir():
@@ -1639,7 +1792,7 @@ def _inspect_workspace_remaining_tasks(workspaces: Sequence[Path]) -> Tuple[int,
             continue
         if not raw_tasks:
             continue
-        ttext = _FENCE_RE.sub(" ", _normalize_markdown_newlines(raw_tasks))
+        ttext = _strip_non_active_tasks_sections(_FENCE_RE.sub(" ", _normalize_markdown_newlines(raw_tasks)))
         u_items = [(m.group(1) or m.group(0)).strip() for m in _TASKS_UNCHECKED_LINE_RE.finditer(ttext)]
         rem = len(u_items)
         if rem == 1:
@@ -1667,20 +1820,22 @@ def _estimate_next_job_cost(
     Returns `(estimated_tokens, is_heavy_job)` where `estimated_tokens == 0` suppresses the advisory.
     """
     has_heavy_slash = bool(_HEAVY_WORKFLOW_SLASH_RE.search(explicit_text))
+    is_bulk_fix = bool(_PredictiveHandoff.BULK_FIX_APPROVAL_RE.search(scan_text))
+    is_cont_approval = is_bulk_fix or bool(_PredictiveHandoff.CONTINUATION_APPROVAL_RE.search(scan_text))
     prose_hits = min(
         3,
         len({m.group(0).lower() for m in _HEAVY_WORKFLOW_PROSE_RE.finditer(scan_text)}),
     )
     list_bonus = 1 if len(_PROMPT_LIST_ITEM_RE.findall(scan_text)) >= 3 else 0
     len_bonus = 1 if len(scan_text) >= 450 else 0
-    heavy_signals = (2 if has_heavy_slash else 0) + prose_hits + list_bonus + len_bonus
+    heavy_signals = (2 if has_heavy_slash else 0) + (1 if is_bulk_fix else 0) + prose_hits + list_bonus + len_bonus
 
     if heavy_signals == 0:
         if _TRIVIAL_MICRO_EDIT_RE.search(scan_text):
             return 0, False
         if is_single_small_item:
             return 0, False
-        if len(scan_text) < 120 and remaining_tasks <= 1:
+        if len(scan_text) < 120 and remaining_tasks <= 1 and not is_cont_approval:
             return 0, False
 
     is_heavy_job = (heavy_signals >= 1) or (remaining_tasks >= 4)
@@ -1701,18 +1856,26 @@ def _evaluate_predictive_handoff_advisory(
     raw_prompt: str,
     seen_turns: Dict[str, int],
     active_turn: int,
+    *,
+    is_question_only: bool = False,
+    epoch_updates: Optional[Dict[str, int]] = None,
 ) -> Optional[Tuple[int, str, str]]:
     """
     Evaluates dynamic post-`CHECKPOINT` headroom vs. estimated next-job token demand without any
-    fixed `%` threshold. Returns `(tier, state_key, message)` where Tier 1 emits `0`-token
-    `metadata.user_markdown` and Tier 2 emits a one-time latched terse `systemMessage`.
+    fixed `%` threshold. Returns `(tier, state_key, message)` delivered as plain `systemMessage`
+    (no `metadata.user_markdown` due to Antigravity `proto_utils.go:34` map-scrub panic), with
+    `CHECKPOINT`-epoch scoped latches and Tier-2 suppression on pure read-only questions.
     """
-    if _CTX_HANDOFF_TIER2_KEY in seen_turns:
-        return None
-    metrics = _inspect_transcript_context_metrics(payload)
+    metrics = _PredictiveHandoff.inspect_metrics_ex(payload)
     if metrics is None:
         return None
-    active_tokens, effective_burn, active_model = metrics
+    active_tokens, effective_burn, active_model, ckpt_step, ckpt_sig = metrics
+    eff_ckpt = _PredictiveHandoff.resolve_ckpt_epoch(ckpt_step, ckpt_sig, seen_turns, epoch_updates)
+    tier1_key = _CTX_HANDOFF_TIER1_KEY if eff_ckpt == 0 else f"{_CTX_HANDOFF_TIER1_KEY}:{eff_ckpt}"
+    tier2_key = _CTX_HANDOFF_TIER2_KEY if eff_ckpt == 0 else f"{_CTX_HANDOFF_TIER2_KEY}:{eff_ckpt}"
+    if tier2_key in seen_turns:
+        return None
+
     remaining_tasks, is_single_small_item = _inspect_workspace_remaining_tasks(workspaces)
     estimated_cost, is_heavy_job = _estimate_next_job_cost(
         scan_text,
@@ -1725,13 +1888,11 @@ def _evaluate_predictive_handoff_advisory(
     if estimated_cost <= 0:
         return None
 
-    safety_buffer = max(12_000, min(36_000, 2 * effective_burn))
+    ceiling, model_slug, remaining_headroom, safety_buffer = _PredictiveHandoff.compute_headroom(
+        active_tokens, effective_burn, active_model
+    )
     if (active_tokens - _CTX_FRESH_WINDOW_BASELINE) <= safety_buffer:
         return None
-
-    ceilings, placeholders = _load_model_compaction_ceilings()
-    ceiling, model_slug = _effective_compaction_ceiling(active_model, ceilings, placeholders)
-    remaining_headroom = max(0, ceiling - active_tokens)
     if remaining_headroom >= estimated_cost:
         return None
 
@@ -1743,21 +1904,24 @@ def _evaluate_predictive_handoff_advisory(
     safe_model = model_slug[:32] or "model"
 
     critical_floor = (estimated_cost // 2) + safety_buffer
-    if (is_heavy_job and remaining_headroom < critical_floor) or remaining_headroom < safety_buffer:
+    if (not is_question_only) and (
+        (is_heavy_job and remaining_headroom < critical_floor) or remaining_headroom < safety_buffer
+    ):
         tier2_msg = (
             f"[Harness Context Handoff] Active ~{active_k}K/{ceil_k}K (~{rem_k}K left vs ~{est_k}K est.). "
             "Before heavy edits, offer a 1-sentence choice: continue here or write a clean HANDOFF.md for a new window."
         )
-        return (2, _CTX_HANDOFF_TIER2_KEY, tier2_msg)
+        return (2, tier2_key, tier2_msg)
 
-    prev_t1 = seen_turns.get(_CTX_HANDOFF_TIER1_KEY)
+    prev_t1 = seen_turns.get(tier1_key)
     if prev_t1 is not None and (active_turn - prev_t1) < REHINT_TURN_GAP:
         return None
     tier1_md = (
         f"[Context Advisory] Active ~{active_k}K/{ceil_k}K ({safe_model}); est. next job ~{est_k}K "
-        f"exceeds ~{rem_k}K headroom (burn ~{burn_k}K/step). Consider a clean HANDOFF.md window for heavy work."
+        f"exceeds ~{rem_k}K headroom (burn ~{burn_k}K/step). Consider a clean HANDOFF.md window for heavy work "
+        "(operator advisory only; proceed with the user's request without pausing unless they ask to hand off)."
     )
-    return (1, _CTX_HANDOFF_TIER1_KEY, tier1_md)
+    return (1, tier1_key, tier1_md)
 
 
 def _extract_mistakes_entry_digests(ws: Path) -> Optional[List[str]]:
@@ -1885,9 +2049,9 @@ def _evaluate_retro_advisory(
     """
     Evaluates workspace `MISTAKES.md` unreviewed incident accumulation (`>= 3` new dated entries
     since last `/retro`, or unreviewed `HANDOFF.md` `Status: [COMPLETE]` with `>= 1` unreviewed
-    incident). Returns `(_RetroAdvisory.KEY, user_markdown)` for `0`-token operator delivery
-    (`systemMessage: ""`), or `None` when silent, throttled, latched, missing/corrupt, or
-    explicitly invoking `/retro` / `$retro`.
+    incident). Returns `(_RetroAdvisory.KEY, notice_text)` for plain `systemMessage` delivery
+    with an operator-only non-derailment guardrail (no `metadata.user_markdown`), or `None` when
+    silent, throttled, latched, missing/corrupt, or explicitly invoking `/retro` / `$retro`.
     """
     _ = matched  # Watermark updates require explicit `/retro` or `$retro` tokens, never loose prose hints.
     is_retro_invocation = _has_explicit_slash_command(explicit_text, ("retro",))
@@ -1979,25 +2143,29 @@ def _evaluate_retro_advisory(
         elif pending_out is not None:
             pending_out.append(notify_payload)
 
-        ws_label = f" ({ws_name})" if multi_ws else ""
+        ws_label = f" ({_RetroAdvisory.sanitize_ws_label(ws_name)})" if multi_ws else ""
         if triggered_by_count and not has_unreviewed_complete:
             notice_md = (
                 f"[Retro Hatırlatıcı] MISTAKES.md{ws_label} içinde son /retro sonrasında {unreviewed_count} yeni kayıt birikti; "
-                "tekrarlayan örüntüleri taramak için uygun bir anda /retro çalıştırabilirsiniz."
+                "tekrarlayan örüntüleri taramak için uygun bir anda /retro çalıştırabilirsiniz "
+                "(yalnızca operatör notu; aktif işi bölme ve görev dosyalarına kopyalama)."
                 if is_tr
                 else (
                     f"[Retro Advisory] {unreviewed_count} new incident entries accumulated in MISTAKES.md{ws_label} since the "
-                    "last /retro; run /retro when convenient to review recurring patterns."
+                    "last /retro; run /retro when convenient to review recurring patterns "
+                    "(operator notice only; do not act on this or copy into task files)."
                 )
             )
         else:
             notice_md = (
                 f"[Retro Hatırlatıcı] Kampanya tamamlandı ([COMPLETE]) ve MISTAKES.md{ws_label} içinde incelenmemiş "
-                f"{unreviewed_count} kayıt var; uygun bir anda /retro çalıştırabilirsiniz."
+                f"{unreviewed_count} kayıt var; uygun bir anda /retro çalıştırabilirsiniz "
+                "(yalnızca operatör notu; aktif işi bölme ve görev dosyalarına kopyalama)."
                 if is_tr
                 else (
                     f"[Retro Advisory] Campaign marked [COMPLETE] with {unreviewed_count} unreviewed MISTAKES.md{ws_label} "
-                    "incident(s); run /retro when convenient."
+                    "incident(s); run /retro when convenient "
+                    "(operator notice only; do not act on this or copy into task files)."
                 )
             )
         return (_RetroAdvisory.KEY, notice_md)
@@ -2754,11 +2922,15 @@ def _detect_workspace_recovery_hint(
                         flight_alert_reason = "in_flight"
                         ack_seq = _safe_int(self_entry.get("seq"), default=0)
                     elif first_turn_in_conv:
-                        other_items = [
-                            (cid, rec) for cid, rec in reversed(list(convs.items())) if cid != conv_id
-                        ]
+                        other_items = sorted(
+                            ((cid, rec) for cid, rec in convs.items() if cid != conv_id),
+                            key=lambda kv: (_safe_int(kv[1].get("seq"), default=0), str(kv[1].get("updated_at") or "")),
+                            reverse=True,
+                        )
                         for _cid, rec in other_items:
                             st = str(rec.get("status") or "")
+                            if _FlightReconciliation.is_superseded_by_complete(rec, convs, _cid):
+                                continue
                             if st in ("in_progress_blocked", "interrupted_notified"):
                                 flight_entry = dict(rec)
                                 flight_alert_reason = st
@@ -2767,8 +2939,9 @@ def _detect_workspace_recovery_hint(
                             for _cid, rec in other_items:
                                 if str(rec.get("status") or "") != "in_flight":
                                     continue
-                                ts = _parse_iso_utc(str(rec.get("updated_at") or ""))
-                                if ts is None or (ref_now - ts).total_seconds() >= _STALE_IN_FLIGHT_SECONDS:
+                                if _FlightReconciliation.is_superseded_by_complete(rec, convs, _cid):
+                                    continue
+                                if not _is_fresh_in_flight(rec, ref_now, fail_closed_on_missing=False):
                                     flight_entry = dict(rec)
                                     flight_alert_reason = "in_flight"
                                     ack_seq = _safe_int(rec.get("seq"), default=0)
@@ -2823,10 +2996,11 @@ def _detect_workspace_recovery_hint(
                 tasks_campaign_id = m_tcid.group(1)
             # 5.7: Treat tasks.md as a harness ledger only when backed by Campaign ID or a harness HANDOFF.md
             if tasks_campaign_id or has_harness_handoff:
-                pending_count = len(_TASKS_PENDING_RE.findall(ttext))
-                partial_count = len(_TASKS_PARTIAL_RE.findall(ttext))
-                blocked_count = len(_TASKS_BLOCKED_RE.findall(ttext))
-                next_row_count = len(_TASKS_NEXT_ROW_RE.findall(ttext))
+                active_ttext = _strip_non_active_tasks_sections(ttext)
+                pending_count = len(_TASKS_PENDING_RE.findall(active_ttext))
+                partial_count = len(_TASKS_PARTIAL_RE.findall(active_ttext))
+                blocked_count = len(_TASKS_BLOCKED_RE.findall(active_ttext))
+                next_row_count = len(_TASKS_NEXT_ROW_RE.findall(active_ttext))
 
     tasks_supersedes_complete_handoff = bool(
         handoff_complete and tasks_campaign_id and tasks_campaign_id != handoff_campaign_id
@@ -2840,7 +3014,7 @@ def _detect_workspace_recovery_hint(
     is_git_ws = _is_git_repo_workspace(workspace)
     head_advanced = False
     current_head = ""
-    if handoff_commit and is_git_ws and not tasks_supersedes_complete_handoff:
+    if handoff_commit and is_git_ws and not handoff_complete and not tasks_supersedes_complete_handoff:
         try:
             head_proc = subprocess.run(
                 ["git", "-C", str(workspace), "rev-parse", "HEAD"],
@@ -3852,8 +4026,9 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
         len(scan_text) < MIN_PROMPT_CHARS or normalized in CONTINUATION_WORDS
     )
     workspaces = _workspaces_from_payload(payload)
+    has_tx_ref = bool(has_tx or payload.get("transcriptPath") or payload.get("transcript_path"))
 
-    if not is_mid_turn and is_short_or_continuation and not workspaces:
+    if not is_mid_turn and is_short_or_continuation and not workspaces and not has_tx_ref:
         return {}
 
     conv_id = _conversation_id(payload)
@@ -3905,7 +4080,9 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
             if is_mid_turn and not is_distinct_user_turn:
                 active_turn = max(turn_num, 1)
                 tx_keys: set[str] = set()
-                if has_tx or payload.get("transcriptPath") or payload.get("transcript_path"):
+                mid_epoch_updates: Dict[str, int] = {}
+                mid_ctx_advisory: Optional[Tuple[str, str]] = None
+                if has_tx_ref:
                     tx_sig = _detect_transcript_tool_signals(payload)
                     if tx_sig is not None:
                         route_key, tx_digest_key = tx_sig
@@ -3919,24 +4096,50 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                                 matched_routes.append(route_tuple)
                                 tx_keys.add(route_key)
                                 tx_keys.add(tx_digest_key)
-                if not tx_keys:
+                    if not is_aux_readonly:
+                        try:
+                            mid_ctx_advisory = _PredictiveHandoff.evaluate_mid_turn(
+                                payload, seen_turns, epoch_updates=mid_epoch_updates
+                            )
+                        except Exception as exc:
+                            sys.stderr.write(
+                                f"[Harness PreInvocation] Non-fatal mid-turn handoff error ({type(exc).__name__}): {exc}\n"
+                            )
+                            mid_ctx_advisory = None
+                        if mid_ctx_advisory is not None:
+                            tx_keys.add(mid_ctx_advisory[0])
+                if not tx_keys and not mid_epoch_updates:
                     return {}
                 for key in tx_keys:
                     seen_turns[key] = active_turn
+                if mid_epoch_updates:
+                    seen_turns.update(mid_epoch_updates)
                 serialized_fast: Dict[str, Any] = {k: seen_turns[k] for k in sorted(seen_turns)}
                 serialized_fast["__turn__"] = turn_num
                 serialized_fast["__last_sig__"] = last_sig
                 _put_bounded_lru(ledger, conv_id, serialized_fast, 50)
+                fast_persisted = True
                 try:
                     atomic_write_json(hints_file, ledger)
                 except OSError as exc:
+                    fast_persisted = False
                     sys.stderr.write(f"[Harness PreInvocation] Failed to write `{hints_file}`: {exc}\n")
-                routes_fast = "; ".join(directive for _key, directive in matched_routes)
-                msg_fast = (
-                    f"[Harness Ecosystem Routing] Relevant subagent(s) / MCP server(s): {routes_fast}. "
-                    "Invoke or call them automatically when the task touches these boundaries."
-                )
-                return {"injectSteps": [{"systemMessage": {"systemMessage": msg_fast}}]}
+                if not tx_keys:
+                    return {}
+                if mid_ctx_advisory is not None and not fast_persisted:
+                    mid_ctx_advisory = None
+                fast_parts: List[str] = []
+                if matched_routes:
+                    routes_fast = "; ".join(directive for _key, directive in matched_routes)
+                    fast_parts.append(
+                        f"[Harness Ecosystem Routing] Relevant subagent(s) / MCP server(s): {routes_fast}. "
+                        "Invoke or call them automatically when the task touches these boundaries."
+                    )
+                if mid_ctx_advisory is not None:
+                    fast_parts.append(mid_ctx_advisory[1])
+                if not fast_parts:
+                    return {}
+                return {"injectSteps": [{"systemMessage": {"systemMessage": " ".join(fast_parts)}}]}
 
             state_dirty = False
             if is_distinct_user_turn:
@@ -3994,11 +4197,11 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                 _turn_cache=turn_cache,
             )
 
+            fresh_epoch_updates: Dict[str, int] = {}
             if (
                 not is_mid_turn
                 and is_distinct_user_turn
                 and not is_aux_readonly
-                and not is_short_or_continuation
             ):
                 try:
                     ctx_advisory = _evaluate_predictive_handoff_advisory(
@@ -4009,6 +4212,8 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                         raw_prompt,
                         seen_turns,
                         active_turn,
+                        is_question_only=is_question_only,
+                        epoch_updates=fresh_epoch_updates,
                     )
                 except Exception as exc:
                     sys.stderr.write(
@@ -4017,7 +4222,7 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                     ctx_advisory = None
                 if ctx_advisory is not None:
                     new_keys.add(ctx_advisory[1])
-                if workspaces:
+                if workspaces and not is_short_or_continuation:
                     try:
                         if retro_snapshots is None:
                             retro_snapshots = _RetroAdvisory.collect_snapshots(workspaces)
@@ -4044,9 +4249,11 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
             new_keys |= {m[0] for m in matched} | {r[0] for r in matched_routes} | ctx_keys
             for key in new_keys:
                 seen_turns[key] = active_turn
+            if fresh_epoch_updates:
+                seen_turns.update(fresh_epoch_updates)
 
             hints_persisted = True
-            if new_keys or state_dirty:
+            if new_keys or fresh_epoch_updates or state_dirty:
                 serialized: Dict[str, Any] = {k: seen_turns[k] for k in sorted(seen_turns)}
                 serialized["__turn__"] = turn_num
                 serialized["__last_sig__"] = last_sig
@@ -4070,7 +4277,7 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
     except (OSError, TimeoutError) as exc:
         sys.stderr.write(f"[Harness PreInvocation] Failed to lock `{hints_file}` ({type(exc).__name__}): {exc}\n")
         if is_mid_turn:
-            if has_tx or payload.get("transcriptPath") or payload.get("transcript_path"):
+            if has_tx_ref:
                 tx_sig_fb = _detect_transcript_tool_signals(payload)
                 if tx_sig_fb is not None:
                     route_tuple_fb = _ROUTE_HINT_BY_KEY.get(tx_sig_fb[0])
@@ -4145,24 +4352,22 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
     if ctx_advisory is not None and ctx_advisory[0] == 2:
         parts.append(ctx_advisory[2])
 
-    inject_steps: List[Dict[str, Any]] = []
-    if parts:
-        inject_steps.append({"systemMessage": {"systemMessage": " ".join(parts)}})
-    user_md_notices: List[str] = []
+    advisory_notices: List[str] = []
     if ctx_advisory is not None and ctx_advisory[0] == 1:
-        user_md_notices.append(ctx_advisory[2])
+        advisory_notices.append(ctx_advisory[2])
     if retro_advisory is not None:
-        user_md_notices.append(retro_advisory[1])
-    if user_md_notices:
-        inject_steps.append(
-            {
-                "systemMessage": {
-                    "systemMessage": "",
-                    "metadata": {"user_markdown": "\n\n".join(user_md_notices)},
-                }
-            }
-        )
-    return {"injectSteps": inject_steps} if inject_steps else {}
+        advisory_notices.append(retro_advisory[1])
+
+    # Deliver all notices via plain `systemMessage` without `metadata` (mitigating Antigravity
+    # `utils.ScrubInternalFields` `proto_utils.go:34` panic on `map<string, string>` entries).
+    sections: List[str] = []
+    if parts:
+        sections.append(" ".join(parts))
+    if advisory_notices:
+        sections.append("\n\n".join(advisory_notices))
+    if not sections:
+        return {}
+    return {"injectSteps": [{"systemMessage": {"systemMessage": "\n\n".join(sections)}}]}
 
 
 def __getattr__(name: str) -> Any:

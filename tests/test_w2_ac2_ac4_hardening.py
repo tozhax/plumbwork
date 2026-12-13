@@ -753,7 +753,9 @@ class TestAC4PlaceholdersInstallAndDoctorHardening(unittest.TestCase):
             # New opaque placeholder M499 triggers placeholder-to-placeholder drift alert!
             self.pbtxt.write_text('last_selected_agent_model: "MODEL_PLACEHOLDER_M499"\n', encoding="utf-8")
             res2 = w.run_hook({"invocationNum": 1, "modelName": "MODEL_PLACEHOLDER_M499", "conversationId": "c2"})
-            msg2 = res2["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            sm2 = res2["injectSteps"][0]["systemMessage"]
+            self.assertNotIn("metadata", sm2)
+            msg2 = sm2["systemMessage"]
             self.assertIn("MODEL_PLACEHOLDER_M417", msg2)
             self.assertIn("MODEL_PLACEHOLDER_M499", msg2)
 

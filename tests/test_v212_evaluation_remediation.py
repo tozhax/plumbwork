@@ -849,7 +849,9 @@ class TestAC5KnownPlaceholderModelsAndHarnessRouting(HermeticHookCase):
             hook_m999 = uw.run_hook(
                 {"invocationNum": 1, "modelName": "MODEL_PLACEHOLDER_M999", "conversationId": "unknown-m999"}
             )
-            notice_md = hook_m999["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            sm_m999 = hook_m999["injectSteps"][0]["systemMessage"]
+            self.assertNotIn("metadata", sm_m999)
+            notice_md = sm_m999["systemMessage"]
             self.assertIn("Unmapped placeholder model change", notice_md)
             self.assertIn("MODEL_PLACEHOLDER_M999", notice_md)
 

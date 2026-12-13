@@ -152,8 +152,9 @@ class WatcherTestBase(unittest.TestCase):
         self.assertIn("injectSteps", result)
         self.assertEqual(len(result["injectSteps"]), 1)
         sm = result["injectSteps"][0]["systemMessage"]
-        self.assertEqual(sm["systemMessage"], "")
-        return sm["metadata"]["user_markdown"]
+        self.assertNotIn("metadata", sm)
+        self.assertTrue(sm["systemMessage"])
+        return sm["systemMessage"]
 
 
 class TestUpstreamWatcherNotice(WatcherTestBase):
@@ -506,8 +507,8 @@ class TestUpstreamWatcherProcess(WatcherTestBase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(proc.stdout.isascii())
         sm = json.loads(proc.stdout)["injectSteps"][0]["systemMessage"]
-        self.assertEqual(sm["systemMessage"], "")
-        message = sm["metadata"]["user_markdown"]
+        self.assertNotIn("metadata", sm)
+        message = sm["systemMessage"]
         self.assertTrue(message.startswith(NOTICE_PREFIX))
         self.assertEqual(json.loads(self.run_process(payload).stdout), {})
 

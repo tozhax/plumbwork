@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -33,6 +34,7 @@ from .common import (
     _PASTED_RE,
     _UNRECOVERED_FLIGHT_STATES,
     _WRITE_TARGET_ARG_KEYS,
+    _FlightReconciliation,
     _LazyRegex,
     _conversation_id,
     _extract_write_targets,
@@ -40,8 +42,10 @@ from .common import (
     _facade,
     _facade_attr,
     _flight_recorder_file,
+    _is_fresh_in_flight,
     _is_git_repo_workspace,
     _is_harness_repo_root,
+    _is_substantive_flight_record,
     _iter_jsonl_tail_entries,
     _parse_file_uri,
     _read_ledger_checked,
@@ -358,9 +362,7 @@ def _record_flight_pre_write(
         return (
             bool(rec)
             and str(rec.get("status") or "") == "turn_complete"
-            and not _HEX_OID_RE.match(str(rec.get("base_head") or "").strip())
-            and not bool(rec.get("touched_files"))
-            and not bool(rec.get("has_shell_write"))
+            and not _is_substantive_flight_record(rec)
         )
 
     def _merge_unresolved(recs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
@@ -407,20 +409,16 @@ def _record_flight_pre_write(
                 if not ledger_ok and flight_file.exists():
                     sys.stderr.write(f"[Harness Flight Recorder] Refusing to clobber unreadable `{flight_file}`.\n")
                     return
+                ref_now = datetime.now(timezone.utc)
                 convs = _extract_ws_flight_conversations(ledger.get(ws_key))
                 raw_prev = convs.get(conv_id) if isinstance(convs.get(conv_id), dict) else {}
                 prev = {} if _is_empty_readonly_self(raw_prev) else raw_prev
                 has_active_sibling = any(
-                    cid != conv_id and str(rec.get("status") or "") == "in_flight"
+                    cid != conv_id and _is_fresh_in_flight(rec, ref_now, fail_closed_on_missing=True)
                     for cid, rec in convs.items()
                 )
                 if _attempt == 0 and not prev and not has_active_sibling:
-                    need_verify = [
-                        (cid, dict(rec))
-                        for cid, rec in reversed(list(convs.items()))
-                        if cid != conv_id
-                        and str(rec.get("status") or "") in ("interrupted_notified", "in_progress_blocked")
-                    ]
+                    need_verify = _FlightReconciliation.collect_candidates(convs, conv_id, ref_now)
                 if not need_verify:
                     reconcilable_cids: List[str] = []
                     unresolved_recs: List[Dict[str, Any]] = []
@@ -428,55 +426,26 @@ def _record_flight_pre_write(
                         preserve_lineage = True
                     else:
                         for cid, rec in reversed(list(convs.items())):
-                            if cid != conv_id and str(rec.get("status") or "") in (
-                                "interrupted_notified",
-                                "in_progress_blocked",
-                            ):
+                            if _FlightReconciliation.is_reconcilable(cid, rec, conv_id, ref_now):
                                 snap_rec = cand_by_cid.get(cid)
                                 if (
                                     not has_active_sibling
                                     and bool(verified_head)
                                     and cid in resolved_cids
-                                    and isinstance(snap_rec, dict)
-                                    and rec.get("base_head") == snap_rec.get("base_head")
-                                    and rec.get("seq") == snap_rec.get("seq")
+                                    and _FlightReconciliation.matches_snapshot(rec, snap_rec)
                                 ):
                                     reconcilable_cids.append(cid)
                                 else:
-                                    unresolved_recs.append(rec)
+                                    if bool(verified_head) and cid in cand_by_cid and cid not in resolved_cids:
+                                        r_rej = dict(rec)
+                                        r_rej["reconcile_rejected"] = True
+                                        convs[cid] = r_rej
+                                        unresolved_recs.append(r_rej)
+                                    else:
+                                        unresolved_recs.append(rec)
                         if not unresolved_recs and reconcilable_cids:
-                            # Lock-2 TOCTOU guard: re-verify HEAD == verified_head and working tree still clean
-                            toctou_ok = False
-                            try:
-                                hp = subprocess.run(
-                                    ["git", "-C", str(ws_resolved), "rev-parse", "--verify", "HEAD^{commit}"],
-                                    stdin=subprocess.DEVNULL,
-                                    capture_output=True,
-                                    text=True,
-                                    encoding="utf-8",
-                                    errors="replace",
-                                    timeout=2,
-                                    check=False,
-                                )
-                                sp = subprocess.run(
-                                    ["git", "-C", str(ws_resolved), "status", "--porcelain", "--untracked-files=all"],
-                                    stdin=subprocess.DEVNULL,
-                                    capture_output=True,
-                                    text=True,
-                                    encoding="utf-8",
-                                    errors="replace",
-                                    timeout=2,
-                                    check=False,
-                                )
-                                toctou_ok = (
-                                    hp.returncode == 0
-                                    and hp.stdout.strip() == verified_head
-                                    and sp.returncode == 0
-                                    and sp.stdout.strip() == ""
-                                )
-                            except (OSError, subprocess.SubprocessError):
-                                toctou_ok = False
-                            if not toctou_ok:
+                            # Lock-2 TOCTOU guard: re-verify HEAD == verified_head, clean tree, and zero index-hiding bits
+                            if not _FlightReconciliation.verify_clean_git_toctou(ws_resolved, verified_head):
                                 unresolved_recs = [convs[r_cid] for r_cid in reconcilable_cids]
                                 reconcilable_cids = []
 
@@ -526,6 +495,7 @@ def _record_flight_pre_write(
                                     r_upd["status"] = "turn_complete"
                                     r_upd["last_stop_findings_count"] = 0
                                     r_upd["updated_at"] = now_iso
+                                    r_upd.pop("reconcile_rejected", None)
                                     convs[r_cid] = r_upd
 
                     if rel_target.startswith("<"):

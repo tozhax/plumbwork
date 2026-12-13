@@ -34,6 +34,7 @@ from .common import (
     _BENIGN_STDERR_REDIR_RE,
     _EMPTY_AUTH_TOKENS,
     _FENCE_RE,
+    _FlightReconciliation,
     _HEX_OID_RE,
     _INLINE_CODE_RE,
     _NONZERO_EXIT_CODE_RE,
@@ -57,7 +58,9 @@ from .common import (
     data_dir,
     _flight_recorder_file,
     _is_auxiliary_readonly_context,
+    _is_fresh_in_flight,
     _is_git_repo_workspace,
+    _is_substantive_flight_record,
     _iter_jsonl_tail_entries,
     _parse_file_uri,
     _parse_iso_utc,
@@ -2039,12 +2042,11 @@ class _StopQualityRules:
                 if not tbg.verify(mode="tdd", authorized_scopes=auth_scopes).is_intact:
                     return set(), ""
 
+            prop_clean_head: Optional[bool] = None
             verified_by_bh: Dict[Tuple[str, str], bool] = {}
             resolved: set[str] = set()
             for cid, rec in candidates:
                 prev_bh = str(rec.get("base_head") or "").strip()
-                if not _HEX_OID_RE.match(prev_bh):
-                    continue
                 raw_stash = str(rec.get("pre_edit_stash") or "").strip()
                 prev_stash = raw_stash if _HEX_OID_RE.match(raw_stash) else ""
                 # Reject if any previously touched non-ledger file still sits ignored on disk
@@ -2069,6 +2071,17 @@ class _StopQualityRules:
                     )
                     if ign_proc.returncode != 0 or ign_proc.stdout.strip() != "":
                         continue
+                if not _HEX_OID_RE.match(prev_bh):
+                    # Synthetic Stop-only records (`base_head == ""`, no non-ledger writes/shell-writes/overflow)
+                    # or legacy empty-`base_head` records superseded by a newer clean substantive `turn_complete`
+                    # session can reconcile once git workspace, snapshot, and property ledger are verified clean.
+                    if _FlightReconciliation.has_non_ledger_write(rec) and not bool(rec.get("_superseded_by_complete")):
+                        continue
+                    if prop_clean_head is None:
+                        prop_clean_head = not cls.verify_workspace_property_ledger(diff_ws)
+                    if prop_clean_head:
+                        resolved.add(cid)
+                    continue
                 bh_key = (prev_bh, prev_stash)
                 if bh_key not in verified_by_bh:
                     ok_bh = False
@@ -2521,6 +2534,7 @@ def _record_flight_stop(
         for _attempt in range(2):
             need_verify: List[Tuple[str, Dict[str, Any]]] = []
             with file_lock(flight_file, timeout=HOOK_LOCK_TIMEOUT):
+                ref_now = datetime.now(timezone.utc)
                 ok_read, ledger = _read_ledger_checked(flight_file, quarantine=False)
                 if not ok_read:
                     sys.stderr.write(f"[Harness Stop Gate] Refusing to clobber unreadable `{flight_file}`.\n")
@@ -2555,7 +2569,11 @@ def _record_flight_stop(
                 self_entry = convs.get(conv_id)
                 sibling_entries = {cid: rec for cid, rec in convs.items() if cid != conv_id}
                 active_in_flight_sibling = next(
-                    (cid for cid, rec in reversed(list(sibling_entries.items())) if str(rec.get("status") or "") == "in_flight"),
+                    (
+                        cid
+                        for cid, rec in reversed(list(sibling_entries.items()))
+                        if _is_fresh_in_flight(rec, ref_now, fail_closed_on_missing=True)
+                    ),
                     "",
                 )
 
@@ -2565,9 +2583,12 @@ def _record_flight_stop(
                             atomic_write_json(flight_file, ledger)
                         return
                     prior_findings = _safe_int(self_entry.get("last_stop_findings_count"), default=0)
+                    max_seq = max((_safe_int(rec.get("seq"), default=0) for rec in convs.values()), default=0)
                     updated_self = dict(self_entry)
                     updated_self["status"] = "in_progress_blocked" if prior_findings > 0 else "turn_complete"
+                    updated_self["seq"] = max_seq + 1
                     updated_self["updated_at"] = _utc_now_iso()
+                    updated_self["deferred_question"] = True
                     convs[conv_id] = updated_self
                     primary = active_in_flight_sibling if (prior_findings == 0 and active_in_flight_sibling) else conv_id
                     ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=primary)
@@ -2590,73 +2611,43 @@ def _record_flight_stop(
                             return
                         if workspace_clean:
                             if _attempt == 0 and is_git_ws:
-                                need_verify = [
-                                    (s_cid, dict(s_rec))
-                                    for s_cid, s_rec in reversed(list(convs.items()))
-                                    if s_cid != conv_id
-                                    and str(s_rec.get("status") or "") in ("interrupted_notified", "in_progress_blocked")
-                                ]
-                                if need_verify:
-                                    # Release lock before git/TestBoundaryGuard verification
-                                    pass
+                                need_verify = _FlightReconciliation.collect_candidates(convs, conv_id, ref_now)
                             if not need_verify:
-                                head_still_matches = not is_git_ws
-                                if is_git_ws and verified_head:
-                                    try:
-                                        hp = subprocess.run(
-                                            ["git", "-C", str(ws_resolved), "rev-parse", "--verify", "HEAD^{commit}"],
-                                            stdin=subprocess.DEVNULL,
-                                            capture_output=True,
-                                            text=True,
-                                            encoding="utf-8",
-                                            errors="replace",
-                                            timeout=2,
-                                            check=False,
-                                        )
-                                        sp = subprocess.run(
-                                            ["git", "-C", str(ws_resolved), "status", "--porcelain", "--untracked-files=all"],
-                                            stdin=subprocess.DEVNULL,
-                                            capture_output=True,
-                                            text=True,
-                                            encoding="utf-8",
-                                            errors="replace",
-                                            timeout=2,
-                                            check=False,
-                                        )
-                                        head_still_matches = (
-                                            hp.returncode == 0
-                                            and hp.stdout.strip() == verified_head
-                                            and sp.returncode == 0
-                                            and sp.stdout.strip() == ""
-                                        )
-                                    except (OSError, subprocess.SubprocessError):
-                                        head_still_matches = False
+                                head_still_matches = (
+                                    _FlightReconciliation.verify_clean_git_toctou(ws_resolved, verified_head)
+                                    if is_git_ws
+                                    else True
+                                )
                                 now_iso = _utc_now_iso()
                                 unresolved_sib_cid = ""
                                 for s_cid, s_rec in reversed(list(convs.items())):
-                                    if s_cid == conv_id or str(s_rec.get("status") or "") not in (
-                                        "interrupted_notified",
-                                        "in_progress_blocked",
-                                    ):
+                                    if not _FlightReconciliation.is_reconcilable(s_cid, s_rec, conv_id, ref_now):
                                         continue
-                                    can_clear = not is_git_ws
                                     if is_git_ws:
                                         snap_rec = cand_by_cid.get(s_cid)
                                         can_clear = (
                                             head_still_matches
                                             and s_cid in resolved_cids
-                                            and isinstance(snap_rec, dict)
-                                            and s_rec.get("base_head") == snap_rec.get("base_head")
-                                            and s_rec.get("seq") == snap_rec.get("seq")
+                                            and _FlightReconciliation.matches_snapshot(s_rec, snap_rec)
                                         )
+                                    else:
+                                        # Non-git clean read-only Stop clears only acknowledged `interrupted_notified`
+                                        # (never `in_progress_blocked` or stale `in_flight` without git lineage proof).
+                                        can_clear = str(s_rec.get("status") or "") == "interrupted_notified"
                                     if can_clear:
                                         s_upd = dict(s_rec)
                                         s_upd["status"] = "turn_complete"
                                         s_upd["last_stop_findings_count"] = 0
                                         s_upd["updated_at"] = now_iso
+                                        s_upd.pop("reconcile_rejected", None)
                                         convs[s_cid] = s_upd
-                                    elif not unresolved_sib_cid:
-                                        unresolved_sib_cid = s_cid
+                                    else:
+                                        if is_git_ws and s_cid in cand_by_cid and s_cid not in resolved_cids:
+                                            s_rej = dict(s_rec)
+                                            s_rej["reconcile_rejected"] = True
+                                            convs[s_cid] = s_rej
+                                        if not unresolved_sib_cid:
+                                            unresolved_sib_cid = s_cid
                                 max_seq = max((_safe_int(rec.get("seq"), default=0) for rec in convs.values()), default=0)
                                 convs[conv_id] = {
                                     "workspace": ws_key,
@@ -2699,16 +2690,69 @@ def _record_flight_stop(
                         atomic_write_json(flight_file, ledger)
                         return
                 else:
+                    can_reconcile_siblings = (
+                        findings_count == 0
+                        and workspace_clean
+                        and is_git_ws
+                        and not active_in_flight_sibling
+                        and _is_substantive_flight_record(self_entry)
+                    )
+                    now_iso = _utc_now_iso()
+                    max_seq = max((_safe_int(rec.get("seq"), default=0) for rec in convs.values()), default=0)
                     updated = dict(self_entry)
                     updated["conversation_id"] = conv_id
                     updated["status"] = "turn_complete" if findings_count == 0 else "in_progress_blocked"
+                    updated["seq"] = max_seq + 1
                     updated["last_stop_findings_count"] = _safe_int(findings_count, default=0)
-                    updated["updated_at"] = _utc_now_iso()
-                    convs[conv_id] = updated
-                    primary = active_in_flight_sibling if (findings_count == 0 and active_in_flight_sibling) else conv_id
-                    ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=primary)
-                    atomic_write_json(flight_file, ledger)
-                    return
+                    updated["updated_at"] = now_iso
+                    updated["workspace_clean"] = bool(workspace_clean)
+                    if findings_count == 0 and not can_reconcile_siblings:
+                        updated["skipped_sibling_reconcile"] = True
+                    else:
+                        updated.pop("skipped_sibling_reconcile", None)
+                    updated.pop("deferred_question", None)
+                    updated.pop("reconcile_rejected", None)
+                    if _attempt == 0 and can_reconcile_siblings:
+                        need_verify = _FlightReconciliation.collect_candidates(convs, conv_id, ref_now)
+                    if not need_verify:
+                        convs[conv_id] = updated
+                        unresolved_sib_cid = ""
+                        if can_reconcile_siblings and cand_by_cid:
+                            head_still_matches = _FlightReconciliation.verify_clean_git_toctou(
+                                ws_resolved, verified_head
+                            )
+                            for s_cid, s_rec in reversed(list(convs.items())):
+                                if not _FlightReconciliation.is_reconcilable(s_cid, s_rec, conv_id, ref_now):
+                                    continue
+                                snap_rec = cand_by_cid.get(s_cid)
+                                can_clear = (
+                                    head_still_matches
+                                    and s_cid in resolved_cids
+                                    and _FlightReconciliation.matches_snapshot(s_rec, snap_rec)
+                                )
+                                if can_clear:
+                                    s_upd = dict(s_rec)
+                                    s_upd["status"] = "turn_complete"
+                                    s_upd["last_stop_findings_count"] = 0
+                                    s_upd["updated_at"] = now_iso
+                                    s_upd.pop("reconcile_rejected", None)
+                                    convs[s_cid] = s_upd
+                                else:
+                                    if s_cid in cand_by_cid and s_cid not in resolved_cids:
+                                        s_rej = dict(s_rec)
+                                        s_rej["reconcile_rejected"] = True
+                                        convs[s_cid] = s_rej
+                                    if not unresolved_sib_cid:
+                                        unresolved_sib_cid = s_cid
+                        if findings_count == 0 and active_in_flight_sibling:
+                            primary = active_in_flight_sibling
+                        elif findings_count == 0 and unresolved_sib_cid:
+                            primary = unresolved_sib_cid
+                        else:
+                            primary = conv_id
+                        ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=primary)
+                        atomic_write_json(flight_file, ledger)
+                        return
             cand_by_cid = dict(need_verify)
             resolved_cids, verified_head = _StopQualityRules.verify_cleanly_resolved_unrecovered(
                 ws_resolved, need_verify
@@ -3201,23 +3245,34 @@ def _scan_stale_negative_assertions(
 
     issues: List[str] = []
     fn_split_re = re.compile(r"^\s*(?:async\s+)?def\s+test_|^\s*(?:it|test)\s*\(")
+    code_blocks_cache: Dict[str, List[str]] = {}
     for prod_path, lit in candidate_lits:
-        esc = re.escape(lit)
-        neg_re = re.compile(
-            rf"(?:assertNotIn\s*\(\s*['\"]{esc}['\"]\s*,|assert\s+['\"]{esc}['\"]\s+not\s+in\b|\.not\.toContain\s*\(\s*['\"]{esc}['\"]\s*\))"
-        )
+        neg_re: Optional[re.Pattern[str]] = None
         for test_rel, t_content in test_files:
-            fn_blocks: List[List[str]] = [[]]
-            for ln in t_content.splitlines():
-                if fn_split_re.match(ln) and fn_blocks[-1]:
-                    fn_blocks.append([ln])
-                else:
-                    fn_blocks[-1].append(ln)
-            for block_lines in fn_blocks:
-                code_only = "\n".join(
-                    ln for ln in block_lines if not ln.lstrip().startswith(("#", "//"))
+            if lit not in t_content:
+                continue
+            if neg_re is None:
+                esc = re.escape(lit)
+                neg_re = re.compile(
+                    rf"(?:assertNotIn\s*\(\s*['\"]{esc}['\"]\s*,|assert\s+['\"]{esc}['\"]\s+not\s+in\b|\.not\.toContain\s*\(\s*['\"]{esc}['\"]\s*\))"
                 )
-                if neg_re.search(code_only) and lit not in neg_re.sub("", code_only):
+            blocks = code_blocks_cache.get(test_rel)
+            if blocks is None:
+                fn_blocks: List[List[str]] = [[]]
+                for ln in t_content.splitlines():
+                    if fn_split_re.match(ln) and fn_blocks[-1]:
+                        fn_blocks.append([ln])
+                    else:
+                        fn_blocks[-1].append(ln)
+                blocks = [
+                    "\n".join(
+                        ln for ln in block_lines if not ln.lstrip().startswith(("#", "//"))
+                    )
+                    for block_lines in fn_blocks
+                ]
+                code_blocks_cache[test_rel] = blocks
+            for code_only in blocks:
+                if lit in code_only and neg_re.search(code_only) and lit not in neg_re.sub("", code_only):
                     issues.append(
                         f"Stale negative assertion in `{test_rel}` (`{lit[:60]}`) referencing literal removed from `{prod_path}` "
                         "— update or replace vacuous negative assertions (GEMINI.md Rule 9)."
@@ -3448,11 +3503,27 @@ def inspect_git_diff(
     copy_targets: set[str] = set()
     rename_sources: Dict[str, str] = {}
     md_doc_cache: Dict[str, Optional[Tuple[str, str]]] = {}
+    test_path_cache: Dict[str, bool] = {}
+    exempt_scanner_cache: Dict[str, bool] = {}
+
+    def _cached_is_test_path(rel_p: str) -> bool:
+        hit = test_path_cache.get(rel_p)
+        if hit is None:
+            hit = _is_test_path(rel_p, workspace=workspace)
+            test_path_cache[rel_p] = hit
+        return hit
+
+    def _cached_is_exempt_scanner(rel_p: str) -> bool:
+        hit = exempt_scanner_cache.get(rel_p)
+        if hit is None:
+            hit = _is_exempt_harness_scanner_path(rel_p, workspace)
+            exempt_scanner_cache[rel_p] = hit
+        return hit
 
     def _is_gated_ui_path(rel_p: str) -> bool:
         return (
             bool(rel_p)
-            and (not _is_test_path(rel_p, workspace=workspace))
+            and (not _cached_is_test_path(rel_p))
             and rel_p.lower().endswith(_UI_SLOP_EXTENSIONS)
             and not rel_p.startswith(
                 ("skills/ui-refinery/references/motion-physics/assets/", "skills/motion-physics/assets/")
@@ -3577,7 +3648,7 @@ def inspect_git_diff(
                 current_file = pending_old_file if pending_old_file and pending_old_file != "__DEV_NULL__" else ""
                 if current_file:
                     deleted_all_files.add(current_file)
-                    if _is_test_path(current_file, workspace=workspace):
+                    if _cached_is_test_path(current_file):
                         deleted_test_files.add(current_file)
             pending_old_file = ""
             md_fence = None
@@ -3591,7 +3662,7 @@ def inspect_git_diff(
             rs_fb_state[:] = [False, 0, False]
             if current_file:
                 file_added_lines.setdefault(current_file, [])
-                if _is_test_path(current_file, workspace=workspace):
+                if _cached_is_test_path(current_file):
                     modified_test_files.add(current_file)
             continue
         if not current_file:
@@ -3630,7 +3701,7 @@ def inspect_git_diff(
                 new_rem -= 1
             if (
                 current_file
-                and not _is_test_path(current_file, workspace=workspace)
+                and not _cached_is_test_path(current_file)
                 and not current_file.lower().endswith((".py", ".md", ".mdc", ".mdx", ".markdown"))
             ):
                 _, c_block_comment = _StopQualityRules.strip_block_comments_line(
@@ -3649,7 +3720,7 @@ def inspect_git_diff(
             file_is_partial.add(current_file)
             file_is_new.discard(current_file)
             rem_body = line[1:]
-            if _is_test_path(current_file, workspace=workspace):
+            if _cached_is_test_path(current_file):
                 modified_test_files.add(current_file)
                 m_tdef = _PY_TEST_DEF_RE.match(rem_body)
                 if m_tdef:
@@ -3698,7 +3769,7 @@ def inspect_git_diff(
 
         file_added_lines.setdefault(norm_path, []).append(added_body)
         all_added_lines.append(added_body)
-        is_test = _is_test_path(norm_path, workspace=workspace)
+        is_test = _cached_is_test_path(norm_path)
 
         if norm_path.lower().endswith((".md", ".mdc")):
             m_fence = re.match(r"^\s*(`{3,}|~{3,})", added_body)
@@ -3747,7 +3818,7 @@ def inspect_git_diff(
             elif norm_suffix == ".py":
                 py_hunk_events.setdefault(norm_path, []).append(("+", cur_new_ln, added_body, hunk_ctx))
             in_rust_inline_test = norm_suffix == ".rs" and _rs_new_line_in_cfg_test(norm_path, cur_new_ln, added_body)
-            if not norm_path.lower().endswith((".md", ".mdc", ".mdx", ".markdown")) and not _is_exempt_harness_scanner_path(norm_path, workspace):
+            if not norm_path.lower().endswith((".md", ".mdc", ".mdx", ".markdown")) and not _cached_is_exempt_scanner(norm_path):
                 if norm_suffix == ".py":
                     code_body = added_body if not _COMMENT_ADDED_LINE_RE.match(line) else ""
                 else:
@@ -3782,7 +3853,7 @@ def inspect_git_diff(
             return False
         rem_defs = removed_test_defs_by_file.get(del_path, set())
         for cand_new in sorted(file_is_new):
-            if cand_new in matched_rename_targets or not _is_test_path(cand_new, workspace=workspace):
+            if cand_new in matched_rename_targets or not _cached_is_test_path(cand_new):
                 continue
             if not (_is_unscoped_authorized(del_path) or _is_unscoped_authorized(cand_new)):
                 continue
@@ -3869,7 +3940,7 @@ def inspect_git_diff(
             continue
         lower_path = norm_path.lower()
         is_struct = lower_path.endswith((".json", ".toml", ".svg"))
-        is_ui = (not _is_test_path(norm_path, workspace=workspace)) and lower_path.endswith(_UI_SLOP_EXTENSIONS)
+        is_ui = (not _cached_is_test_path(norm_path)) and lower_path.endswith(_UI_SLOP_EXTENSIONS)
         is_py = lower_path.endswith(".py")
         if not is_struct and not is_ui and not is_py:
             continue
@@ -3918,8 +3989,8 @@ def inspect_git_diff(
                         norm_path,
                         py_source,
                         added_lines,
-                        is_test=_is_test_path(norm_path, workspace=workspace),
-                        exempt_scanner=_is_exempt_harness_scanner_path(norm_path, workspace),
+                        is_test=_cached_is_test_path(norm_path),
+                        exempt_scanner=_cached_is_exempt_scanner(norm_path),
                     )
                 )
             continue
@@ -4009,7 +4080,7 @@ def inspect_git_diff(
     # Check added test blocks per test function for calendar time-bombs & tests for stale negative assertions
     _test_fn_boundary_re = re.compile(r"^\s*(?:async\s+)?def\s+test_|^\s*(?:it|test)\s*\(")
     for norm_path, added_lines in file_added_lines.items():
-        if not _is_test_path(norm_path, workspace=workspace) or not added_lines:
+        if not _cached_is_test_path(norm_path) or not added_lines:
             continue
         fn_chunks: List[List[str]] = [[]]
         for ln in added_lines:
@@ -4046,7 +4117,7 @@ def inspect_git_diff(
             )
         )
     for py_path, py_evs in sorted(py_hunk_events.items()):
-        if py_path in deleted_all_files or _is_exempt_harness_scanner_path(py_path, workspace):
+        if py_path in deleted_all_files or _cached_is_exempt_scanner(py_path):
             continue
         findings.extend(
             _StopQualityRules.inspect_python_doctest_hunks(
@@ -4062,7 +4133,7 @@ def inspect_git_diff(
         for sc_path, sc_obj in sorted(auth_scopes.items()):
             if not sc_obj.is_scoped:
                 continue
-            if not _is_test_path(sc_path, workspace=workspace) and Path(sc_path).name not in TestBoundaryGuard.KNOWN_CONFIG_NAMES:
+            if not _cached_is_test_path(sc_path) and Path(sc_path).name not in TestBoundaryGuard.KNOWN_CONFIG_NAMES:
                 continue
             if sc_path in deleted_all_files:
                 findings.append(
@@ -4079,7 +4150,7 @@ def inspect_git_diff(
                 old_sc_status == "missing"
                 and st_sc == "ok"
                 and new_sc_src is not None
-                and _is_test_path(sc_path, workspace=workspace)
+                and _cached_is_test_path(sc_path)
                 and sc_path in file_is_new
                 and sc_path not in file_is_partial
             ):
@@ -4434,10 +4505,7 @@ def _conversation_write_provenance(workspace: Path, conv_id: str) -> Dict[str, A
                     if norm_i:
                         conv_touched.add(norm_i)
         else:
-            if status != "in_flight":
-                continue
-            ts = _parse_iso_utc(str(rec.get("updated_at") or ""))
-            if ts is None or (ref_now - ts).total_seconds() >= _STALE_IN_FLIGHT_SECONDS:
+            if not _is_fresh_in_flight(rec, ref_now, fail_closed_on_missing=False):
                 continue
             sibling_in_flight = True
             if bool(rec.get("has_shell_write")):
