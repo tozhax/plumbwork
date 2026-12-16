@@ -250,17 +250,17 @@ class TestAC1SwarmChannelNameKeyRoutingAndLedger(unittest.TestCase):
         seed = json.loads(SEED_PATH.read_text(encoding="utf-8"))
         self.assertEqual(
             seed["builtin_skills_hash"],
-            "4d0e21b32dc0ec33c218eda847bd5113e1f48d32878f726b610f72d121244e39",
+            "8b53a6f83e4d965498159b4266bbdf0af4410ecd67031d5b88f8fd45db3f6752",
         )
         expected_cs = (
-            "builtin:5836de107caea933bb157c494ece2c66bd51dc9c319a4930f5bbb7e915f57d02,"
+            "builtin:a25d9938b6713879786d059b2b761f6c99a453a69842d1a7e730e86110d66beb,"
             "contrib:f60cbedd453502d7324e2f5832e7ea010b30d021a75b2f13989f2a125c06dccd"
         )
         self.assertEqual(seed["builtin_bundle_checksum"], expected_cs)
         self.assertEqual(guard_upstream.DEFAULT_BUILTIN_BUNDLE_CHECKSUM, expected_cs)
 
         builtins = seed["recorded_builtin_skills"]
-        self.assertEqual(len(builtins), 18)
+        self.assertEqual(len(builtins), 20)
         self.assertEqual(builtins, sorted(builtins))
         self.assertIn("native_swarm_sizing", builtins)
         self.assertEqual(list(guard_upstream.KNOWN_BUILTIN_SKILLS), builtins)
@@ -280,7 +280,7 @@ class TestAC1SwarmChannelNameKeyRoutingAndLedger(unittest.TestCase):
         self.assertEqual(loaded_ceilings.get("gpt-6"), 240000)
 
         # Tracked repo tag parity across seed, fallback, and SKILL.md
-        self.assertEqual(seed["tracked_repositories"]["rust-anything"]["last_synced_commit"], "v5.3.1")
+        self.assertEqual(seed["tracked_repositories"]["rust-anything"]["last_synced_commit"], "v6.1.0")
         self.assertEqual(seed["tracked_repositories"]["unslop-anything"]["last_synced_commit"], "v4.0.0")
         empty_cfg = self.root / "empty_cfg"
         empty_cfg.mkdir()
@@ -290,13 +290,13 @@ class TestAC1SwarmChannelNameKeyRoutingAndLedger(unittest.TestCase):
             clear=False,
         ):
             fallback = guard_upstream.UpstreamAuditorBridge(target_dir=empty_cfg).load_state()
-        self.assertEqual(fallback["tracked_repositories"]["rust-anything"]["last_synced_commit"], "v5.3.1")
+        self.assertEqual(fallback["tracked_repositories"]["rust-anything"]["last_synced_commit"], "v6.1.0")
         self.assertEqual(fallback["tracked_repositories"]["unslop-anything"]["last_synced_commit"], "v4.0.0")
         self.assertEqual(fallback["model_compaction_ceilings"]["gpt-6"], 240000)
         self.assertEqual(fallback["recorded_builtin_skills"], builtins)
 
         up_skill = (REPO_ROOT / "skills" / "upstream-auditor" / "SKILL.md").read_text(encoding="utf-8")
-        for needle in ('"gpt-6": 240000', '"native_swarm_sizing"', '"v5.3.1"'):
+        for needle in ('"gpt-6": 240000', '"native_swarm_sizing"', '"v6.1.0"'):
             self.assertIn(needle, up_skill)
 
         # Hermetic seed reconciliation round-trip (pre-sync -> HEAD -> rollback)
@@ -311,13 +311,13 @@ class TestAC1SwarmChannelNameKeyRoutingAndLedger(unittest.TestCase):
         upgraded, changed_up = guard_upstream.reconcile_state_with_seed(dict(prior_seed), seed)
         self.assertTrue(changed_up)
         self.assertEqual(upgraded["model_compaction_ceilings"]["gpt-6"], 240000)
-        self.assertEqual(len(upgraded["recorded_builtin_skills"]), 18)
-        self.assertEqual(upgraded["tracked_repositories"]["rust-anything"]["last_synced_commit"], "v5.3.1")
+        self.assertEqual(len(upgraded["recorded_builtin_skills"]), 20)
+        self.assertEqual(upgraded["tracked_repositories"]["rust-anything"]["last_synced_commit"], "v6.1.0")
         self.assertEqual(upgraded["tracked_repositories"]["unslop-anything"]["last_synced_commit"], "v4.0.0")
         rolled_back, changed_rb = guard_upstream.reconcile_state_with_seed(dict(upgraded), prior_seed)
         self.assertTrue(changed_rb)
         self.assertNotIn("gpt-6", rolled_back["model_compaction_ceilings"])
-        self.assertEqual(len(rolled_back["recorded_builtin_skills"]), 17)
+        self.assertEqual(len(rolled_back["recorded_builtin_skills"]), 19)
 
 
 class TestAC2UiRefineryV400ScannerAndDocs(unittest.TestCase):
@@ -609,7 +609,7 @@ class TestAC2UiRefineryV400ScannerAndDocs(unittest.TestCase):
         for needle in ("border-start-start-radius", "block-size`/`inline-size", "@media (scripting: enabled)"):
             self.assertIn(needle, harden_md)
         self.assertIn("v4.0.0", (REPO_ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8"))
-        self.assertIn("=5.3.1 --locked", (REPO_ROOT / "README.md").read_text(encoding="utf-8"))
+        self.assertIn("=6.1.0 --locked", (REPO_ROOT / "README.md").read_text(encoding="utf-8"))
 
 
 class TestAC3RustifyAndAC4Calibration(unittest.TestCase):
@@ -617,13 +617,13 @@ class TestAC3RustifyAndAC4Calibration(unittest.TestCase):
 
     def test_rustify_v531_pin_and_flags(self) -> None:
         rust_skill = (REPO_ROOT / "skills" / "rustify" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("=5.3.1 --locked", rust_skill)
+        self.assertIn("=6.1.0 --locked", rust_skill)
         self.assertNotIn("=5.3.0 --locked", rust_skill)
 
         managed_md = (REPO_ROOT / "skills" / "rustify" / "references" / "managed-go-python.md").read_text(encoding="utf-8")
         for needle in (
-            "=5.3.1 --locked",
-            "matches `5.3.1`",
+            "=6.1.0 --locked",
+            "matches `6.1.0`",
             "record [--sandbox] [--messages|--no-messages] [--ignore-key-order] [--again]",
             "error wording only",
         ):

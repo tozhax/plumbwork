@@ -240,6 +240,7 @@ class TestAntigravityV232ModelAndBuiltinSeed(unittest.TestCase):
                 "antigravity_guide",
                 "automation",
                 "conversations",
+                "document_deliverables",
                 "generative_ui",
                 "mcp-app-development",
                 "migrate-agent-settings",
@@ -253,11 +254,12 @@ class TestAntigravityV232ModelAndBuiltinSeed(unittest.TestCase):
                 "swarm_monitor",
                 "swarm_narrator",
                 "swarm_pane",
+                "theme",
                 "ui-plugin-navigation",
             ]
         )
         self.assertEqual(seed.get("recorded_builtin_skills"), expected_builtins)
-        self.assertEqual(len(seed.get("recorded_builtin_skills", [])), 18)
+        self.assertEqual(len(seed.get("recorded_builtin_skills", [])), 20)
         self.assertRegex(str(seed.get("builtin_skills_hash", "")), r"^[0-9a-f]{64}$")
         self.assertNotEqual(
             seed.get("builtin_skills_hash"),

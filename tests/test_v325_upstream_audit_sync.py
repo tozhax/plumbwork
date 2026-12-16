@@ -521,7 +521,7 @@ class TestV325UpstreamLedgerHonestSync(unittest.TestCase):
         self.assertEqual(len(tracked), 5)
         expected_commits = {
             "rea": "rea-agents-7.1.0",
-            "rust-anything": "v5.3.1",
+            "rust-anything": "v6.1.0",
             "safe-anything": "v1.2.1",
             "unslop-anything": "v4.0.0",
             "rea-games": "v1.2.1",

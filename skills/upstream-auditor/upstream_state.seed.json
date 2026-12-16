@@ -21,13 +21,14 @@
     "gpt-5": 240000,
     "default": 200000
   },
-  "builtin_skills_hash": "4d0e21b32dc0ec33c218eda847bd5113e1f48d32878f726b610f72d121244e39",
-  "builtin_bundle_checksum": "builtin:5836de107caea933bb157c494ece2c66bd51dc9c319a4930f5bbb7e915f57d02,contrib:f60cbedd453502d7324e2f5832e7ea010b30d021a75b2f13989f2a125c06dccd",
+  "builtin_skills_hash": "8b53a6f83e4d965498159b4266bbdf0af4410ecd67031d5b88f8fd45db3f6752",
+  "builtin_bundle_checksum": "builtin:a25d9938b6713879786d059b2b761f6c99a453a69842d1a7e730e86110d66beb,contrib:f60cbedd453502d7324e2f5832e7ea010b30d021a75b2f13989f2a125c06dccd",
   "recorded_builtin_skills": [
     "agy-customizations",
     "antigravity_guide",
     "automation",
     "conversations",
+    "document_deliverables",
     "generative_ui",
     "mcp-app-development",
     "migrate-agent-settings",
@@ -41,10 +42,11 @@
     "swarm_monitor",
     "swarm_narrator",
     "swarm_pane",
+    "theme",
     "ui-plugin-navigation"
   ],
-  "last_audit_timestamp": "2026-12-13T09:50:00+03:00",
-  "last_skills_audit_timestamp": "2026-12-13T09:50:00+03:00",
+  "last_audit_timestamp": "2026-12-16T22:25:00+03:00",
+  "last_skills_audit_timestamp": "2026-12-16T22:25:00+03:00",
   "skills_audit_interval_hours": 72,
   "status": "synchronized",
   "tracked_repositories": {
@@ -61,7 +63,7 @@
       "repo": "erkamyaman/rust-anything",
       "branch": "main",
       "track": "release",
-      "last_synced_commit": "v5.3.1",
+      "last_synced_commit": "v6.1.0",
       "target_skills": [
         "rustify",
         "rust-harden"

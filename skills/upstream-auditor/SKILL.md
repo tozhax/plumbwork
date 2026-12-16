@@ -153,7 +153,7 @@ directly to read-only `~/.gemini/config/` or the Guard-protected runtime file `~
   },
   "builtin_skills_hash": "<computed_sha256>",
   "builtin_bundle_checksum": "<builtin_dot_checksum>",
-  "recorded_builtin_skills": ["agy-customizations", "antigravity_guide", "automation", "conversations", "generative_ui", "mcp-app-development", "migrate-agent-settings", "migrate-workflows", "native_swarm", "native_swarm_coordination", "native_swarm_sizing", "permissioned-github", "plugin", "run-workflow", "swarm_monitor", "swarm_narrator", "swarm_pane", "ui-plugin-navigation"],
+  "recorded_builtin_skills": ["agy-customizations", "antigravity_guide", "automation", "conversations", "document_deliverables", "generative_ui", "mcp-app-development", "migrate-agent-settings", "migrate-workflows", "native_swarm", "native_swarm_coordination", "native_swarm_sizing", "permissioned-github", "plugin", "run-workflow", "swarm_monitor", "swarm_narrator", "swarm_pane", "theme", "ui-plugin-navigation"],
   "last_audit_timestamp": "<ISO_8601_timestamp>",
   "last_skills_audit_timestamp": "<ISO_8601_timestamp>",
   "skills_audit_interval_hours": 72,
@@ -170,7 +170,7 @@ directly to read-only `~/.gemini/config/` or the Guard-protected runtime file `~
       "repo": "erkamyaman/rust-anything",
       "branch": "main",
       "track": "release",
-      "last_synced_commit": "v5.3.1",
+      "last_synced_commit": "v6.1.0",
       "target_skills": ["rustify", "rust-harden"]
     }
   }

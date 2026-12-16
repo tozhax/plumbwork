@@ -230,3 +230,10 @@ The first calibration baseline is recorded below under `ADR-0015` (Campaign `202
 | `MC-04` | `Author` / `Fast` | `ADAPT` (`unslop-anything` `v4.0.0`: untrusted patient data, source-of-truth i18n copy + `Rewritten` list, `UI-6`/`UI-12`/`UI-20`–`UI-24` precision) | `Propose–Probe–Compose` (`scratch/probe_ui_v400`) caught `6/6` locale defects + `0` FP (vs. `4/6` Baseline missing `reassurance-note` and fabricating features); deterministic scanner verified `3` FP fixes (`UI-21` `.table-row`, `UI-12` `.callout`/`.toast`/`td`, `UI-20` scripting/overlays) and `8` FN closures (`UI-6`, `UI-20`, `UI-22`–`UI-24`); `heavy-weight` rejected as Liveliness conflict. | Track `UI-1`..`UI-24` & copy-audit accuracy on `BM-02` (`OFF` vs. `ON`). |
 | `MC-02`, `MC-03`, `MC-05`, `MC-06` | `All` / `Verifier` | `RETAIN` (`0` model capability delta since `2026-12-10`) | `Gemini 4 Neon (XHigh)` unchanged; `rustify v5.3.1` verbose error-wording prose pruned on `0` behavioral contrast (`3/3` Baseline vs. `3/3` Candidate, `0` FP). | Execute live `BM-01`..`BM-10` A/B probes across future flagship generation transitions. |
 
+### Amendment `2026-12-16` (`MC-01`..`MC-06` Retain, Antigravity `v2.41.1` & `rust-anything v6.1.0`)
+
+| ID | Role | Verdict (`2026-12-16`) | Deterministic Evidence | Pending Live A/B |
+| :--- | :--- | :--- | :--- | :--- |
+| `MC-01` | `Orch`/`Ver` | `RETAIN` (`512K` Neon; `N=98` / `N=5` post-Dec-13) | Post-Dec-13 Neon `N=5` (`507,052`–`511,784`, `p10=507,052`, `-2.3%`); `hydrogen` `N=1` (`177,037`, `<3`); `argon` retired `2026-12-15` (`0` refs). | `N>=3` for `carbon`, `hydrogen`, `claude-5.5`, `gpt-6`. |
+| `MC-02`..`MC-06` | `All` | `RETAIN` (`0` model delta since `2026-12-13`) | `Gemini 4 Neon (XHigh)` unchanged; `rustify v6.1.0` probe caught `6/6` (`0` FP) vs. `1/6` Baseline. | Live `BM-01`..`BM-10` on next flagship. |
+

@@ -31,6 +31,7 @@ KNOWN_BUILTIN_SKILLS: Tuple[str, ...] = (
     "antigravity_guide",
     "automation",
     "conversations",
+    "document_deliverables",
     "generative_ui",
     "mcp-app-development",
     "migrate-agent-settings",
@@ -44,10 +45,11 @@ KNOWN_BUILTIN_SKILLS: Tuple[str, ...] = (
     "swarm_monitor",
     "swarm_narrator",
     "swarm_pane",
+    "theme",
     "ui-plugin-navigation",
 )
 DEFAULT_BUILTIN_BUNDLE_CHECKSUM = (
-    "builtin:5836de107caea933bb157c494ece2c66bd51dc9c319a4930f5bbb7e915f57d02,"
+    "builtin:a25d9938b6713879786d059b2b761f6c99a453a69842d1a7e730e86110d66beb,"
     "contrib:f60cbedd453502d7324e2f5832e7ea010b30d021a75b2f13989f2a125c06dccd"
 )
 DEFAULT_KNOWN_PLACEHOLDER_MODELS: Dict[str, str] = {
@@ -766,7 +768,7 @@ class UpstreamAuditorBridge:
                     "repo": "erkamyaman/rust-anything",
                     "branch": "main",
                     "track": "release",
-                    "last_synced_commit": "v5.3.1",
+                    "last_synced_commit": "v6.1.0",
                     "target_skills": ["rustify", "rust-harden"],
                 },
                 "safe-anything": {
