@@ -454,8 +454,16 @@ class TestADR0028FlightReconciliationAndTasksFiltering(_IsolatedHarnessCase):
             "edit_file",
             str(ws_stale / "src" / "app.py"),
         )
+        convs_pre = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_key]["conversations"]
+        self.assertEqual(convs_pre["conv-new-clean"]["base_head"], c0)
+        self.assertEqual(convs_pre["conv-new-clean"]["last_stop_findings_count"], 0)
+        self.assertTrue(convs_pre["conv-new-clean"].get("historical_reconciliation_pending"))
+        # ADR-0029 (F-01/F-02): PreToolUse stays fast without mutating historical siblings; Stop reconciles them.
+        self.assertEqual(convs_pre["conv-old-blk"]["status"], "in_progress_blocked")
+        h_stop._record_flight_stop(ws_stale, "conv-new-clean", 0, workspace_clean=True)
         convs = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_key]["conversations"]
         self.assertEqual(convs["conv-old-blk"]["status"], "turn_complete")
+        self.assertEqual(convs["conv-old-blk"].get("reconciliation", {}).get("state"), "closed_verified")
         self.assertEqual(convs["conv-stale-inf"]["status"], "turn_complete")
         self.assertEqual(convs["conv-new-clean"]["last_stop_findings_count"], 0)
 
@@ -477,9 +485,12 @@ class TestADR0028FlightReconciliationAndTasksFiltering(_IsolatedHarnessCase):
             "edit_file",
             str(ws_fresh / "src" / "app.py"),
         )
+        h_stop._record_flight_stop(ws_fresh, "conv-third", 0, workspace_clean=True)
         convs_f = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_f_key]["conversations"]
         self.assertEqual(convs_f["conv-old-blk"]["status"], "in_progress_blocked")
-        self.assertIn("tests/test_app.py", convs_f["conv-third"]["touched_files"])
+        self.assertIn("tests/test_app.py", convs_f["conv-old-blk"]["touched_files"])
+        self.assertEqual(convs_f["conv-third"]["base_head"], c0_f)
+        self.assertNotIn("tests/test_app.py", convs_f["conv-third"]["touched_files"])
 
     def test_clean_substantive_stop_clears_inherited_blocked_and_empty_base_head_siblings(self) -> None:
         ws = self.root / "repo_stop_clear"

@@ -880,7 +880,7 @@ def _check_hooks_and_runtime_state(root: Path, warnings: List[str], infos: List[
                 hooks_disabled = True
             if "harness-gate" not in hooks_data:
                 warnings.append(
-                    f"Lifecycle hooks configuration {hooks_file} is missing 'harness-gate' (PreInvocation/PreToolUse/Stop)."
+                    f"Lifecycle hooks configuration {hooks_file} is missing 'harness-gate' (PreInvocation/PreToolUse/PostToolUse/Stop)."
                 )
             elif not isinstance(hg_entry, dict):
                 warnings.append(
@@ -890,14 +890,14 @@ def _check_hooks_and_runtime_state(root: Path, warnings: List[str], infos: List[
             elif _has_disabled_flag(hg_entry):
                 warnings.append(
                     f"Lifecycle hook group 'harness-gate' in {hooks_file} has 'enabled': false; "
-                    "PreInvocation/PreToolUse/Stop enforcement is partially or fully inactive."
+                    "PreInvocation/PreToolUse/PostToolUse/Stop enforcement is partially or fully inactive."
                 )
                 hooks_disabled = True
             if isinstance(hg_entry, dict):
                 has_ptu = isinstance(hg_entry.get("PreToolUse"), list) and bool(_iter_hook_commands(hg_entry.get("PreToolUse")))
                 missing_opt = [
                     ev
-                    for ev in ("PreInvocation", "Stop")
+                    for ev in ("PreInvocation", "PostToolUse", "Stop")
                     if not isinstance(hg_entry.get(ev), list) or not _iter_hook_commands(hg_entry.get(ev))
                 ]
                 if not has_ptu:

@@ -647,7 +647,8 @@ class TestAntigravityV232KnowledgeWorkHygiene(unittest.TestCase):
 
         git_ws = self.tmp / "code_repo"
         git_ws.mkdir()
-        (git_ws / ".git").mkdir()
+        (git_ws / ".git" / "objects").mkdir(parents=True)
+        (git_ws / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         (git_ws / "tasks.md").write_text(
             "**Campaign ID:** `2026-11-22-kw-git`\n- [ ] Fix parser edge case\n",
             encoding="utf-8",

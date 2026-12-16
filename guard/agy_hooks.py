@@ -1,52 +1,30 @@
 #!/usr/bin/env python3
-"""
-guard/agy_hooks.py — Native Antigravity 2.0 Lifecycle Hooks CLI Router & Compatibility Facade
-Part of Plumbwork (https://github.com/tozhax/plumbwork)
-Zero external dependencies: uses strictly the Python standard library.
-
-Thin event-scoped lazy dispatcher (`pre-invocation`, `pre-tool-use`, `stop`) and PEP 562
-compatibility facade over `guard/hooks/{common,pre_invocation,pre_tool_use,_shell_guard,
-_swarm_guard,_mcp_guard,_write_guard,_workflow_ast,stop_gate}.py`.
-
-Facade readability budget (ADR-0015): <= 32,768 UTF-8 bytes (32 KiB) and <= 160 chars/line.
-"""
+"""guard/agy_hooks.py — Native Antigravity 2.0 Lifecycle Hooks CLI Router & PEP 562 Facade (stdlib-only; <=32 KiB, <=160 ch/line)."""
 
 from __future__ import annotations
 
-import json
-import os
-import re
-import stat
-import sys
+import json, os, re, stat, sys
 
-FACADE_MAX_BYTES = 32_768
-FACADE_MAX_LINE_LENGTH = 160
-
+FACADE_MAX_BYTES, FACADE_MAX_LINE_LENGTH = 32_768, 160
 _LAZY_STDLIB_ATTRS = frozenset({"subprocess", "tomllib"})
 _LAZY_PATH_ATTRS = frozenset({"Path", "SCRIPT_DIR", "REPO_ROOT"})
 _PATHS_EXPORTS = frozenset({
-    "HOOK_LOCK_TIMEOUT", "CorruptStateError", "atomic_write_json", "config_dir",
-    "configured_config_dir", "data_dir", "file_lock", "is_within", "move_aside",
-    "read_json", "read_json_strict", "state_dir",
+    "HOOK_LOCK_TIMEOUT", "CorruptStateError", "atomic_write_json", "config_dir", "configured_config_dir",
+    "data_dir", "file_lock", "is_within", "move_aside", "read_json", "read_json_strict", "state_dir",
 })
-
 _INIT_FILE = __file__
 _SCRIPT_DIR_STR = os.path.dirname(os.path.realpath(__file__))
-_REPO_ROOT_STR = os.path.dirname(_SCRIPT_DIR_STR)
-_INIT_REPO_ROOT = _REPO_ROOT_STR
+_REPO_ROOT_STR = _INIT_REPO_ROOT = os.path.dirname(_SCRIPT_DIR_STR)
 if _REPO_ROOT_STR not in sys.path:
     sys.path.insert(0, _REPO_ROOT_STR)
 if __name__ == "__main__":
-    _main_mod = sys.modules.get("__main__")
+    _mm = sys.modules.get("__main__")
     try:
-        _is_direct_cli = (
-            bool(sys.argv and sys.argv[0])
-            and os.path.realpath(sys.argv[0]) == os.path.realpath(__file__)
-        )
+        _direct = bool(sys.argv and sys.argv[0]) and os.path.realpath(sys.argv[0]) == os.path.realpath(__file__)
     except OSError:
-        _is_direct_cli = False
-    if _is_direct_cli and _main_mod is not None and _main_mod.__dict__ is globals():
-        sys.modules.setdefault("guard.agy_hooks", _main_mod)
+        _direct = False
+    if _direct and _mm is not None and _mm.__dict__ is globals():
+        sys.modules.setdefault("guard.agy_hooks", _mm)
 
 PRE_TOOL_USE_MATCHER_TOOLS: tuple[str, ...] = (
     "run_command", "bash", "execute_command", "shell", "send_command_input", "manage_task",
@@ -55,17 +33,24 @@ PRE_TOOL_USE_MATCHER_TOOLS: tuple[str, ...] = (
     "multi_replace_file_content", "edit_file", "create_file", "write", "edit", "multiedit", "notebookedit",
 )
 PRE_TOOL_USE_MATCHER: str = "|".join(PRE_TOOL_USE_MATCHER_TOOLS)
+POST_TOOL_USE_MATCHER_TOOLS: tuple[str, ...] = (
+    "run_command", "bash", "execute_command", "shell", "send_command_input", "manage_task",
+    "write_to_file", "write_file", "replace_file_content", "multi_replace_file_content",
+    "edit_file", "create_file", "write", "edit", "multiedit", "notebookedit",
+)
+POST_TOOL_USE_MATCHER: str = "|".join(POST_TOOL_USE_MATCHER_TOOLS)
 
 _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
     "common": tuple("""CONTINUATION_WORDS MAX_CONTEXT_SIGNALS MAX_EXPLICIT_HINTS MAX_HINTS MAX_STRIKES MIN_PROMPT_CHARS REHINT_TURN_GAP WRITE_TOOL_NAMES
 _AUTH_HEADING_RE _AUXILIARY_PROMPT_ROLE_RE _AUXILIARY_READONLY_ROLE_NAMES _BENIGN_STDERR_REDIR_RE _CLEAN_BUILD_PASS_RE _COMPILER_OR_TEST_CMD_VERBS
-_CONV_ID_FALLBACK_RE _EMPTY_AUTH_TOKENS _EXPLICIT_CMD_TOKEN_RE _FENCE_RE _FenceStripper _FlightReconciliation _HARNESS_PLUGIN_NAMES _HEX_OID_RE
-_HOST_FIXTURE_SECRET_KEY_SUBSTRS _HOST_FIXTURE_SECRET_VAL_RE _INLINE_CODE_RE _INLINE_TAG_CODE_RE _LazyRegex _NONZERO_EXIT_CODE_RE _PASTED_RE
-_PATH_WORD_POST _PATH_WORD_PRE _PLUGIN_SKILL_TO_PACK _PY_M_BUILD_MODULES _SHELL_EXEC_TOOL_NAMES _SLASH_POST _SLASH_PRE _STALE_IN_FLIGHT_SECONDS
-_SUBCMD_BUILD_RUNNERS _UNICODE_NEWLINE_RE _UNRECOVERED_FLIGHT_STATES _USER_REQUEST_TAG_RE _VIABLE_HINT_TOKEN_RE _VerificationCmdSpecs
-_WRITE_TARGET_ARG_KEYS _classify_verification_command _conversation_id _extract_cmd_from_args_obj _extract_entry_command_line
-_extract_latest_user_prompt _extract_normalized_auth_section _extract_user_request_prose _extract_user_request_with_inline _extract_write_targets
-_extract_ws_flight_conversations _facade_attr _flight_recorder_file _inspect_transcript_turn_state _inspect_transcript_turn_state_ex
+_CONV_ID_FALLBACK_RE _EMPTY_AUTH_TOKENS _EXPLICIT_CMD_TOKEN_RE _FENCE_RE _FenceStripper _FlightReconciliation _GIT_DIR_STRUCTURE_MARKERS
+_HARNESS_PLUGIN_NAMES _HEX_OID_RE _HOST_FIXTURE_SECRET_KEY_SUBSTRS _HOST_FIXTURE_SECRET_VAL_RE _INLINE_CODE_RE _INLINE_TAG_CODE_RE _LazyRegex
+_NONZERO_EXIT_CODE_RE _PASTED_RE _PATH_WORD_POST _PATH_WORD_PRE _PLUGIN_SKILL_TO_PACK _PY_M_BUILD_MODULES _SHELL_EXEC_TOOL_NAMES _SLASH_POST
+_SLASH_PRE _STALE_IN_FLIGHT_SECONDS _SUBCMD_BUILD_RUNNERS _UNICODE_NEWLINE_RE _UNRECOVERED_FLIGHT_STATES _USER_REQUEST_TAG_RE
+_VIABLE_HINT_TOKEN_RE _VerificationCmdSpecs _WRITE_TARGET_ARG_KEYS _classify_verification_command _conversation_id _extract_cmd_from_args_obj
+_extract_entry_command_line _extract_latest_user_prompt _extract_normalized_auth_section _extract_user_request_prose
+_extract_user_request_with_inline _extract_write_targets _extract_ws_flight_conversations _facade_attr _flight_recorder_file
+_git_marker_indicates_repo _inspect_transcript_turn_state _inspect_transcript_turn_state_ex
 _invokes_compiler_or_test_runner _is_auxiliary_readonly_context _is_fresh_in_flight _is_git_repo_workspace _is_harness_repo_root
 _is_substantive_flight_record _iter_jsonl_tail_entries _maybe_record_host_fixture _normalize_markdown_newlines _parse_file_uri _parse_iso_utc
 _prune_missing_flight_workspaces _put_bounded_lru _read_bounded_markdown _read_bounded_markdown_checked _read_ledger_checked _read_ledger_safe
@@ -77,11 +62,12 @@ _CAMPAIGN_ID_RE _CANVAS_RE _COMPILER_TRACE_MARKER_RE _CTX_DEFAULT_STEP_BURN _CTX
 _CTX_HANDOFF_TIER2_KEY _CTX_MAX_STEP_BURN _CTX_MIN_STEP_BURN _DISTINCTIVE_SKILL_SLUGS _ECOSYSTEM_ROUTING_HINTS_RAW _GAME_PKG_RE
 _HANDOFF_COMMIT_RE _HANDOFF_COMPLETE_RE _HANDOFF_IN_PROGRESS_RE _HEAVY_WORKFLOW_PROSE_RE _HEAVY_WORKFLOW_SLASH_RE _KNOWN_INLINE_EXPLICIT_SLUGS
 _KNOWN_INLINE_SLASH_ALIASES _MEDIA_ASSET_DIRS _NON_EXEC_READ_TOOLS _PASTED_AUDIT_FINDING_LINE_RE _PASTED_BLOCKQUOTE_LINE_RE _PASTED_DIFF_LINE_RE
-_PASTED_REPORT_BOUNDARY_RE _PASTED_REPORT_SIGNAL_RE _PASTED_TABLE_LINE_RE _PROMPT_LIST_ITEM_RE _PredictiveHandoff _QUESTION_ONLY_ACTION_VERB_RE
-_QUESTION_ONLY_OPENER_RE _QUESTION_ONLY_TR_CLITIC_RE _RAF_RE _RASTER_MEDIA_EXTS _READONLY_HINT_ALLOWLIST_ROUTES _READONLY_HINT_ALLOWLIST_SKILLS
-_READONLY_SLASH_RE _ROUTE_EXPLICIT_SLUGS _ROUTE_HINT_BY_KEY _ROUTE_SLASH_ALIASES _RUST_BRIDGE_RE _RetroAdvisory _SHORT_ACTION_INTENT_RE
-_SHORT_UNATTRIBUTED_BUILD_RE _SKILL_HINTS_RAW _SKILL_HINT_BY_NAME _SKILL_SLASH_ALIASES _SPRITE_NAME_RE _TASKS_BLOCKED_RE _TASKS_NEXT_ROW_RE
-_TASKS_PARTIAL_RE _TASKS_PENDING_RE _TASKS_UNCHECKED_LINE_RE _TRACE_ERROR_MARKER_RE _TRIVIAL_MICRO_EDIT_RE _WEB_ICON_IGNORE_RE _WS_SKIP_DIRS
+_PASTED_REPORT_BOUNDARY_RE _PASTED_REPORT_SIGNAL_RE _PASTED_TABLE_LINE_RE _PROMPT_LIST_ITEM_RE _PredictiveHandoff _PromptIntentFilter
+_QUESTION_ONLY_ACTION_VERB_RE _QUESTION_ONLY_OPENER_RE _QUESTION_ONLY_TR_CLITIC_RE _RAF_RE _RASTER_MEDIA_EXTS _READONLY_HINT_ALLOWLIST_ROUTES
+_READONLY_HINT_ALLOWLIST_SKILLS _READONLY_SLASH_RE _ROUTE_EXPLICIT_SLUGS _ROUTE_HINT_BY_KEY _ROUTE_SLASH_ALIASES _RUST_BRIDGE_RE _RetroAdvisory
+_SHORT_ACTION_INTENT_RE _SHORT_UNATTRIBUTED_BUILD_RE _SKILL_HINTS_RAW _SKILL_HINT_BY_NAME _SKILL_SLASH_ALIASES _SPRITE_NAME_RE _TASKS_BLOCKED_RE
+_TASKS_NEXT_ROW_RE _TASKS_PARTIAL_RE _TASKS_PENDING_RE _TASKS_UNCHECKED_LINE_RE _TRACE_ERROR_MARKER_RE _TRIVIAL_MICRO_EDIT_RE _WEB_ICON_IGNORE_RE
+_WS_SKIP_DIRS
 _acknowledge_interrupted_flight _call_recovery_hint _collect_context_domain_and_transcript_hints _collect_invocation_skill_hints
 _commit_retro_advisory_state _detect_transcript_tool_signals _detect_workspace_domain_signals _detect_workspace_recovery_hint
 _effective_compaction_ceiling _estimate_next_job_cost _evaluate_predictive_handoff_advisory _evaluate_retro_advisory
@@ -146,12 +132,14 @@ _FORBIDDEN_DIRECT_FS_ATTRS _FORBIDDEN_DUNDER_NAMES _FORBIDDEN_EXEC_ATTRS _FORBID
 _FORBIDDEN_REEXPORT_ATTRS _FORBIDDEN_REFLECTIVE_ATTRS _FORBIDDEN_SYS_ATTRS _FORBIDDEN_WORKFLOW_MODULES _NON_ALIASABLE_FS_ATTRS
 _NON_ALIASABLE_WORKFLOW_NAMES _PROTECTED_HOST_PRIMITIVES _SAFE_WORKFLOW_BUILTINS _SAFE_WORKFLOW_HOST_CALLABLES _STDLIB_MODULES
 _UNCONDITIONAL_FORBIDDEN_SYS_ATTRS _eval_workflow_const_value _extract_partial_text_and_dynamic""".split()),
+    "post_tool_use": ("_PostToolTracker", "handle_post_tool_use"),
     "stop_gate": tuple("""_ACTIVE_TEST_ASSERT_RE _ANSI_OSC_CTRL_RE _CLOCK_INJECTION_RE _CODE_EXTS_FOR_STALE_NEG _COMMENT_ADDED_LINE_RE
 _INSCOPE_UNTRACKED_CODE_EXTS _ISO_TIMEBOMB_RE _LIVE_CLOCK_CALL_RE _MD_LINK_RE _NEW_FILE_CAPABILITY_SKIP_RE _NON_GIT_MAX_FILE_BYTES
-_NON_GIT_MAX_TOUCHED_FILES _NON_GIT_SCAN_EXTS _NON_GIT_WALK_SKIP_DIRS _NON_NORMAL_STOP_REASONS _PLACEHOLDER_LINK_RE _PY_TEST_DEF_RE _RELAXED_JS_RE
-_RELAXED_PY_CMP_RE _RELAXED_PY_TRUTHY_RE _RELAXED_UNITTEST_RE _SCANNER_EXEMPT_SUFFIXES _STOP_GATE_UI_FINDING_MAX_BYTES
+_NON_GIT_MAX_TOUCHED_FILES _NON_GIT_SCAN_EXTS _NON_GIT_WALK_SKIP_DIRS _NON_NORMAL_STOP_REASONS _PLACEHOLDER_LINK_RE _PY_TEST_DEF_RE
+_RECONCILE_BUDGET_SECONDS _RELAXED_JS_RE
+_RELAXED_PY_CMP_RE _RELAXED_PY_TRUTHY_RE _RELAXED_UNITTEST_RE _SCANNER_EXEMPT_SUFFIXES _STOP_GATE_BUDGET_SECONDS _STOP_GATE_UI_FINDING_MAX_BYTES
 _STOP_GATE_UI_MAX_FINDINGS_PER_FILE _STRICT_JS_EQ_RE _STRICT_PY_EQ_RE _STRICT_READONLY_TOOL_NAMES _STRICT_UNITTEST_EQ_RE _STRING_LIT_RE
-_StopQualityRules _TAUTOLOGY_JS_RE _TAUTOLOGY_PY_RE _TEST_RUNNER_SNIFF_RE _TEST_SKIP_RE _UI_SLOP_EXTENSIONS _UI_SLOP_SCANNER_LOADED
+_STRUCTURED_VALIDATE_EXTS _StopQualityRules _TAUTOLOGY_JS_RE _TAUTOLOGY_PY_RE _TEST_RUNNER_SNIFF_RE _TEST_SKIP_RE _UI_SLOP_EXTENSIONS _UI_SLOP_SCANNER_LOADED
 _UI_SLOP_SCANNER_MOD _UNTRACKED_MAX_BYTES _UNTRACKED_MAX_FILES _audit_stop_strike _authorized_test_modification_text _clear_stop_strikes
 _collect_workspace_diff _collect_workspace_diff_status _collect_workspace_diff_status_ex _committed_untouched_test_paths
 _compute_workspace_excluded_test_paths _conversation_has_recorded_writes _conversation_write_provenance _extract_diff_paths
@@ -175,16 +163,10 @@ def _needs_synthetic_hooks_package() -> bool:
     reg = sys.modules.get("guard.agy_hooks")
     if reg is None or reg.__dict__ is not globals():
         return True
-    init_py = os.path.join(_SCRIPT_DIR_STR, "hooks", "__init__.py")
-    if getattr(sys, "frozen", False) and not os.path.isfile(init_py):
+    if getattr(sys, "frozen", False) and not os.path.isfile(os.path.join(_SCRIPT_DIR_STR, "hooks", "__init__.py")):
         return False
-    guard_mod = sys.modules.get("guard")
-    if guard_mod is not None:
-        guard_paths = getattr(guard_mod, "__path__", None)
-        if guard_paths is not None:
-            if not any(os.path.realpath(str(p)) == _SCRIPT_DIR_STR for p in guard_paths):
-                return True
-    return False
+    guard_paths = getattr(sys.modules.get("guard"), "__path__", None)
+    return guard_paths is not None and not any(os.path.realpath(str(p)) == _SCRIPT_DIR_STR for p in guard_paths)
 
 
 def _ensure_hooks_package() -> tuple[str, object]:
@@ -198,11 +180,7 @@ def _ensure_hooks_package() -> tuple[str, object]:
 
         hooks_dir = os.path.join(_SCRIPT_DIR_STR, "hooks")
         init_py = os.path.join(hooks_dir, "__init__.py")
-        spec = importlib.util.spec_from_file_location(
-            _SYNTHETIC_PKG_NAME,
-            init_py,
-            submodule_search_locations=[hooks_dir],
-        )
+        spec = importlib.util.spec_from_file_location(_SYNTHETIC_PKG_NAME, init_py, submodule_search_locations=[hooks_dir])
         if spec is None or spec.loader is None:
             raise ImportError(f"Cannot load hooks package from {init_py}")
         pkg_mod = importlib.util.module_from_spec(spec)
@@ -246,8 +224,7 @@ def _call_with_facade(pkg_mod: object, fn: object, *args: object, **kwargs: obje
 
 
 def _bind_facade_callable(pkg_mod: object, val: object) -> object:
-    import functools
-    import inspect
+    import functools, inspect
 
     if inspect.isgeneratorfunction(val):
         @functools.wraps(val)
@@ -256,19 +233,16 @@ def _bind_facade_callable(pkg_mod: object, val: object) -> object:
             try:
                 while True:
                     try:
-                        item = _call_with_facade(pkg_mod, next, gen)
+                        yield _call_with_facade(pkg_mod, next, gen)
                     except StopIteration as stop:
                         return stop.value
-                    yield item
             finally:
                 _call_with_facade(pkg_mod, gen.close)
-
         return _bound_gen
 
     @functools.wraps(val)
     def _bound_callable(*args: object, **kwargs: object) -> object:
         return _call_with_facade(pkg_mod, val, *args, **kwargs)
-
     return _bound_callable
 
 
@@ -276,14 +250,13 @@ def __getattr__(name: str) -> object:
     if name in _LAZY_PATH_ATTRS:
         from pathlib import Path as _Path
 
-        val_p: object = _Path if name == "Path" else (_Path(_SCRIPT_DIR_STR) if name == "SCRIPT_DIR" else _Path(_REPO_ROOT_STR))
+        val_p: object = _Path if name == "Path" else _Path(_SCRIPT_DIR_STR if name == "SCRIPT_DIR" else _REPO_ROOT_STR)
         globals()[name] = val_p
         return val_p
     if name in _PATHS_EXPORTS:
         import importlib
 
-        paths_mod = importlib.import_module("guard.paths")
-        val_gp = getattr(paths_mod, name)
+        val_gp = getattr(importlib.import_module("guard.paths"), name)
         globals()[name] = val_gp
         return val_gp
     if name == "subprocess":
@@ -306,15 +279,11 @@ def __getattr__(name: str) -> object:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     pkg_prefix, pkg_mod, mod_obj = _load_submodule(submod)
     val = getattr(mod_obj, name)
-    if pkg_prefix != "guard.hooks" and callable(val) and not isinstance(val, type):
-        return _bind_facade_callable(pkg_mod, val)
-    return val
+    return _bind_facade_callable(pkg_mod, val) if (pkg_prefix != "guard.hooks" and callable(val) and not isinstance(val, type)) else val
 
 
 def __dir__() -> list[str]:
-    return sorted(
-        set(globals().keys()) | set(_SYMBOL_TO_SUBMODULE.keys()) | _LAZY_STDLIB_ATTRS | _LAZY_PATH_ATTRS | _PATHS_EXPORTS
-    )
+    return sorted(set(globals()) | set(_SYMBOL_TO_SUBMODULE) | _LAZY_STDLIB_ATTRS | _LAZY_PATH_ATTRS | _PATHS_EXPORTS)
 
 
 def _is_pre_tool_use_event(event: str) -> bool:
@@ -335,11 +304,7 @@ def _resolve_handler(name: str) -> object:
 def _is_fast_pre_invocation_noop(payload: dict[str, object]) -> bool:
     if not isinstance(payload, dict):
         return False
-    inv_raw = (
-        payload.get("invocationNum")
-        if payload.get("invocationNum") is not None
-        else payload.get("invocation_num")
-    )
+    inv_raw = payload.get("invocationNum") if payload.get("invocationNum") is not None else payload.get("invocation_num")
     if inv_raw is None or isinstance(inv_raw, bool):
         return False
     try:
@@ -358,11 +323,11 @@ def _is_fast_pre_invocation_noop(payload: dict[str, object]) -> bool:
     if os.path.basename(tx_path) == "transcript.jsonl":
         sib = os.path.join(os.path.dirname(tx_path), "transcript_full.jsonl")
         try:
-            st_f = os.lstat(sib)
-            if not stat.S_ISLNK(st_f.st_mode) and stat.S_ISREG(st_f.st_mode) and st_f.st_size > 0:
+            sf = os.lstat(sib)
+            if not stat.S_ISLNK(sf.st_mode) and stat.S_ISREG(sf.st_mode) and sf.st_size > 0:
                 try:
-                    st_c = os.lstat(tx_path)
-                    if st_f.st_size >= st_c.st_size and st_f.st_mtime >= st_c.st_mtime:
+                    sc = os.lstat(tx_path)
+                    if sf.st_size >= sc.st_size and sf.st_mtime >= sc.st_mtime:
                         tx_path = sib
                 except OSError:
                     tx_path = sib
@@ -370,40 +335,31 @@ def _is_fast_pre_invocation_noop(payload: dict[str, object]) -> bool:
             pass
     try:
         lst = os.lstat(tx_path)
-        if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+        if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode) or not (0 < lst.st_size <= 2 * 1024 * 1024):
             return False
-        st_size = lst.st_size
-        if st_size <= 0 or st_size > 2 * 1024 * 1024:
-            return False
-        read_sz = min(st_size, 65536)
+        st_size, read_sz = lst.st_size, min(lst.st_size, 65536)
         with open(tx_path, "rb") as fh:
             if st_size > read_sz:
                 fh.seek(st_size - read_sz)
             tail = fh.read(read_sz)
     except OSError:
         return False
-    cut = -1
-    for m_turn in re.finditer(rb'"(?:type|source)"\s*:\s*"(?:USER_INPUT|USER_EXPLICIT)"', tail, re.IGNORECASE):
-        cut = m_turn.start()
+    cut = max((m.start() for m in re.finditer(rb'"(?:type|source)"\s*:\s*"(?:USER_INPUT|USER_EXPLICIT)"', tail, re.I)), default=-1)
     if st_size > read_sz and cut < 0:
-        if b"\n" not in tail.rstrip(b"\r\n"):
-            return False
-        if not re.search(rb'"type"\s*:\s*"(?:PLANNER_RESPONSE|TOOL_|ASSISTANT|SYSTEM|CHECKPOINT)', tail, re.IGNORECASE):
+        if b"\n" not in tail.rstrip(b"\r\n") or not re.search(rb'"type"\s*:\s*"(?:PLANNER_RESPONSE|TOOL_|ASSISTANT|SYSTEM|CHECKPOINT)', tail, re.I):
             return False
     if cut >= 0:
-        after_user = tail[cut:].split(b"\n", 1)
-        if len(after_user) < 2 or not after_user[1].strip():
+        after_u = tail[cut:].split(b"\n", 1)
+        if len(after_u) < 2 or not after_u[1].strip():
             return False
-    slice_low = (tail[cut:] if cut >= 0 else tail).lower()
-    if any(tok in slice_low for tok in (b"error", b"fail", b"traceback", b"\\u")):
+    sl = (tail[cut:] if cut >= 0 else tail).lower()
+    if any(t in sl for t in (b"error", b"fail", b"traceback", b"\\u")) or re.search(rb"command\s+exited\s+with\s+code\s+[1-9]", sl):
         return False
-    if re.search(rb"command\s+exited\s+with\s+code\s+[1-9]", slice_low):
-        return False
-    ck_pos = max((m.start() for m in re.finditer(rb'"type"\s*:\s*"CHECKPOINT"', tail, re.IGNORECASE)), default=-1)
+    ck_pos = max((m.start() for m in re.finditer(rb'"type"\s*:\s*"CHECKPOINT"', tail, re.I)), default=-1)
     post_ck = tail[ck_pos:] if ck_pos >= 0 else tail
     lines = post_ck.splitlines()[1:] if (st_size > read_sz and ck_pos < 0) else post_ck.splitlines()
-    p_model = next((pv.strip().lower() for pk in ("modelName", "model_name", "model")
-                    if isinstance((pv := payload.get(pk)), str) and pv.strip() and pv.strip().lower() != "auto"), "")
+    p_mod = next((pv.strip().lower() for pk in ("modelName", "model_name", "model")
+                  if isinstance((pv := payload.get(pk)), str) and pv.strip() and pv.strip().lower() != "auto"), "")
     saw_tok = False
     for raw_ln in reversed(lines):
         if b"planner_response" not in raw_ln.lower():
@@ -436,8 +392,8 @@ def _is_fast_pre_invocation_noop(payload: dict[str, object]) -> bool:
         tk = _tok(("cache_creation_input_tokens", "cacheCreationTokens"))
         if (tot := (max(ti, tc) + tk) if inc else (ti + tc + tk)) > 0:
             saw_tok = True
-            m_use = p_model or str(ent.get("model") or ent.get("modelName") or ent.get("model_name") or "").strip().lower()
-            if tot >= (340_000 if (re.search(r"\bgemini[- _]?[34]\b", m_use) and "placeholder" not in m_use) else 90_000):
+            mu = p_mod or str(ent.get("model") or ent.get("modelName") or ent.get("model_name") or "").strip().lower()
+            if tot >= (340_000 if (re.search(r"\bgemini[- _]?[34]\b", mu) and "placeholder" not in mu) else 90_000):
                 return False
             break
     return not (not saw_tok and ck_pos < 0 and b"planner_response" in post_ck.lower())
@@ -453,12 +409,33 @@ def dispatch_hook(event: str, payload: dict[str, object]) -> dict[str, object]:
         return _resolve_handler("handle_pre_invocation")(payload)
     if norm in ("pre-tool-use", "pretooluse"):
         return _resolve_handler("handle_pre_tool_use")(payload)
+    if norm in ("post-tool-use", "posttooluse"):
+        return _resolve_handler("handle_post_tool_use")(payload)
     if norm in ("stop",):
         return _resolve_handler("handle_stop")(payload)
     return {}
 
 
 _RAW_HOOK_EVENT_RE = re.compile(r'"hookEventName"\s*:\s*"([^"]+)"')
+_PTU_TAG, _STOP_TAG = "[Harness PreToolUse Gate]", "[Harness Stop Gate]"
+
+
+def _report_stop_err(payload: dict[str, object], exc: Exception) -> None:
+    conv = str(payload.get("conversationId") or payload.get("conversation_id") or "default")[:64]
+    et, em = type(exc).__name__, str(exc)[:200]
+    try:
+        from guard.audit_log import warn as _aw
+
+        _aw("stop.internal_error", conv_id=conv, error_type=et, error=em)
+    except Exception:
+        pass
+    try:
+        from guard.notifier import GuardNotifier, NotificationSeverity
+
+        GuardNotifier().notify(title="Stop Gate Internal Error", message=f"Stop verification failed ({et}): {em}",
+                               severity=NotificationSeverity.WARNING, key=f"stop_err:{conv}:{et}", record_audit=False)
+    except Exception:
+        pass
 
 
 def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
@@ -468,27 +445,16 @@ def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
     else:
         import argparse
 
-        parser = argparse.ArgumentParser(
-            prog="agy_hooks.py",
-            description="Native Antigravity 2.0 lifecycle hooks for Plumbwork.",
-        )
-        parser.add_argument(
-            "event",
-            nargs="?",
-            default="",
-            help="Hook event: pre-invocation, pre-tool-use, or stop.",
-        )
-        arg_event = parser.parse_args(raw_argv).event
+        p = argparse.ArgumentParser(prog="agy_hooks.py", description="Native Antigravity 2.0 lifecycle hooks for Plumbwork.")
+        p.add_argument("event", nargs="?", default="", help="Hook event: pre-invocation, pre-tool-use, post-tool-use, or stop.")
+        arg_event = p.parse_args(raw_argv).event
 
     stdin_invalid, raw = False, ""
     try:
         raw = sys.stdin.read().strip()
-        if not raw:
-            stdin_invalid, payload = True, {}
-        else:
-            parsed_stdin = json.loads(raw)
-            stdin_invalid = not isinstance(parsed_stdin, dict)
-            payload = parsed_stdin if isinstance(parsed_stdin, dict) else {}
+        parsed = json.loads(raw) if raw else None
+        stdin_invalid = not isinstance(parsed, dict)
+        payload: dict[str, object] = parsed if isinstance(parsed, dict) else {}
     except Exception:
         stdin_invalid, payload = True, {}
 
@@ -498,57 +464,41 @@ def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
         if m_ev and _is_stop_event(m_ev.group(1)):
             event = m_ev.group(1).strip()
 
+    bad_stdin = "Empty, malformed, or non-object JSON payload on stdin (failing closed)."
     if stdin_invalid and (_is_pre_tool_use_event(event) or not event):
-        response: dict[str, object] = {
-            "decision": "deny",
-            "reason": (
-                "[Harness PreToolUse Gate] Empty, malformed, or non-object JSON payload "
-                "on stdin (failing closed)."
-            ),
-        }
+        response: dict[str, object] = {"decision": "deny", "reason": f"{_PTU_TAG} {bad_stdin}"}
     elif stdin_invalid and _is_stop_event(event):
-        sys.stderr.write("[Harness Stop Gate] Malformed, empty, or non-object JSON payload on stdin.\n")
-        response = {
-            "decision": "continue",
-            "reason": (
-                "[Harness Stop Gate] Empty, malformed, or non-object JSON payload "
-                "on stdin (failing closed)."
-            ),
-        }
+        sys.stderr.write(f"{_STOP_TAG} Malformed, empty, or non-object JSON payload on stdin.\n")
+        response = {"decision": "continue", "reason": f"{_STOP_TAG} {bad_stdin}"}
+    elif stdin_invalid and event.strip().lower().replace("_", "-") in ("post-tool-use", "posttooluse"):
+        sys.stderr.write("[Harness PostToolUse] Malformed JSON on stdin.\n")
+        response = {}
     else:
         try:
             response = globals()["dispatch_hook"](event, payload)
         except Exception as exc:
             if _is_pre_tool_use_event(event) or not event:
-                sys.stderr.write(
-                    f"[Harness PreToolUse Gate] Unhandled internal error ({type(exc).__name__}): {exc}\n"
-                )
-                response = {
-                    "decision": "deny",
-                    "reason": "[Harness PreToolUse Gate] Internal hook error (failing closed).",
-                }
+                sys.stderr.write(f"{_PTU_TAG} Unhandled internal error ({type(exc).__name__}): {exc}\n")
+                response = {"decision": "deny", "reason": f"{_PTU_TAG} Internal hook error (failing closed)."}
             elif _is_stop_event(event):
-                sys.stderr.write(
-                    f"[Harness Stop Gate] Unhandled internal error ({type(exc).__name__}): {exc}\n"
-                )
+                sys.stderr.write(f"{_STOP_TAG} Unhandled internal error ({type(exc).__name__}): {exc}\n")
+                _report_stop_err(payload, exc)
                 try:
-                    exec_num = int(payload.get("executionNum") or payload.get("execution_num") or 0)
+                    raw_en = payload["executionNum"] if "executionNum" in payload else payload.get("execution_num")
+                    exec_num = 0 if (raw_en is None or isinstance(raw_en, bool)) else int(raw_en)
                 except (TypeError, ValueError):
                     exec_num = 0
                 if isinstance(exc, _HookBootstrapError) and exec_num < 2:
-                    response = {
-                        "decision": "continue",
-                        "reason": (
-                            f"[Harness Stop Gate] Failed to load Stop gate submodule ({exc}) "
-                            "— failing closed."
-                        ),
-                    }
+                    response = {"decision": "continue", "reason": f"{_STOP_TAG} Failed to load Stop gate submodule ({exc}) — failing closed."}
+                elif exec_num < 1:
+                    err_txt = re.sub(r"[\r\n\x00-\x1f]+", " ", f"{type(exc).__name__}: {exc}").strip()[:200]
+                    msg = (f"{_STOP_TAG} Unexpected internal error ({err_txt}) — Stop verification could not complete. "
+                           "Inform the operator explicitly and verify workspace checks manually.")
+                    response = {"decision": "continue", "reason": msg}
                 else:
                     response = {}
             else:
-                sys.stderr.write(
-                    f"[Harness Hook] Unhandled internal error in `{event}` ({type(exc).__name__}): {exc}\n"
-                )
+                sys.stderr.write(f"[Harness Hook] Unhandled internal error in `{event}` ({type(exc).__name__}): {exc}\n")
                 response = {}
 
     sys.stdout.write(json.dumps(response) + "\n")
@@ -556,37 +506,19 @@ def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
     return 0
 
 
-__all__ = tuple(
-    sorted(
-        k
-        for k in (
-            set(globals()) | set(_SYMBOL_TO_SUBMODULE) | _LAZY_STDLIB_ATTRS | _LAZY_PATH_ATTRS | _PATHS_EXPORTS
-        )
-        if not k.startswith("_")
-    )
-)
+__all__ = tuple(k for k in __dir__() if not k.startswith("_"))
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception as exc:
-        fallback_event = sys.argv[1] if len(sys.argv) > 1 else ""
-        if _is_pre_tool_use_event(fallback_event) or not fallback_event:
-            fb_resp = {
-                "decision": "deny",
-                "reason": "[Harness PreToolUse Gate] Internal hook error (failing closed).",
-            }
-            sys.stdout.write(json.dumps(fb_resp) + "\n")
-        elif _is_stop_event(fallback_event):
-            sys.stderr.write(f"[Harness Stop Gate] Fatal fallback error ({type(exc).__name__}): {exc}\n")
-            fb_stop = {
-                "decision": "continue",
-                "reason": (
-                    "[Harness Stop Gate] Internal hook error during Stop verification "
-                    "(failing closed)."
-                ),
-            }
-            sys.stdout.write(json.dumps(fb_stop) + "\n")
+        fb_ev = sys.argv[1] if len(sys.argv) > 1 else ""
+        if _is_pre_tool_use_event(fb_ev) or not fb_ev:
+            sys.stdout.write(json.dumps({"decision": "deny", "reason": f"{_PTU_TAG} Internal hook error (failing closed)."}) + "\n")
+        elif _is_stop_event(fb_ev):
+            sys.stderr.write(f"{_STOP_TAG} Fatal fallback error ({type(exc).__name__}): {exc}\n")
+            fb_msg = f"{_STOP_TAG} Internal hook error during Stop verification (failing closed)."
+            sys.stdout.write(json.dumps({"decision": "continue", "reason": fb_msg}) + "\n")
         else:
             sys.stdout.write("{}\n")
         sys.stdout.flush()

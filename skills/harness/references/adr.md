@@ -5,7 +5,7 @@ Capture architectural decisions as they happen during coding sessions. Instead o
 ## When to Activate
 
 - User explicitly invokes `/adr`, or says "let's record this decision", "record adr", or "ADR this"
-- Tier 3 architectural decisions (`>8` files, database selection, schema redesigns, protocol changes, or authentication model shifts per `GEMINI.md` §3)
+- Tier 3 architectural decisions (`>8` non-boilerplate files excluding `game_content_only`/`greenfield_boilerplate`, database selection, structural schema redesigns, or authentication/cross-system protocol overhauls per `GEMINI.md` §3; localized `<=8`-file SQL/schema/auth/protocol edits remain Tier 2)
 - User chooses between significant alternatives (framework, library, pattern, database, API design)
 - User says "we decided to..." or "the reason we're doing X instead of Y is..."
 - User asks "why did we choose X?" (read existing ADRs)
@@ -183,6 +183,6 @@ proposed → accepted → [deprecated | superseded by ADR-NNNN]
 
 ## Integration with Other Skills and Subagents
 
-- **`harness` & `deep-grill` (Tier 3 Planning)**: when a Tier 3 architectural change (`>8 files`, schema, authentication, or cross-system protocol shift) is planned, record the decision in `docs/adr/` alongside `implementation_plan.md`.
+- **`harness` & `deep-grill` (Tier 3 Planning)**: when a Tier 3 architectural change (`>8` non-boilerplate files, structural schema redesign, or authentication/cross-system protocol overhaul; excluding plain greenfield boilerplate and pure game content batches) is planned, record the decision in `docs/adr/` alongside `implementation_plan.md`.
 - **`spec-consistency-auditor`**: verifies that newly proposed specifications and architectural changes conform to accepted ADRs or explicitly supersede them.
 - **`retro` (`~/.gemini/config/skills/retro/SKILL.md`)**: inspects `Proposed By`, `Approved By`, and `Authority` across `docs/adr/` and opt-in `DECISIONS.md` to separate reversed `Model Recommendation` calibration patterns from intentional `User Constraint` pivots.

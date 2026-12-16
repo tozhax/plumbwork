@@ -7,8 +7,8 @@ every 72 hours (3 days), the tracked community skill repositories.
 Hook mode (no arguments): reads the hook payload (JSON) on stdin and writes a JSON
 response on stdout. Triggered once per session on `SessionStart` (and backward-compatible
 with legacy `PreInvocation` payloads, inspecting 0-based `invocationNum == 0` while tolerating `1`). A
-change set is surfaced as ONE short operator notice: once per conversation when the
-payload carries a conversation or session id, otherwise at most once per cooldown window.
+change set is surfaced as ONE short operator notice strictly once per change signature
+(both desktop notification and plain `systemMessage`) until `--ack` or a new change signature appears.
 The notice is addressed to the human operator and never asks the agent to do anything.
 
 Operator commands:
@@ -35,13 +35,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
-
-try:
-    import fcntl
-except ImportError:
-    fcntl = None  # type: ignore[assignment]
 
 WATCHER_VERSION = "1.4"
 USER_AGENT = f"UpstreamAuditor-Watchdog/{WATCHER_VERSION}"
@@ -96,11 +91,8 @@ _ensure_runtime_sys_path()
 # The host kills the hook after 15 s; the whole repository check must finish well before that.
 NETWORK_DEADLINE_SECONDS = 6.0
 REQUEST_TIMEOUT_SECONDS = 2.5
+STATE_LOCK_TIMEOUT_SECONDS = 2.0
 MAX_NETWORK_WORKERS = 10
-NOTICE_COOLDOWN_HOURS = 12          # used only when the payload carries no session id
-# Even with session ids, the same notice is not repeated sooner than this (guards against an id
-# that turns out to change on every turn).
-SESSION_MIN_INTERVAL_MINUTES = 60
 MAX_SESSIONS_PER_SIGNATURE = 20
 MAX_NOTICE_SIGNATURES = 20
 MAX_NOTICE_CHARS = 700
@@ -150,6 +142,7 @@ def get_builtin_skills_list():
         return []
 
 
+from guard.paths import file_lock as _guard_file_lock
 from guard.upstream import (
     BUILTIN_CHECKSUM_RE as _BUILTIN_CHECKSUM_RE,
     KNOWN_BUILTIN_SKILLS,
@@ -341,53 +334,43 @@ _STATE_LOCK_LOCAL = threading.local()
 
 
 @contextlib.contextmanager
-def _state_file_lock():
-    """Reentrant advisory lock around STATE_FILE using POSIX flock when available."""
-    if fcntl is None:
-        yield
-        return
+def _state_file_lock(timeout_seconds=None):
+    """Reentrant bounded advisory lock around STATE_FILE delegating to `guard.paths.file_lock`, yielding acquisition status."""
+    timeout = STATE_LOCK_TIMEOUT_SECONDS if timeout_seconds is None else max(0.0, float(timeout_seconds))
     depth = getattr(_STATE_LOCK_LOCAL, "depth", 0)
     if depth > 0:
         _STATE_LOCK_LOCAL.depth = depth + 1
         try:
-            yield
+            yield True
         finally:
             _STATE_LOCK_LOCAL.depth = depth
         return
-    lock_path = STATE_FILE + ".lock"
-    fd = None
+    stack = contextlib.ExitStack()
     try:
-        os.makedirs(os.path.dirname(os.path.abspath(lock_path)), exist_ok=True)
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        stack.enter_context(_guard_file_lock(Path(STATE_FILE), timeout=timeout))
+    except TimeoutError:
+        stack.close()
+        print(f"[WARN] upstream_watcher state lock timed out after {timeout:.2f}s ({STATE_FILE}.lock)", file=sys.stderr)
+        yield False
+        return
     except OSError as exc:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            fd = None
+        stack.close()
         print(f"[WARN] upstream_watcher state lock unavailable ({type(exc).__name__}): {exc}", file=sys.stderr)
-        yield
+        yield False
         return
     _STATE_LOCK_LOCAL.depth = 1
     try:
-        yield
+        yield True
     finally:
         _STATE_LOCK_LOCAL.depth = 0
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        stack.close()
 
 
 def save_state(state: dict) -> bool:
     try:
-        with _state_file_lock():
+        with _state_file_lock() as acquired:
+            if not acquired:
+                return False
             atomic_write_json(STATE_FILE, state)
         return True
     except Exception as exc:
@@ -824,13 +807,8 @@ def _fetch_all(tracked: dict, deadline_seconds: float) -> dict:
     return results
 
 
-def check_tracked_skills(state: dict, now=None) -> bool:
-    """
-    Checks the tracked repositories when the 72 h interval (2 h after a failure) has elapsed.
-    Findings are kept in state["pending_repo_updates"] until the ledger's recorded commit changes.
-    Returns True when a check was attempted.
-    """
-    now = now or _now()
+def _prepare_tracked_skills_check(state: dict, now: datetime):
+    """Returns due tracked_repositories dict and marks the attempt in `state` before network I/O, or None if not due."""
     try:
         failed = bool(state.get("last_audit_failed", False))
         interval_hours = float(state.get("skills_audit_retry_hours", 2) if failed
@@ -839,49 +817,102 @@ def check_tracked_skills(state: dict, now=None) -> bool:
         interval_hours = 72.0
     last_dt = _parse_time(state.get("last_skills_audit_timestamp"))
     if last_dt is not None and (now - last_dt).total_seconds() < interval_hours * 3600:
-        return False
+        return None
 
     raw_tracked = state.get("tracked_repositories")
     tracked = {
-        k: v
+        k: dict(v)
         for k, v in (raw_tracked.items() if isinstance(raw_tracked, dict) else ())
         if isinstance(v, dict)
     }
     if not tracked:
-        return False
+        return None
 
-    # Record the attempt BEFORE any network I/O: if the host kills this hook, the next turn
-    # must not retry immediately. It counts as a failed attempt until results are in.
+    # Record the attempt BEFORE any network I/O: if the host kills this hook or another session
+    # starts concurrently, the next turn sees the fresh timestamp and does not stampede the network.
     state["last_skills_audit_timestamp"] = now.isoformat()
     state["last_audit_failed"] = True
-    if not save_state(state):
-        return False  # without a persisted timestamp every turn would hit the network
+    return tracked
 
-    results = _fetch_all(tracked, NETWORK_DEADLINE_SECONDS)
 
+def _apply_tracked_skills_results(state: dict, fetched_tracked: dict, results: dict, now: datetime) -> None:
+    """Merges out-of-lock fetch results into `state` while respecting any concurrent tracked_repositories updates."""
+    raw_cur_tracked = state.get("tracked_repositories")
+    cur_tracked = (
+        {k: v for k, v in raw_cur_tracked.items() if isinstance(v, dict)}
+        if isinstance(raw_cur_tracked, dict)
+        else fetched_tracked
+    )
     pending = state.get("pending_repo_updates")
     pending = dict(pending) if isinstance(pending, dict) else {}
     successes = 0
-    for name, info in tracked.items():
+    for name, info in fetched_tracked.items():
         remote = results.get(name)
         if not remote:
             continue  # failed or timed out: keep any earlier finding for this repository
         successes += 1
-        recorded = str(info.get("last_synced_commit", "")).strip()
+        cur_info = cur_tracked.get(name)
+        if not isinstance(cur_info, dict):
+            pending.pop(name, None)
+            continue
+        recorded = str(cur_info.get("last_synced_commit", "")).strip()
         if recorded and not _sha_matches(recorded, remote):
             pending[name] = {"recorded": recorded, "remote": remote}
         else:
             pending.pop(name, None)
     for name in list(pending):
-        if name not in tracked:
+        if name not in cur_tracked:
             pending.pop(name, None)
     state["pending_repo_updates"] = pending
     # Any failed repository triggers the short retry interval (partial failures are failures).
-    failed_any = successes < len(tracked)
+    failed_any = successes < len(fetched_tracked)
     state["last_audit_failed"] = failed_any
     if not failed_any:
         state["last_checked_iso"] = now.isoformat()
-    return save_state(state)
+
+
+def check_tracked_skills(state: dict, now=None) -> bool:
+    """
+    Checks the tracked repositories when the 72 h interval (2 h after a failure) has elapsed.
+    Network fetches execute strictly outside `_state_file_lock()` using a Lock-1 / Fetch / Lock-2
+    pattern so concurrent sessions never stall on flock. Findings are kept in
+    state["pending_repo_updates"] until the ledger's recorded commit changes.
+    Returns True when a check was attempted and persisted.
+    """
+    now = now or _now()
+    with _state_file_lock() as acquired:
+        if not acquired:
+            return False
+        tracked = _prepare_tracked_skills_check(state, now)
+        if tracked is None:
+            return False
+        if not save_state(state):
+            return False  # without a persisted timestamp every turn would hit the network
+
+    # Network I/O executes completely unlocked (ADR-0029 F-11).
+    results = _fetch_all(tracked, NETWORK_DEADLINE_SECONDS)
+
+    with _state_file_lock() as acquired:
+        if not acquired:
+            return False
+        target_state = state
+        if os.path.islink(STATE_FILE):
+            print(f"[WARN] upstream_watcher refusing symlink STATE_FILE: {STATE_FILE}", file=sys.stderr)
+            return False
+        if os.path.exists(STATE_FILE):
+            disk_state, load_desc = load_state(write=True)
+            if disk_state is None:
+                print(
+                    f"[WARN] upstream_watcher refusing to clobber unreadable state ({load_desc})",
+                    file=sys.stderr,
+                )
+                return False
+            target_state = disk_state
+        _apply_tracked_skills_results(target_state, tracked, results, now)
+        if target_state is not state:
+            state.clear()
+            state.update(target_state)
+        return save_state(state)
 
 
 # ----------------------------------------------------------------------
@@ -1087,21 +1118,12 @@ def session_key(payload: dict) -> str:
 
 
 def should_notice(state: dict, signature: str, session: str, now: datetime):
-    """Returns (inject, first_time_seen) for this signature in this session."""
+    """Returns (inject, first_time_seen) strictly once per change signature until --ack or a new signature (ADR-0029 A4)."""
     log = state.get("notice_log")
     entry = log.get(signature) if isinstance(log, dict) else None
     if not isinstance(entry, dict):
         return True, True
-    last = _parse_time(entry.get("last_injected"))
-    if session:
-        if session in (entry.get("sessions") or []):
-            return False, False
-        window = timedelta(minutes=SESSION_MIN_INTERVAL_MINUTES)
-    else:
-        window = timedelta(hours=NOTICE_COOLDOWN_HOURS)
-    if last is not None and now - last < window:
-        return False, False
-    return True, False
+    return False, False
 
 
 def record_notice(state: dict, signature: str, session: str, now: datetime) -> None:
@@ -1185,6 +1207,60 @@ def _payload_model(payload: dict) -> str:
     return _clean_concrete_model(_raw_payload_model(payload))
 
 
+def _update_last_seen_model(state: dict, payload: dict) -> bool:
+    raw_payload_model = _raw_payload_model(payload)
+    payload_model = _payload_model(payload)
+    dirty = False
+    if is_placeholder_model(state.get("last_seen_model")) or (
+        is_placeholder_model(raw_payload_model) and state.get("last_seen_model")
+    ):
+        state["last_seen_model"] = ""
+        dirty = True
+    if payload_model and state.get("last_seen_model") != payload_model:
+        state["last_seen_model"] = payload_model  # lets `--ack` record the model without a payload
+        dirty = True
+    return dirty
+
+
+def _evaluate_and_record_notice(state: dict, payload: dict, dirty: bool):
+    """Evaluates active findings, persists state under the held lock, and returns (active, inject, first_time)."""
+    raw_pending = state.get("pending_repo_updates")
+    if isinstance(raw_pending, dict):
+        cleaned_pending = {}
+        for repo_name, pend_entry in raw_pending.items():
+            if not isinstance(pend_entry, dict):
+                dirty = True
+                continue
+            rec_tag = str(pend_entry.get("recorded", "")).strip()
+            rem_tag = str(pend_entry.get("remote", "")).strip()
+            if not _valid_tag_or_ref(rec_tag) or not _valid_tag_or_ref(rem_tag):
+                dirty = True
+                continue
+            cleaned_pending[repo_name] = pend_entry
+        if len(cleaned_pending) != len(raw_pending):
+            state["pending_repo_updates"] = cleaned_pending
+
+    raw_payload_model = _raw_payload_model(payload)
+    payload_model = _payload_model(payload)
+    shipped_seed, _ = load_shipped_seed()
+    active = unacknowledged(
+        state,
+        collect_reasons(state, payload_model, raw_payload_model=raw_payload_model, seed=shipped_seed),
+    )
+    now = _now()
+    inject, first_time = (False, False)
+    if active:
+        signature = reasons_signature(active)
+        session = session_key(payload)
+        inject, first_time = should_notice(state, signature, session, now)
+        if inject:
+            record_notice(state, signature, session, now)
+            dirty = True
+    if dirty and not save_state(state):
+        return [], False, False  # never inject a notice that could not be remembered (it would repeat every turn)
+    return active, inject, first_time
+
+
 def run_hook(payload: dict) -> dict:
     """SessionStart hook (backward-compatible with legacy 0-based PreInvocation invocationNum == 0, tolerating 1): returns JSON for the host."""
     if not isinstance(payload, dict):
@@ -1208,60 +1284,45 @@ def run_hook(payload: dict) -> dict:
         if invocation_num not in (0, 1):
             return {}
 
-    with _state_file_lock():
+    due_tracked = None
+    fetch_now = _now()
+    active = []
+    inject, first_time = (False, False)
+
+    # Lock-1: load state, claim any due periodic repository check, and handle the common no-network path.
+    with _state_file_lock() as acquired:
+        if not acquired:
+            return {}
         state, state_msg = load_state(write=True)
         if state is None:
             print(f"[WARN] upstream_watcher state unavailable ({state_msg})", file=sys.stderr)
             return {}
+        dirty = _update_last_seen_model(state, payload)
+        due_tracked = _prepare_tracked_skills_check(state, fetch_now)
+        if due_tracked is not None:
+            if not save_state(state):
+                # Without a persisted attempt timestamp, skip network I/O and refuse unpersisted notices.
+                return {}
+        else:
+            active, inject, first_time = _evaluate_and_record_notice(state, payload, dirty)
 
-        raw_payload_model = _raw_payload_model(payload)
-        payload_model = _payload_model(payload)
-        dirty = False
-        if is_placeholder_model(state.get("last_seen_model")) or (
-            is_placeholder_model(raw_payload_model) and state.get("last_seen_model")
-        ):
-            state["last_seen_model"] = ""
-            dirty = True
-        if payload_model and state.get("last_seen_model") != payload_model:
-            state["last_seen_model"] = payload_model  # lets `--ack` record the model without a payload
-            dirty = True
+    # Phase 2: Execute remote repository fetches completely outside `_state_file_lock()` (ADR-0029 F-11).
+    if due_tracked is not None:
+        results = _fetch_all(due_tracked, NETWORK_DEADLINE_SECONDS)
+        # Lock-2: reload freshest ledger state, merge fetch results, and evaluate notice.
+        with _state_file_lock() as acquired:
+            if not acquired:
+                return {}
+            state, state_msg = load_state(write=True)
+            if state is None:
+                print(f"[WARN] upstream_watcher state unavailable ({state_msg})", file=sys.stderr)
+                return {}
+            _update_last_seen_model(state, payload)
+            _apply_tracked_skills_results(state, due_tracked, results, fetch_now)
+            active, inject, first_time = _evaluate_and_record_notice(state, payload, dirty=True)
 
-        check_tracked_skills(state)
-
-        raw_pending = state.get("pending_repo_updates")
-        if isinstance(raw_pending, dict):
-            cleaned_pending = {}
-            for repo_name, pend_entry in raw_pending.items():
-                if not isinstance(pend_entry, dict):
-                    dirty = True
-                    continue
-                rec_tag = str(pend_entry.get("recorded", "")).strip()
-                rem_tag = str(pend_entry.get("remote", "")).strip()
-                if not _valid_tag_or_ref(rec_tag) or not _valid_tag_or_ref(rem_tag):
-                    dirty = True
-                    continue
-                cleaned_pending[repo_name] = pend_entry
-            if len(cleaned_pending) != len(raw_pending):
-                state["pending_repo_updates"] = cleaned_pending
-
-        shipped_seed, _ = load_shipped_seed()
-        active = unacknowledged(
-            state,
-            collect_reasons(state, payload_model, raw_payload_model=raw_payload_model, seed=shipped_seed),
-        )
-        now = _now()
-        inject, first_time = (False, False)
-        if active:
-            signature = reasons_signature(active)
-            session = session_key(payload)
-            inject, first_time = should_notice(state, signature, session, now)
-            if inject:
-                record_notice(state, signature, session, now)
-                dirty = True
-        if dirty and not save_state(state):
-            return {}  # never inject a notice that could not be remembered (it would repeat every turn)
-        if not inject:
-            return {}
+    if not inject:
+        return {}
     if first_time:
         spawn_desktop_notification(active)
     return {
@@ -1323,7 +1384,10 @@ def cmd_status(model: str = "") -> int:
 
 
 def cmd_ack(model: str = "") -> int:
-    with _state_file_lock():
+    with _state_file_lock() as acquired:
+        if not acquired:
+            print(f"[ERROR] Upstream ledger lock timed out for {STATE_FILE}", file=sys.stderr)
+            return 1
         state, source = load_state(write=True)
         if state is None:
             print(f"[ERROR] Upstream ledger unavailable: {source}", file=sys.stderr)

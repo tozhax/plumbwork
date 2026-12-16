@@ -783,7 +783,12 @@ class TestDeadlineTimeoutMapping(unittest.TestCase):
             "`~/.gemini/config/DESIGN.md`, `~/.gemini/config/templates/MISTAKES.template.md`, "
             "`~/.gemini/config/agents/meta-auditor.md`, and (`~/.gemini/config/`).\n"
         )
-        for target in ("claude", "cursor", "generic"):
+        expected_agent_paths = {
+            "claude": "`.claude/agents/meta-auditor.md`",
+            "cursor": "`.cursor/agents/meta-auditor.md`",
+            "generic": "`agents/meta-auditor.md`",
+        }
+        for target, expected_agent in expected_agent_paths.items():
             out = ConstitutionalSanitizer.sanitize_for_export(sample, target=target)
             self.assertNotIn("~/.gemini/config", out, f"{target} leaked ~/.gemini/config: {out}")
             for rewritten in (
@@ -791,7 +796,7 @@ class TestDeadlineTimeoutMapping(unittest.TestCase):
                 "`MISTAKES.md`",
                 "`DESIGN.md`",
                 "`templates/MISTAKES.template.md`",
-                "`agents/meta-auditor.md`",
+                expected_agent,
                 "(`.harness/`)",
             ):
                 self.assertIn(rewritten, out, f"{target} dropped rewritten path {rewritten}: {out}")

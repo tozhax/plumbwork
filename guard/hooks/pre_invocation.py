@@ -2279,12 +2279,198 @@ _PASTED_REPORT_SIGNAL_RE = _LazyRegex(
     re.IGNORECASE | re.MULTILINE,
 )
 
-_READONLY_HINT_ALLOWLIST_SKILLS = frozenset({"diagnosing-bugs", "porter"})
+_READONLY_HINT_ALLOWLIST_SKILLS = frozenset({"diagnosing-bugs", "porter", "audit", "retro"})
 _READONLY_HINT_ALLOWLIST_ROUTES = frozenset({
     "route:builtin:antigravity-guide",
     "route:builtin:agy-customizations",
     "route:subagent:doc-research",
 })
+
+
+class _PromptIntentFilter:
+    """
+    Shared bilingual (TR/EN) prompt intent & negation pre-classifier ahead of skill/subagent routing
+    (ADR-0029 / F-08). Separates negative imperatives, no-edit/read-only scope constraints, and
+    explicit no-subagent directives from positive clauses before regex hint matching.
+    """
+
+    CLAUSE_SPLIT_RE = _LazyRegex(r"(?:[.!?]+(?=\s|$)|[;\n]+)")
+    CONJ_NEG_SPLIT_RE = _LazyRegex(
+        r"(?:\s+\b(?:and|but|ve|ama|fakat|ancak)\s+|,\s+)(?=(?:do\s+not|don'?t|never|avoid|skip|hiçbir|hicbir|sakın|sakin|no\s+(?:code\s+)?(?:edits?|changes?|modifications?|writes?|sub-?agents?))\b)",
+        re.IGNORECASE,
+    )
+    WITHOUT_TAIL_RE = _LazyRegex(
+        r"\s+\bwithout\s+(?:changing|modifying|editing|altering|breaking|touching|calling|invoking|using|porting|rewriting)\b.*$",
+        re.IGNORECASE,
+    )
+    SHORT_EXPLICIT_AUDIT_RE = _LazyRegex(
+        r"^\s*(?:audit\s+this|full\s+audit|security\s+audit|consistency\s+audit|boundary\s+audit|spec\s+gap\s+audit)\s*[.!?]?\s*$",
+        re.IGNORECASE,
+    )
+    FORBID_SUBAGENTS_RE = _LazyRegex(
+        r"(?:"
+        r"\b(?:hiçbir|hicbir|herhangi\s+bir)?\s*(?:alt\s+ajan\w*|sub-?agent\w*)\s+"
+        r"(?:çağırma\w*|cagirma\w*|kullanma\w*|başlatma\w*|baslatma\w*|çalıştırma\w*|calistirma\w*|tetikleme\w*|yok\b)|"
+        r"\b(?:hiçbir|hicbir)\s+(?:alt\s+ajan\w*|sub-?agent\w*)\s+"
+        r"(?:çağır\w*|cagir\w*|kullan\w*|başlat\w*|baslat\w*|çalıştır\w*|calistir\w*)|"
+        r"\balt\s+ajan\w*\s+olmadan\b|"
+        r"\b(?:do\s+not|don'?t|never|no|without)\s+"
+        r"(?:call(?:ing)?|invoke|invoking|use|using|spawn(?:ing)?|dispatch(?:ing)?|launch(?:ing)?|run(?:ning)?)\s+"
+        r"(?:any\s+)?(?:sub-?agents?|agents?)\b|"
+        r"\bno\s+sub-?agents?\b"
+        r")",
+        re.IGNORECASE,
+    )
+    NO_EDITS_RE = _LazyRegex(
+        r"(?:"
+        r"\b(?:hiçbir|hicbir|herhangi\s+bir)?\s*dosya(?:ya|lara|ları|lari)?\s+dokunma(?:y[ıi]n(?:[ıi]z)?|yal[ıi]m)?\b|"
+        r"\b(?:hiçbir|hicbir|sakın|sakin)\s+(?:kod\w*|dosya\w*|kaynak\s+kod\w*)\s+"
+        r"(?:değiştirme|degistirme|düzenleme|duzenleme|yazma|ekleme|silme)(?:y[ıi]n(?:[ıi]z)?|yal[ıi]m)?\b|"
+        r"\b(?:kod\w*|dosya\w*|kaynak\s+kod\w*)\s+"
+        r"(?:değiştirme|degistirme|düzenleme|duzenleme|yazma|ekleme|silme)(?:y[ıi]n(?:[ıi]z)?|yal[ıi]m)\b|"
+        r"\b(?:kod\w*|dosya\w*|kaynak\s+kod\w*)\s+"
+        r"(?:değiştirme|degistirme|düzenleme|duzenleme|yazma|ekleme|silme)\s*(?:lütfen|lutfen)?(?=$|[.!?;,\n])|"
+        r"\b(?:uygulama(?:ya)?|kodlama(?:ya)?|implementasyon(?:a)?)\s+(?:başlama|baslama|geçme|gecme)(?:y[ıi]n(?:[ıi]z)?|yal[ıi]m)?\b|"
+        r"\b(?:değişiklik|degisiklik|düzenleme|duzenleme)\s+(?:yapma|uygulama)(?:y[ıi]n(?:[ıi]z)?|yal[ıi]m)?\b|"
+        r"\bsalt\s+okunur\b|"
+        r"\b(?:do\s+not|don'?t|never)\s+(?:touch|edit|modify|change|write|alter|create|mutate)\s+"
+        r"(?:any\s+)?(?:files?|code|anything|the\s+repo|workspace)\b|"
+        r"\b(?:do\s+not|don'?t|never)\s+(?:start\s+)?(?:implementing|coding|building|writing\s+code)\b|"
+        r"\b(?:read[- ]?only|no\s+(?:code\s+)?(?:changes|edits|modifications|writes))\b"
+        r")",
+        re.IGNORECASE,
+    )
+    TR_NEG_IMPERATIVE_END_RE = _LazyRegex(
+        r"(?:"
+        r"\b(?:yap|et|ol|taşı|tasi|çevir|cevir|dönüştür|donustur|geçir|gecir|aktar|oluştur|olustur|"
+        r"geliştir|gelistir|kur|yaz|kodla|başla|basla|ekle|sil|kaldır|kaldir|değiştir|degistir|"
+        r"düzenle|duzenle|güncelle|guncelle|düzelt|duzelt|dokun|çağır|cagir|kullan|çalıştır|calistir|"
+        r"başlat|baslat|tetikle|öner|oner|yönlendir|yonlendir|üret|uret|tasarla|parçala|parcala|"
+        r"sadeleştir|sadelestir|hızlandır|hizlandir|yenile|dirilt|sertleştir|sertlestir|arındır|arindir|"
+        r"temizle|yükselt|yukselt|gönder|gonder)(?:ma|me)(?:y[ıi]n(?:[ıi]z)?|yal[ıi]m|yelim)?\b|"
+        r"\b(?:hiçbir|hicbir|sakın|sakin|bunu|değişiklik|degisiklik|yama\w*|kod\w*)\s+uygulama(?:y[ıi]n(?:[ıi]z)?|yal[ıi]m)?\b|"
+        r"\b(?:istemiyorum|istemiyoruz|gerek\s+yok|yapmayalım|yapmayalim|etmeyelim|olmasın|olmasin)\b"
+        r")\s*(?:lütfen|lutfen)?\s*$",
+        re.IGNORECASE,
+    )
+    TR_SAKIN_NEG_RE = _LazyRegex(r"\bsakın\b[^\n.?!]{0,80}\b\w+(?:ma|me)(?:y[ıi]n(?:[ıi]z)?)?\b", re.IGNORECASE)
+    EN_NEG_CLAUSE_RE = _LazyRegex(
+        r"(?:"
+        r"^\s*(?:please\s+)?(?:do\s+not|don'?t|never|refrain\s+from)\b|"
+        r"^\s*(?:please\s+)?(?:avoid|skip|stop)\s+(?:[\w'-]+\s+){0,2}"
+        r"(?:port|migrat|rewrit|convert|build|creat|implement|writ|edit|modif|chang|touch|refactor|"
+        r"optimiz|upgrad|install|deploy|run|invok|call|spawn|us(?:e|ing)\b|start|generat|scaffold|harden|"
+        r"moderniz|remaster|audit|sub-?agents?|agents?)\w*|"
+        r"\b(?:do\s+not|don'?t|never|refrain\s+from)\s+(?:[\w'-]+\s+){0,3}"
+        r"(?:port|migrat|rewrit|convert|build|creat|implement|writ|edit|modif|chang|touch|refactor|"
+        r"optimiz|upgrad|install|deploy|run|invok|call|spawn|us(?:e|ing)\b|start|generat|scaffold|harden|"
+        r"moderniz|remaster|audit)\w*|"
+        r"^\s*no\s+(?:code\s+)?(?:edits?|changes?|modifications?|writes?|refactoring|porting|migration|"
+        r"sub-?agents?|agents?|implementation)\b"
+        r")",
+        re.IGNORECASE,
+    )
+    READONLY_CLAUSE_RE = _LazyRegex(
+        r"(?:"
+        r"\b(?:sadece|yalnızca|yalnizca)\b[^\n.!?;,]{0,80}\b"
+        r"(?:analiz(?:\s+et|\s+yap)?|açıkla\w*|acikla\w*|incele\w*|özetle\w*|ozetle\w*|anlat\w*|"
+        r"değerlendir\w*|degerlendir\w*|oku\w*|raporla\w*|listele\w*|göster\w*|goster\w*|karşılaştır\w*|karsilastir\w*)\b|"
+        r"^\s*(?:lütfen\s+|lutfen\s+)?(?:sadece\s+|yalnızca\s+|yalnizca\s+)?"
+        r"(?:analiz\s+(?:et|yap)|açıkla|acikla|özetle|ozetle|anlat|düz\s+anlat|duz\s+anlat)\b|"
+        r"\b(?:only|just|strictly)\s+(?:explain|analyze|analyse|describe|summarize|review|inspect|read|answer|discuss|clarify|list|compare)\b|"
+        r"^\s*(?:please\s+)?(?:only|just)\s+(?:an?\s+)?(?:analysis|explanation|summary|review|overview)\b"
+        r")",
+        re.IGNORECASE,
+    )
+    EXPLICIT_INVOKE_VERB_RE = _LazyRegex(
+        r"\b(?:run|use|invoke|dispatch|call|launch|spawn|apply|load|çalıştır\w*|calistir\w*|çağır\w*|cagir\w*|kullan\w*|başlat\w*|baslat\w*)\b",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def analyze(cls, scan_text: str, explicit_text: str = "") -> Dict[str, Any]:
+        raw_scan = (scan_text or "").strip()
+        raw_exp = (explicit_text if explicit_text is not None else raw_scan).strip()
+        if not raw_scan and not raw_exp:
+            return {
+                "positive_scan_text": "",
+                "positive_explicit_text": "",
+                "forbid_subagents": False,
+                "no_edits": False,
+                "is_readonly_only": False,
+                "suppress_mutating_hints": False,
+                "suppress_prose_subagent_slugs": False,
+                "is_short_explicit_audit": False,
+                "had_negation": False,
+            }
+
+        forbid_subagents = bool(cls.FORBID_SUBAGENTS_RE.search(raw_scan) or cls.FORBID_SUBAGENTS_RE.search(raw_exp))
+        no_edits = bool(cls.NO_EDITS_RE.search(raw_scan))
+
+        def _is_neg(clause: str) -> bool:
+            return bool(
+                cls.TR_NEG_IMPERATIVE_END_RE.search(clause)
+                or cls.TR_SAKIN_NEG_RE.search(clause)
+                or cls.EN_NEG_CLAUSE_RE.search(clause)
+            )
+
+        def _filter_surface(surface: str) -> Tuple[List[str], List[bool], bool]:
+            pos: List[str] = []
+            ro_flags: List[bool] = []
+            neg_seen = False
+            clauses: List[str] = []
+            for raw_part in cls.CLAUSE_SPLIT_RE.split(surface or ""):
+                part = raw_part.strip()
+                if not part:
+                    continue
+                for sub in cls.CONJ_NEG_SPLIT_RE.split(part):
+                    s = sub.strip()
+                    if not s:
+                        continue
+                    if "," in s:
+                        comma_parts = [cp.strip() for cp in s.split(",") if cp.strip()]
+                        if len(comma_parts) > 1 and any(_is_neg(cp) for cp in comma_parts):
+                            clauses.extend(comma_parts)
+                            continue
+                    clauses.append(s)
+            for clause in clauses:
+                if _is_neg(clause):
+                    neg_seen = True
+                    continue
+                cleaned_c = cls.WITHOUT_TAIL_RE.sub("", clause).strip() or clause
+                pos.append(cleaned_c)
+                is_ro_c = bool(cls.READONLY_CLAUSE_RE.search(cleaned_c)) and not bool(
+                    _QUESTION_ONLY_ACTION_VERB_RE.search(
+                        re.sub(r"\banaliz\s+(?:et|yap)\w*", " ", cleaned_c, flags=re.IGNORECASE)
+                    )
+                )
+                ro_flags.append(is_ro_c)
+            return pos, ro_flags, neg_seen
+
+        pos_scan_list, scan_ro_flags, scan_had_neg = _filter_surface(raw_scan)
+        pos_exp_list, _exp_ro_flags, exp_had_neg = _filter_surface(raw_exp) if raw_exp != raw_scan else (pos_scan_list, scan_ro_flags, scan_had_neg)
+
+        positive_scan_text = ". ".join(pos_scan_list).strip()
+        positive_explicit_text = ". ".join(pos_exp_list).strip()
+        had_negation = scan_had_neg or exp_had_neg
+        all_positive_readonly = bool(pos_scan_list) and all(scan_ro_flags)
+        is_short_explicit_audit = bool(positive_scan_text and cls.SHORT_EXPLICIT_AUDIT_RE.match(positive_scan_text))
+        is_readonly_only = no_edits or all_positive_readonly
+        suppress_mutating_hints = is_readonly_only or (had_negation and not positive_scan_text)
+        suppress_prose_subagent_slugs = forbid_subagents or (
+            is_readonly_only and not bool(cls.EXPLICIT_INVOKE_VERB_RE.search(positive_scan_text))
+        )
+        return {
+            "positive_scan_text": positive_scan_text,
+            "positive_explicit_text": positive_explicit_text,
+            "forbid_subagents": forbid_subagents,
+            "no_edits": no_edits,
+            "is_readonly_only": is_readonly_only,
+            "suppress_mutating_hints": suppress_mutating_hints,
+            "suppress_prose_subagent_slugs": suppress_prose_subagent_slugs,
+            "is_short_explicit_audit": is_short_explicit_audit,
+            "had_negation": had_negation,
+        }
 _SHORT_ACTION_INTENT_RE = _LazyRegex(
     rf"{_PATH_WORD_PRE}(?:"
     r"(?:migration|migrasyon|test|doküman|dokuman|endpoint|servis|özellik|ozellik|middleware|webhook|handler|controller)\s+"
@@ -3682,15 +3868,24 @@ def _collect_invocation_skill_hints(
     explicit_text: Optional[str] = None,
     is_readonly_meta_question: bool = False,
     _turn_cache: Optional[Dict[str, Any]] = None,
+    _intent: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Tuple[str, str, str]], List[Tuple[str, str]]]:
     """Selects bounded skill hints and ecosystem routing directives for `handle_pre_invocation`."""
     if is_short_or_continuation:
         return [], []
     turn_cache = _turn_cache if _turn_cache is not None else {}
     cfg = configured_config_dir()
-    explicit_surface = scan_text if explicit_text is None else explicit_text
-    has_viable_token = has_explicit_cmd or bool(_VIABLE_HINT_TOKEN_RE.search(scan_text))
-    norm_scan = scan_text.replace("İ", "i").replace("ı", "i").casefold()
+    raw_explicit_surface = scan_text if explicit_text is None else explicit_text
+    intent = _intent if _intent is not None else _PromptIntentFilter.analyze(scan_text, raw_explicit_surface)
+    eff_scan_text = intent["positive_scan_text"]
+    explicit_surface = intent["positive_explicit_text"]
+    eff_readonly = bool(is_readonly_meta_question or intent["suppress_mutating_hints"])
+    forbid_subagents = bool(intent["forbid_subagents"])
+    suppress_prose_subagent_slugs = bool(intent["suppress_prose_subagent_slugs"])
+    if not eff_scan_text and not explicit_surface:
+        return [], []
+    has_viable_token = has_explicit_cmd or bool(_VIABLE_HINT_TOKEN_RE.search(eff_scan_text))
+    norm_scan = eff_scan_text.replace("İ", "i").replace("ı", "i").casefold()
     fac = _facade()
     fac_globals = getattr(fac, "_globals", None) if fac is not None else None
     fac_dict = fac_globals if isinstance(fac_globals, dict) else (getattr(fac, "__dict__", {}) if fac is not None else {})
@@ -3717,11 +3912,13 @@ def _collect_invocation_skill_hints(
             if not explicit_slash and (active_turn - seen_turns[skill_name]) < REHINT_TURN_GAP:
                 continue
         if not is_explicit:
-            if is_readonly_meta_question and skill_name not in _READONLY_HINT_ALLOWLIST_SKILLS:
+            if eff_readonly and skill_name not in _READONLY_HINT_ALLOWLIST_SKILLS:
                 continue
             pat_text = pat_or_rx if isinstance(pat_or_rx, str) else pat_or_rx.pattern
             if not has_viable_token and "@\\[" not in pat_text:
                 continue
+        elif eff_readonly and not explicit_slash and skill_name not in _READONLY_HINT_ALLOWLIST_SKILLS:
+            continue
         if not _optional_plugin_skill_available(rel_path, workspaces):
             continue
         if rel_path.startswith("skills/"):
@@ -3731,9 +3928,9 @@ def _collect_invocation_skill_hints(
                 continue
         if not is_explicit:
             if isinstance(pat_or_rx, str):
-                if not _match_hint_pattern(pat_or_rx, scan_text, norm_scan):
+                if not _match_hint_pattern(pat_or_rx, eff_scan_text, norm_scan):
                     continue
-            elif not pat_or_rx.search(scan_text):
+            elif not pat_or_rx.search(eff_scan_text):
                 continue
             if skill_name == "database-migrations":
                 db_guards = getattr(_collect_invocation_skill_hints, "_db_context_guards", None)
@@ -3751,7 +3948,7 @@ def _collect_invocation_skill_hints(
                         ),
                     )
                     setattr(_collect_invocation_skill_hints, "_db_context_guards", db_guards)
-                if db_guards[1].search(scan_text) and not db_guards[0].search(scan_text):
+                if db_guards[1].search(eff_scan_text) and not db_guards[0].search(eff_scan_text):
                     continue
             if skill_name == "harness":
                 h_guards = getattr(_collect_invocation_skill_hints, "_harness_guards", None)
@@ -3781,15 +3978,15 @@ def _collect_invocation_skill_hints(
                         ),
                     )
                     setattr(_collect_invocation_skill_hints, "_harness_guards", h_guards)
-                is_gate_phrase = bool(h_guards[0].search(scan_text))
+                is_gate_phrase = bool(h_guards[0].search(eff_scan_text))
                 if not is_gate_phrase:
-                    if h_guards[3].search(scan_text) and not _HEAVY_WORKFLOW_PROSE_RE.search(scan_text):
+                    if h_guards[3].search(eff_scan_text) and not _HEAVY_WORKFLOW_PROSE_RE.search(eff_scan_text):
                         continue
-                    if h_guards[1].search(scan_text):
+                    if h_guards[1].search(eff_scan_text):
                         # Keep compound EN/TR prompts when a later clause after and/then/ve/sonra/sentence-break carries a harness build match
                         has_action_clause = False
-                        for sep_m in h_guards[2].finditer(scan_text):
-                            clause = scan_text[sep_m.end() :].strip()
+                        for sep_m in h_guards[2].finditer(eff_scan_text):
+                            clause = eff_scan_text[sep_m.end() :].strip()
                             if not clause:
                                 continue
                             clause_norm = clause.replace("İ", "i").replace("ı", "i").casefold()
@@ -3809,9 +4006,9 @@ def _collect_invocation_skill_hints(
         skill_candidates = [c for c in skill_candidates if not (c[2] == "rust-harden" and c[0] == 0)]
     if any(c[2] in ("game-engineering", "game-director") for c in skill_candidates):
         skill_candidates = [c for c in skill_candidates if not (c[2] == "vibecoder" and c[0] == 0)]
-    if any(c[2] in ("vibecoder", "game-engineering", "game-director") for c in skill_candidates) and not _HEAVY_WORKFLOW_PROSE_RE.search(scan_text):
+    if any(c[2] in ("vibecoder", "game-engineering", "game-director") for c in skill_candidates) and not _HEAVY_WORKFLOW_PROSE_RE.search(eff_scan_text):
         h_guards = getattr(_collect_invocation_skill_hints, "_harness_guards", None)
-        has_gate_phrase = bool(h_guards and h_guards[0].search(scan_text))
+        has_gate_phrase = bool(h_guards and h_guards[0].search(eff_scan_text))
         if not has_gate_phrase:
             skill_candidates = [c for c in skill_candidates if not (c[2] == "harness" and c[0] == 0)]
     selected_skills = _select_tiered_hints(skill_candidates)
@@ -3825,6 +4022,8 @@ def _collect_invocation_skill_hints(
     route_source = custom_routes if custom_routes is not None else _ECOSYSTEM_ROUTING_HINTS_RAW
     route_candidates: List[Tuple[int, int, str, str]] = []
     for table_idx, (route_key, pat_or_rx, directive) in enumerate(route_source):
+        if forbid_subagents and route_key.startswith("route:subagent:"):
+            continue
         route_aliases = _ROUTE_SLASH_ALIASES.get(route_key, ())
         explicit_route_slash = has_explicit_cmd and _has_explicit_slash_command(explicit_surface, route_aliases)
         if (
@@ -3839,7 +4038,7 @@ def _collect_invocation_skill_hints(
             explicit_route_slash = True
         explicit_route_slug = (
             False
-            if (not has_explicit_cmd or explicit_route_slash)
+            if (not has_explicit_cmd or explicit_route_slash or (suppress_prose_subagent_slugs and route_key.startswith("route:subagent:")))
             else _has_explicit_route_slug_mention(explicit_surface, route_key)
         )
         is_explicit_route = explicit_route_slash or explicit_route_slug
@@ -3849,7 +4048,7 @@ def _collect_invocation_skill_hints(
             if not explicit_route_slash and (active_turn - seen_turns[route_key]) < REHINT_TURN_GAP:
                 continue
         if not is_explicit_route:
-            if is_readonly_meta_question and route_key not in _READONLY_HINT_ALLOWLIST_ROUTES:
+            if eff_readonly and route_key not in _READONLY_HINT_ALLOWLIST_ROUTES:
                 continue
             pat_text = pat_or_rx if isinstance(pat_or_rx, str) else pat_or_rx.pattern
             if not has_viable_token and "@\\[" not in pat_text:
@@ -3858,9 +4057,9 @@ def _collect_invocation_skill_hints(
             continue
         if not is_explicit_route:
             if isinstance(pat_or_rx, str):
-                if not _match_hint_pattern(pat_or_rx, scan_text, norm_scan):
+                if not _match_hint_pattern(pat_or_rx, eff_scan_text, norm_scan):
                     continue
-            elif not pat_or_rx.search(scan_text):
+            elif not pat_or_rx.search(eff_scan_text):
                 continue
         effective_directive = directive
         if route_key == "route:mcp:ui-refinery-contrast":
@@ -4017,11 +4216,17 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
     inline_cmd_surface = _extract_explicit_inline_command_tokens(raw_for_inline) if raw_for_inline else ""
     explicit_text = f"{hint_scan_text} {inline_cmd_surface}".strip() if inline_cmd_surface else hint_scan_text
     normalized = re.sub(r"[.!?,;:]+$", "", scan_text.lower()).strip()
+    intent = _PromptIntentFilter.analyze(hint_scan_text, explicit_text)
+    pos_hint_text = intent["positive_scan_text"]
+    pos_explicit_text = intent["positive_explicit_text"]
     has_explicit_cmd = bool(
-        explicit_text
-        and (_EXPLICIT_CMD_TOKEN_RE.search(explicit_text) or _has_any_explicit_slug_mention(explicit_text))
+        pos_explicit_text
+        and (_EXPLICIT_CMD_TOKEN_RE.search(pos_explicit_text) or _has_any_explicit_slug_mention(pos_explicit_text))
     )
-    has_short_action = bool(hint_scan_text and _SHORT_ACTION_INTENT_RE.search(hint_scan_text))
+    has_short_action = bool(
+        intent["is_short_explicit_audit"]
+        or (pos_hint_text and _SHORT_ACTION_INTENT_RE.search(pos_hint_text))
+    )
     is_short_or_continuation = (not has_explicit_cmd) and (not has_short_action) and (
         len(scan_text) < MIN_PROMPT_CHARS or normalized in CONTINUATION_WORDS
     )
@@ -4150,6 +4355,7 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
             new_keys: set[str] = set()
 
             is_question_only = _is_pure_readonly_or_question_prompt(hint_scan_text, explicit_text)
+            suppress_domain = bool(is_question_only or intent["suppress_mutating_hints"])
             if workspaces and not is_aux_readonly:
                 all_inspect_ok = True
                 for ws in workspaces:
@@ -4181,8 +4387,9 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                 has_explicit_cmd=has_explicit_cmd,
                 active_turn=active_turn,
                 explicit_text=explicit_text,
-                is_readonly_meta_question=is_question_only,
+                is_readonly_meta_question=suppress_domain,
                 _turn_cache=turn_cache,
+                _intent=intent,
             )
             matched, matched_routes, ctx_keys = _collect_context_domain_and_transcript_hints(
                 payload,
@@ -4193,7 +4400,7 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                 is_short_or_continuation=is_short_or_continuation,
                 is_new_user_turn=is_new_user_turn,
                 active_turn=active_turn,
-                suppress_workspace_domain_hints=is_question_only,
+                suppress_workspace_domain_hints=suppress_domain,
                 _turn_cache=turn_cache,
             )
 
@@ -4287,6 +4494,7 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                 return {}
         else:
             fb_question_only = _is_pure_readonly_or_question_prompt(hint_scan_text, explicit_text)
+            fb_suppress_domain = bool(fb_question_only or intent["suppress_mutating_hints"])
             if not is_aux_readonly:
                 for ws in workspaces:
                     _inspect_ok, recovery = _call_recovery_hint(
@@ -4307,8 +4515,9 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                 has_explicit_cmd=has_explicit_cmd,
                 active_turn=1,
                 explicit_text=explicit_text,
-                is_readonly_meta_question=fb_question_only,
+                is_readonly_meta_question=fb_suppress_domain,
                 _turn_cache=turn_cache,
+                _intent=intent,
             )
             matched, matched_routes, _ctx_keys = _collect_context_domain_and_transcript_hints(
                 payload,
@@ -4319,7 +4528,7 @@ def handle_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                 is_short_or_continuation=is_short_or_continuation,
                 is_new_user_turn=not is_short_or_continuation,
                 active_turn=1,
-                suppress_workspace_domain_hints=fb_question_only,
+                suppress_workspace_domain_hints=fb_suppress_domain,
                 _turn_cache=turn_cache,
             )
 

@@ -943,9 +943,9 @@ class TestStopCompletionGate(HooksTempCase):
             )
             self.assertFalse(agy_hooks._has_authorized_test_modifications(self.workspace, "tests/test_foo.py"))
 
-        # Inline format from skills/harness/SKILL.md authorizes only the named file
+        # Inline format from skills/harness/SKILL.md authorizes only the named file (with explicit A2 scope tag)
         (self.workspace / "tasks.md").write_text(
-            "# Tasks\n\n## Authorized Test Modifications: [tests/test_foo.py: legacy endpoint]\n",
+            "# Tasks\n\n## Authorized Test Modifications: [tests/test_foo.py [scope: file]: legacy endpoint]\n",
             encoding="utf-8",
         )
         self.assertTrue(agy_hooks._has_authorized_test_modifications(self.workspace, "tests/test_foo.py"))
@@ -1249,7 +1249,7 @@ class TestPorterSanitizerNewPatterns(unittest.TestCase):
             guard = TestBoundaryGuard(ws)
             guard.snapshot()
             (ws / "tasks.md").write_text(
-                "## Authorized Test Modifications\n- `tests/test_one.py`: contract update\n",
+                "## Authorized Test Modifications\n- `tests/test_one.py` [scope: file]: contract update\n",
                 encoding="utf-8",
             )
             self.assertTrue(agy_hooks._has_authorized_test_modifications(ws, "tests/test_one.py"))
@@ -1433,7 +1433,7 @@ class TestPorterSanitizerNewPatterns(unittest.TestCase):
             # 2. Sealing authorization in snapshot (human HITL) and preserving AST/body lines in new_file passes
             new_file.rename(old_file)
             (ws / "tasks.md").write_text(
-                "## Authorized Test Modifications\n- `tests/test_sample_domain.py`: domain rename\n",
+                "## Authorized Test Modifications\n- `tests/test_sample_domain.py` [scope: file]: domain rename\n",
                 encoding="utf-8",
             )
             guard.snapshot()
@@ -1900,8 +1900,12 @@ class TestFlightRecorderAndCrashRecovery(HooksTempCase):
             }
         )
         rec3 = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_key]
-        self.assertEqual(rec3["pre_edit_stash"], stash_oid_1)
-        self.assertEqual(rec3["touched_files"], ["src/one.py", "src/two.py", "src/three.py"])
+        # ADR-0029 (F-01 / F-02): PreToolUse preserves conv-multi's pre_edit_stash & touched_files intact
+        # in `conversations` without copying stale sibling lineage into conv-resumed.
+        self.assertEqual(rec3["conversations"]["conv-multi"]["pre_edit_stash"], stash_oid_1)
+        self.assertEqual(rec3["conversations"]["conv-multi"]["touched_files"], ["src/one.py", "src/two.py"])
+        self.assertEqual(rec3["touched_files"], ["src/three.py"])
+        self.assertTrue(rec3.get("historical_reconciliation_pending"))
 
         # Non-git workspace preserves touched_files across multiple writes in the same conversation
         non_git_ws = self.tmp / "non_git_ws"
@@ -2514,16 +2518,30 @@ class TestRunWorkflowAndGitFlagShield(HooksTempCase):
         self.assertEqual(parsed_deny.get("decision"), "deny")
         self.assertIn("failing closed", parsed_deny.get("reason", ""))
 
-        # `stop` event still degrades gracefully to `{}` so turn completion cannot brick the IDE
+        # `stop` event surfaces a visible diagnostic on executionNum=0 (ADR-0029 F-06) and yields `{}` on retry so it cannot brick the IDE
         buf_stop = io.StringIO()
         with (
             mock.patch.object(agy_hooks, "handle_stop", side_effect=RuntimeError("boom")),
+            mock.patch("guard.notifier.GuardNotifier.notify", return_value=True),
             mock.patch("sys.stdin", io.StringIO("{}")),
             mock.patch("sys.stdout", buf_stop),
         ):
             rc_stop = agy_hooks.main(["stop"])
         self.assertEqual(rc_stop, 0)
-        self.assertEqual(json.loads(buf_stop.getvalue()), {})
+        parsed_stop = json.loads(buf_stop.getvalue())
+        self.assertEqual(parsed_stop.get("decision"), "continue", parsed_stop)
+        self.assertIn("RuntimeError: boom", parsed_stop.get("reason", ""))
+
+        buf_stop_retry = io.StringIO()
+        with (
+            mock.patch.object(agy_hooks, "handle_stop", side_effect=RuntimeError("boom")),
+            mock.patch("guard.notifier.GuardNotifier.notify", return_value=True),
+            mock.patch("sys.stdin", io.StringIO(json.dumps({"executionNum": 1}))),
+            mock.patch("sys.stdout", buf_stop_retry),
+        ):
+            rc_stop_retry = agy_hooks.main(["stop"])
+        self.assertEqual(rc_stop_retry, 0)
+        self.assertEqual(json.loads(buf_stop_retry.getvalue()), {})
 
     def test_run_workflow_ast_aliasing_dunder_path_folding_and_cwd_governance_escapes(self) -> None:
         cfg_gemini = str(self.cfg_dir / "GEMINI.md")

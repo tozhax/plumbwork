@@ -14,12 +14,13 @@ import os
 import re
 import stat
 import sys
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 try:
     import tomllib as _default_tomllib  # type: ignore[import-not-found]
@@ -124,13 +125,7 @@ class _StopQualityRules:
     NON_PY_STUB_EXTS = frozenset({
         ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".java", ".kt", ".kts", ".cs", ".swift",
     })
-    SOURCE_CODE_WRITE_EXTS = frozenset({
-        ".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".go",
-        ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx",
-        ".java", ".kt", ".kts", ".cs", ".swift", ".dart", ".rb", ".php", ".scala",
-        ".zig", ".ex", ".exs", ".erl", ".hs", ".ml", ".mli", ".vue", ".svelte", ".astro",
-        ".sql", ".sh", ".bash", ".zsh", ".ps1", ".lua", ".gd", ".sol",
-    })
+    SOURCE_CODE_WRITE_EXTS = _FlightReconciliation.SOURCE_CODE_WRITE_EXTS
     NON_GIT_EXEMPT_LOCKFILES = frozenset({
         "package-lock.json",
         "pnpm-lock.yaml",
@@ -143,6 +138,7 @@ class _StopQualityRules:
     TX_SHELL_WRITE_HINT_RE = _LazyRegex(
         r"(?:>>?|\b(?:sed|perl)\s+-[^\s]*i|\btee\b|\b(?:cp|mv|patch|install)\b|"
         r"\bgit\b[^\n;|&]*\b(?:apply|checkout|cherry-pick|merge|revert)\b|"
+        r"\b(?:code-map|code_map|audit-bundle)\b[^\n;|&]*--out\b|"
         r"\b(?:python3?(?:\.\d+)?|node|nodejs|bun)(?:\.exe)?\b|"
         r"\|\s*(?:[A-Za-z0-9_.=/-]+\s+)*(?:python3?(?:\.\d+)?|node|nodejs|bun|(?:ba|z|da|k)?sh)(?:\.exe)?\b)",
         re.IGNORECASE,
@@ -755,6 +751,7 @@ class _StopQualityRules:
         if not cls.TX_SHELL_WRITE_HINT_RE.search(cleaned):
             return False
         from ._shell_guard import (
+            _FlightShellClassifier,
             _GIT_GLOBAL_OPTS,
             _QUOTED_SPAN_RE,
             _shell_has_unquoted_mutation,
@@ -762,7 +759,7 @@ class _StopQualityRules:
         )
 
         effective_cmd = cls._scrub_safe_stop_verify_segments(norm_cmd)
-        if _shell_has_unquoted_mutation(effective_cmd, allow_readonly_js_eval=True):
+        if _shell_has_unquoted_mutation(effective_cmd, allow_readonly_js_eval=True) or _FlightShellClassifier.inspect_code_map_write(effective_cmd)[0]:
             return True
         eff_cleaned = _BENIGN_STDERR_REDIR_RE.sub(" ", effective_cmd)
         unquoted = _QUOTED_SPAN_RE.sub('"__QUOTED__"', _strip_unquoted_shell_comments(eff_cleaned))
@@ -1370,70 +1367,177 @@ class _StopQualityRules:
         return True, is_non_py
 
     @classmethod
-    def inspect_transcript_verification_evidence(
+    def load_post_tool_events(
+        cls,
+        workspaces: Sequence[Path],
+        conv_id: str,
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+        """
+        Loads `PostToolUse`-recorded execution & verification outcomes keyed by `toolCall.id`
+        for `(workspaces, conv_id)` from `flight_recorder.json` (ADR-0029 / A1 / F-07).
+        """
+        if not conv_id or conv_id == "default" or not workspaces:
+            return [], {}
+        flight_file = _flight_recorder_file()
+        if not flight_file.is_file():
+            return [], {}
+        try:
+            with file_lock(flight_file, timeout=HOOK_LOCK_TIMEOUT):
+                ok, ledger = _read_ledger_checked(flight_file, quarantine=False)
+        except (OSError, RuntimeError, TimeoutError) as exc:
+            sys.stderr.write(
+                f"[Harness Stop Gate] Could not load PostToolUse events from `{flight_file}` ({type(exc).__name__}): {exc}\n"
+            )
+            return [], {}
+        if not ok or not isinstance(ledger, dict):
+            return [], {}
+        events: List[Dict[str, Any]] = []
+        calls_map: Dict[str, Dict[str, Any]] = {}
+        seen_ws: set[str] = set()
+        for ws in workspaces:
+            try:
+                ws_key = str(ws.resolve())
+            except (OSError, RuntimeError):
+                continue
+            if ws_key in seen_ws:
+                continue
+            seen_ws.add(ws_key)
+            convs = _extract_ws_flight_conversations(ledger.get(ws_key))
+            rec = convs.get(conv_id)
+            if not isinstance(rec, dict):
+                continue
+            raw_calls = rec.get("tool_calls")
+            if isinstance(raw_calls, dict):
+                for cid, tc_rec in raw_calls.items():
+                    if isinstance(cid, str) and cid and isinstance(tc_rec, dict):
+                        calls_map[cid] = tc_rec
+            raw_evs = rec.get("post_tool_events")
+            if isinstance(raw_evs, list):
+                for ev in raw_evs:
+                    if isinstance(ev, dict):
+                        events.append(ev)
+        events.sort(key=lambda e: (str(e.get("at") or ""), _safe_int(e.get("seq"), default=0)))
+        return events, calls_map
+
+    @classmethod
+    def evaluate_transcript_verification_evidence(
         cls,
         payload: Dict[str, Any],
         workspaces: Sequence[Path],
         modified_diff_paths: Sequence[str] = (),
         *,
         defer_state: Optional[List[bool]] = None,
-    ) -> List[str]:
+    ) -> Tuple[str, List[str]]:
         """
-        Chronological post-last-code-write verification-evidence gate (ADR-0019):
-        When a session transcript is available and the current turn wrote workspace source code,
-        requires at least one non-masked `exit 0` compiler/typechecker/linter/test command launched
-        strictly after the last source-code write step.
+        Chronological post-last-code-write verification-evidence gate (ADR-0019 / ADR-0029):
+        Returns `(status, findings)` where `status` is one of:
+          - `"verified"`: post-edit checks succeeded with zero failing categories
+          - `"failed"`: at least one post-edit verification category ended in failure
+            (subsequent failure invalidates earlier pass; passing lint never masks failing tests)
+          - `"insufficient_evidence"`: no sufficient post-edit pass, syntax-only on a tested repo,
+            or transcript truncated (400-entry or 2 MiB byte cap) without sufficient tail evidence
+          - `"not_applicable"`: no transcript/PostToolUse events or no workspace source edits requiring verification
         """
-        tx_path = _resolve_transcript_path(payload)
-        if tx_path is None:
-            return []
-
         diff_code_exts = {
             Path(p.replace("\\", "/")).suffix.lower()
             for p in modified_diff_paths
             if Path(p.replace("\\", "/")).suffix.lower() in cls.SOURCE_CODE_WRITE_EXTS
         }
         diff_has_source_code = bool(diff_code_exts)
+        conv_id = _conversation_id(payload)
+        post_tool_events, post_calls = cls.load_post_tool_events(workspaces, conv_id)
 
+        tx_path = _resolve_transcript_path(payload)
         rev_tail: List[Dict[str, Any]] = []
         saw_user_input = False
-        try:
-            for entry in _iter_jsonl_tail_entries(tx_path, max_scan_bytes=2 * 1024 * 1024, raise_on_error=True):
-                if (
-                    str(entry.get("type", "")).upper() == "USER_INPUT"
-                    or str(entry.get("source", "")).upper() == "USER_EXPLICIT"
+        tail_trunc: Dict[str, Any] = {}
+        if tx_path is not None:
+            try:
+                for entry in _iter_jsonl_tail_entries(
+                    tx_path,
+                    max_scan_bytes=2 * 1024 * 1024,
+                    raise_on_error=True,
+                    truncation_state=tail_trunc,
                 ):
-                    saw_user_input = True
-                    break
-                rev_tail.append(entry)
-                if len(rev_tail) >= 400:
-                    break
-        except (OSError, ValueError) as exc:
-            sys.stderr.write(f"[Harness Stop Gate] Transcript verification read failed ({type(exc).__name__}): {exc}\n")
-            if diff_has_source_code:
-                return [
-                    f"Verification evidence unavailable: failed reading session transcript ({type(exc).__name__}) "
-                    "while source code was modified — re-run verification before completing (GEMINI.md Rule 8)."
-                ]
-            return []
+                    if (
+                        str(entry.get("type", "")).upper() == "USER_INPUT"
+                        or str(entry.get("source", "")).upper() == "USER_EXPLICIT"
+                    ):
+                        saw_user_input = True
+                        break
+                    rev_tail.append(entry)
+                    if len(rev_tail) >= 400:
+                        break
+            except (OSError, ValueError) as exc:
+                sys.stderr.write(f"[Harness Stop Gate] Transcript verification read failed ({type(exc).__name__}): {exc}\n")
+                if diff_has_source_code:
+                    return "insufficient_evidence", [
+                        f"Verification evidence unavailable: failed reading session transcript ({type(exc).__name__}) "
+                        "while source code was modified — re-run verification before completing (GEMINI.md Rule 8)."
+                    ]
+                return "not_applicable", []
 
-        if not rev_tail:
-            return []
-        tail_entries = list(reversed(rev_tail))
-        truncated_window = not saw_user_input and len(rev_tail) >= 400
+        entry_truncated = tx_path is not None and not saw_user_input and len(rev_tail) >= 400
+        byte_truncated = tx_path is not None and not saw_user_input and bool(tail_trunc.get("byte_truncated"))
+        truncated_window = entry_truncated or byte_truncated
+        post_tool_only = (tx_path is None) or (not rev_tail)
+
+        if post_tool_only and not post_tool_events:
+            if byte_truncated and diff_has_source_code:
+                return "insufficient_evidence", [
+                    "Missing post-edit verification evidence (insufficient evidence): session transcript exceeded "
+                    "the Stop-gate 2 MiB byte tail scan window while source code is modified with no parseable "
+                    "recent `exit 0` verification command — run the project's verification suite before completing "
+                    "(skills/harness/SKILL.md §3.B)."
+                ]
+            return "not_applicable", []
+        tail_entries = [] if post_tool_only else list(reversed(rev_tail))
 
         # pending_calls items: (call_id, tool_name, args_obj, cmd_line)
         pending_calls: List[Tuple[str, str, Any, str]] = []
-        # pending_bg maps tid -> (launch_op_idx, ver_kind, syntax_lang)
-        pending_bg: Dict[str, Tuple[int, str, str]] = {}
+        # pending_bg maps tid -> (launch_op_idx, ver_kind, syntax_lang, ver_cats, cmd_sample)
+        pending_bg: Dict[str, Tuple[int, str, str, Tuple[str, ...], str]] = {}
+        # ver_events items: (launch_op_idx, outcome, ver_kind, syntax_lang, ver_cats, cmd_sample)
+        ver_events: List[Tuple[int, str, str, str, Tuple[str, ...], str]] = []
+        seen_tx_call_ids: set[str] = set()
+        bg_tx_call_ids: set[str] = set()
         op_idx = 0
         last_code_write_idx = -1
         written_has_non_py = any(ext != ".py" for ext in diff_code_exts)
         written_code_exts: set[str] = set(diff_code_exts)
         written_code_samples: List[str] = []
-        last_pass_launch_idx = -1
-        last_full_pass_launch_idx = -1
-        last_syntax_pass_lang = ""
+
+        if post_tool_only:
+            for pos, ev in enumerate(post_tool_events):
+                kind = str(ev.get("kind") or "")
+                outcome = str(ev.get("outcome") or "")
+                if kind == "write" and outcome == "ok" and bool(ev.get("is_source_code")):
+                    last_code_write_idx = pos
+                    tgt = str(ev.get("target") or "").replace("\\", "/")
+                    ext = str(ev.get("ext") or Path(tgt).suffix.lower())
+                    if ext:
+                        written_code_exts.add(ext)
+                        if ext != ".py":
+                            written_has_non_py = True
+                    lbl = Path(tgt).name if tgt else "workspace source"
+                    if lbl and lbl not in written_code_samples and len(written_code_samples) < 3:
+                        written_code_samples.append(lbl)
+                elif kind == "shell_exec" and outcome == "ok" and diff_has_source_code:
+                    last_code_write_idx = pos
+                    if "(shell source edit)" not in written_code_samples and len(written_code_samples) < 3:
+                        written_code_samples.append("(shell source edit)")
+                elif kind == "verify" and (
+                    outcome == "failed" or (outcome == "passed" and bool(ev.get("exit_code_explicit")))
+                ):
+                    v_kind = str(ev.get("ver_kind") or "full")
+                    s_lang = str(ev.get("syntax_lang") or "")
+                    raw_cats = ev.get("categories")
+                    cats = (
+                        tuple(str(c) for c in raw_cats if isinstance(c, str) and c)
+                        if isinstance(raw_cats, list) and raw_cats
+                        else ("syntax" if v_kind == "syntax_only" else "verify",)
+                    )
+                    ver_events.append((pos, outcome, v_kind, s_lang, cats, str(ev.get("cmd") or "")[:80]))
 
         def _norm_tool(raw_name: Any) -> str:
             s = str(raw_name or "").strip().lower()
@@ -1458,13 +1562,16 @@ class _StopQualityRules:
             if label and label not in written_code_samples and len(written_code_samples) < 3:
                 written_code_samples.append(label)
 
-        def _credit_pass(launch_idx: int, ver_kind: str, syntax_lang: str = "py") -> None:
-            nonlocal last_pass_launch_idx, last_full_pass_launch_idx, last_syntax_pass_lang
-            if launch_idx > last_pass_launch_idx:
-                last_pass_launch_idx = launch_idx
-                last_syntax_pass_lang = syntax_lang if ver_kind == "syntax_only" else ""
-            if ver_kind == "full" and launch_idx > last_full_pass_launch_idx:
-                last_full_pass_launch_idx = launch_idx
+        def _record_ver_outcome(
+            launch_idx: int,
+            outcome: str,
+            ver_kind: str,
+            syntax_lang: str,
+            ver_cats: Tuple[str, ...],
+            cmd_sample: str,
+        ) -> None:
+            cats = ver_cats or ("syntax" if ver_kind == "syntax_only" else "verify",)
+            ver_events.append((launch_idx, outcome, ver_kind, syntax_lang, cats, (cmd_sample or "").strip()[:80]))
 
         def _is_clean_zero_result(
             entry_obj: Dict[str, Any],
@@ -1489,6 +1596,27 @@ class _StopQualityRules:
                 allow_exit_code_header and bool(_VerificationCmdSpecs.EXIT_CODE_ZERO_RE.search(header_slice))
             )
             return has_zero and not bool(_VerificationCmdSpecs.ABNORMAL_EXIT_RE.search(header_slice))
+
+        def _is_explicit_failure_result(
+            entry_obj: Dict[str, Any],
+            content_str: str,
+            is_err: bool,
+            *,
+            allow_exit_code_header: bool = False,
+        ) -> bool:
+            if is_err:
+                return True
+            raw_exit = entry_obj.get("exitCode") if entry_obj.get("exitCode") is not None else entry_obj.get("exit_code")
+            if raw_exit is not None:
+                return not (isinstance(raw_exit, int) and not isinstance(raw_exit, bool) and raw_exit == 0)
+            hdr_re = (
+                _VerificationCmdSpecs.BG_OUTPUT_HEADER_RE
+                if allow_exit_code_header
+                else _VerificationCmdSpecs.CMD_OUTPUT_HEADER_RE
+            )
+            m_out = hdr_re.search(content_str)
+            header_slice = content_str[: m_out.start()] if m_out else content_str
+            return bool(_VerificationCmdSpecs.ABNORMAL_EXIT_RE.search(header_slice))
 
         def _looks_like_shell_result(entry_obj: Dict[str, Any], content_str: str) -> bool:
             if entry_obj.get("exitCode") is not None or entry_obj.get("exit_code") is not None:
@@ -1571,9 +1699,11 @@ class _StopQualityRules:
                 m_done = cls.TX_COMPLETED_TASK_ID_RE.search(sys_hdr)
                 done_tid = m_done.group(1) if m_done else (sender if sender in pending_bg else "")
                 if done_tid and done_tid in pending_bg:
-                    launch_idx, ver_kind, syn_lang = pending_bg.pop(done_tid)
+                    launch_idx, ver_kind, syn_lang, ver_cats, bg_cmd = pending_bg.pop(done_tid)
                     if _is_clean_zero_result(entry, content, is_error_status, allow_exit_code_header=True):
-                        _credit_pass(launch_idx, ver_kind, syn_lang)
+                        _record_ver_outcome(launch_idx, "passed", ver_kind, syn_lang, ver_cats, bg_cmd)
+                    elif _is_explicit_failure_result(entry, content, is_error_status, allow_exit_code_header=True):
+                        _record_ver_outcome(launch_idx, "failed", ver_kind, syn_lang, ver_cats, bg_cmd)
                 continue
 
             if step_type == "PLANNER_RESPONSE":
@@ -1592,7 +1722,7 @@ class _StopQualityRules:
 
             tool_name = _norm_tool(entry.get("tool_name") or entry.get("tool") or entry.get("name"))
             res_call_id = _extract_call_id(entry)
-            queued_tool, queued_args, queued_cmd = "", None, ""
+            queued_id, queued_tool, queued_args, queued_cmd = "", "", None, ""
             if pending_calls:
                 match_idx = -1
                 if res_call_id:
@@ -1617,15 +1747,19 @@ class _StopQualityRules:
                 ):
                     match_idx = 0
                 if match_idx >= 0:
-                    _, queued_tool, queued_args, queued_cmd = pending_calls.pop(match_idx)
+                    queued_id, queued_tool, queued_args, queued_cmd = pending_calls.pop(match_idx)
 
+            eff_call_id = res_call_id or queued_id
+            if eff_call_id:
+                seen_tx_call_ids.add(eff_call_id)
             resolved_tool = tool_name or queued_tool
             entry_args = entry.get("args") or entry.get("tool_args") or entry.get("arguments") or entry.get("input") or queued_args
             cmd_line = _extract_entry_command_line(entry) or queued_cmd
             op_idx += 1
 
             if resolved_tool in WRITE_TOOL_NAMES:
-                if not is_error_status:
+                pt_write_err = bool(eff_call_id and post_calls.get(eff_call_id, {}).get("outcome") == "error")
+                if not is_error_status and not pt_write_err:
                     for tgt in _extract_write_targets(entry_args, unwrap_json=True):
                         is_src, is_non_py = cls.is_workspace_source_code_target(tgt, workspaces)
                         if is_src:
@@ -1639,16 +1773,19 @@ class _StopQualityRules:
                 continue
 
             if resolved_tool in _SHELL_EXEC_TOOL_NAMES or cmd_line:
+                pt_rec = post_calls.get(eff_call_id) if eff_call_id else None
+                pt_failed = bool(isinstance(pt_rec, dict) and pt_rec.get("outcome") in ("failed", "error"))
                 is_mutating_shell = bool(
                     not is_error_status
+                    and not pt_failed
                     and diff_has_source_code
                     and cmd_line
                     and cls.is_mutating_shell_command(cmd_line)
                 )
-                ver_kind, syn_lang = (
-                    _VerificationCmdSpecs.classify_with_lang(cmd_line, strict_evidence=True)
+                ver_kind, syn_lang, ver_cats = (
+                    _VerificationCmdSpecs.classify_with_categories(cmd_line, strict_evidence=True)
                     if not is_mutating_shell
-                    else ("", "")
+                    else ("", "", ())
                 )
                 if ver_kind:
                     raw_exit = entry.get("exitCode") if entry.get("exitCode") is not None else entry.get("exit_code")
@@ -1658,13 +1795,20 @@ class _StopQualityRules:
                     if (
                         m_bg
                         and not is_error_status
+                        and not pt_failed
                         and raw_exit is None
                         and not _VerificationCmdSpecs.CLEAN_EXIT_ZERO_RE.search(bg_hdr)
                         and not _VerificationCmdSpecs.ABNORMAL_EXIT_RE.search(bg_hdr)
                     ):
-                        pending_bg[m_bg.group(1)] = (op_idx, ver_kind, syn_lang)
+                        pending_bg[m_bg.group(1)] = (op_idx, ver_kind, syn_lang, ver_cats, cmd_line)
+                        if eff_call_id:
+                            bg_tx_call_ids.add(eff_call_id)
+                    elif pt_failed or _is_explicit_failure_result(entry, content, is_error_status):
+                        _record_ver_outcome(op_idx, "failed", ver_kind, syn_lang, ver_cats, cmd_line)
                     elif _is_clean_zero_result(entry, content, is_error_status):
-                        _credit_pass(op_idx, ver_kind, syn_lang)
+                        _record_ver_outcome(op_idx, "passed", ver_kind, syn_lang, ver_cats, cmd_line)
+                    elif isinstance(pt_rec, dict) and pt_rec.get("outcome") == "passed" and pt_rec.get("exit_code_explicit"):
+                        _record_ver_outcome(op_idx, "passed", ver_kind, syn_lang, ver_cats, cmd_line)
                 if is_mutating_shell:
                     _record_code_write(
                         op_idx,
@@ -1682,23 +1826,103 @@ class _StopQualityRules:
                 arg_tid = _extract_bg_arg_str(entry_args, ("TaskId", "task_id", "CommandId", "command_id"))
                 bg_tid = m_done.group(1) if m_done else arg_tid
                 if bg_tid and bg_tid in pending_bg:
-                    if bg_action == "kill" or is_error_status or _VerificationCmdSpecs.ABNORMAL_EXIT_RE.search(bg_comp_hdr):
+                    if bg_action == "kill":
                         pending_bg.pop(bg_tid, None)
+                    elif is_error_status or _VerificationCmdSpecs.ABNORMAL_EXIT_RE.search(bg_comp_hdr):
+                        launch_idx, ver_kind, syn_lang, ver_cats, bg_cmd = pending_bg.pop(bg_tid)
+                        _record_ver_outcome(launch_idx, "failed", ver_kind, syn_lang, ver_cats, bg_cmd)
                     elif m_done or _is_clean_zero_result(entry, content, is_error_status, allow_exit_code_header=True):
-                        launch_idx, ver_kind, syn_lang = pending_bg.pop(bg_tid)
+                        launch_idx, ver_kind, syn_lang, ver_cats, bg_cmd = pending_bg.pop(bg_tid)
                         if _is_clean_zero_result(entry, content, is_error_status, allow_exit_code_header=True):
-                            _credit_pass(launch_idx, ver_kind, syn_lang)
+                            _record_ver_outcome(launch_idx, "passed", ver_kind, syn_lang, ver_cats, bg_cmd)
+                        elif _is_explicit_failure_result(entry, content, is_error_status, allow_exit_code_header=True):
+                            _record_ver_outcome(launch_idx, "failed", ver_kind, syn_lang, ver_cats, bg_cmd)
 
         _flush_pending_writes()
 
-        if last_code_write_idx < 0:
-            if truncated_window and diff_has_source_code and last_pass_launch_idx < 0:
-                return [
-                    "Missing post-edit verification evidence: session transcript exceeded the Stop-gate tail scan "
-                    "window while source code is modified with no recent `exit 0` verification command — run the "
-                    "project's verification suite before completing (skills/harness/SKILL.md §3.B)."
-                ]
-            return []
+        # Evaluate post-last-code-write outcomes chronologically by launch_idx per verification category
+        post_events = sorted(
+            (ev for ev in ver_events if ev[0] > last_code_write_idx),
+            key=lambda ev: ev[0],
+        )
+        cat_latest: Dict[str, Tuple[str, int, str]] = {}
+        last_pass_launch_idx = -1
+        last_full_pass_launch_idx = -1
+        last_syntax_pass_lang = ""
+        for ev_idx, ev_outcome, ev_kind, ev_lang, ev_cats, ev_cmd in post_events:
+            for cat in ev_cats:
+                cat_latest[cat] = (ev_outcome, ev_idx, ev_cmd)
+            if ev_outcome == "passed":
+                if ev_idx > last_pass_launch_idx:
+                    last_pass_launch_idx = ev_idx
+                    last_syntax_pass_lang = ev_lang if ev_kind == "syntax_only" else ""
+                if ev_kind == "full" and ev_idx > last_full_pass_launch_idx:
+                    last_full_pass_launch_idx = ev_idx
+
+        # Fold PostToolUse-only outcomes chronologically per category (ADR-0029 / A1):
+        # 1. Track latest post-write outcome per category across ALL PostToolUse events BEFORE filtering
+        #    out `seen_tx_call_ids`, so an older Turn-1 failure never overwrites a newer Turn-2 pass.
+        # 2. Ignore any PostToolUse event positioned earlier than the latest transcript-correlated PostToolUse
+        #    event (`last_seen_tx_pt_pos`), and require explicit `exitCode == 0` before crediting a pass.
+        if post_tool_events and not post_tool_only:
+            seen_all_ids = seen_tx_call_ids | bg_tx_call_ids
+            last_pt_write = -1
+            last_seen_tx_pt_pos = -1
+            for pt_pos, pt_ev in enumerate(post_tool_events):
+                pt_k = str(pt_ev.get("kind") or "")
+                pt_out = str(pt_ev.get("outcome") or "")
+                pt_id = str(pt_ev.get("id") or "")
+                if pt_id and pt_id in seen_all_ids:
+                    last_seen_tx_pt_pos = pt_pos
+                if (pt_k == "write" and pt_out == "ok" and bool(pt_ev.get("is_source_code"))) or (
+                    pt_k == "shell_exec" and pt_out == "ok" and diff_has_source_code
+                ):
+                    last_pt_write = pt_pos
+            pt_cat_latest: Dict[str, Tuple[int, str, str, str, str, str]] = {}
+            for pt_pos, pt_ev in enumerate(post_tool_events):
+                if pt_pos <= last_pt_write:
+                    continue
+                if str(pt_ev.get("kind") or "") != "verify":
+                    continue
+                pt_out = str(pt_ev.get("outcome") or "")
+                if pt_out == "passed" and not bool(pt_ev.get("exit_code_explicit")):
+                    continue
+                if pt_out not in ("passed", "failed"):
+                    continue
+                pt_id = str(pt_ev.get("id") or "")
+                pt_vk = str(pt_ev.get("ver_kind") or "full")
+                pt_sl = str(pt_ev.get("syntax_lang") or "")
+                raw_cats = pt_ev.get("categories")
+                pt_cats = (
+                    tuple(str(c) for c in raw_cats if isinstance(c, str) and c)
+                    if isinstance(raw_cats, list) and raw_cats
+                    else ("syntax" if pt_vk == "syntax_only" else "verify",)
+                )
+                pt_cmd = str(pt_ev.get("cmd") or "")[:80]
+                for cat in pt_cats:
+                    pt_cat_latest[cat] = (pt_pos, pt_out, pt_id, pt_vk, pt_sl, pt_cmd)
+
+            for cat, (pt_pos, pt_out, pt_id, pt_vk, pt_sl, pt_cmd) in sorted(pt_cat_latest.items()):
+                if pt_id and pt_id in seen_all_ids:
+                    continue
+                if last_seen_tx_pt_pos >= 0 and pt_pos < last_seen_tx_pt_pos:
+                    continue
+                if pt_out == "failed":
+                    cat_latest[cat] = ("failed", op_idx + 1, pt_cmd)
+                elif pt_out == "passed" and truncated_window:
+                    if cat not in cat_latest or (last_seen_tx_pt_pos >= 0 and pt_pos > last_seen_tx_pt_pos):
+                        cat_latest[cat] = ("passed", op_idx + 1, pt_cmd)
+                    last_pass_launch_idx = max(last_pass_launch_idx, max(last_code_write_idx, 0) + 1)
+                    if pt_vk == "full":
+                        last_full_pass_launch_idx = max(last_full_pass_launch_idx, max(last_code_write_idx, 0) + 1)
+                    else:
+                        last_syntax_pass_lang = pt_sl
+
+        failed_cats = [
+            (cat, idx_v, cmd_s)
+            for cat, (st_v, idx_v, cmd_s) in sorted(cat_latest.items())
+            if st_v == "failed"
+        ]
 
         ws_with_tests = next(
             (ws for ws in workspaces if any((ws / m).exists() for m in cls.TEST_SUITE_MARKERS)),
@@ -1712,22 +1936,63 @@ class _StopQualityRules:
                 return bool(written_code_exts) and written_code_exts <= cls.JS_SYNTAX_ONLY_EXTS
             return not written_has_non_py
 
+        def _format_failed_cats() -> str:
+            cat_names = ", ".join(f"`{cat}`" for cat, _i, _c in failed_cats)
+            cmd_samples = ", ".join(f"`{c}`" for _cat, _i, c in failed_cats[:2] if c)
+            cmd_part = f" ({cmd_samples})" if cmd_samples else ""
+            return (
+                f"Missing post-edit verification evidence (failed): latest verification check failed in category "
+                f"{cat_names}{cmd_part} — earlier passes or other categories do not mask a failing check; "
+                "fix the failure and re-run to `exit 0` before completing (skills/harness/SKILL.md §3.B)."
+            )
+
+        if last_code_write_idx < 0:
+            if diff_has_source_code and failed_cats:
+                return "failed", [_format_failed_cats()]
+            if truncated_window and diff_has_source_code:
+                if last_pass_launch_idx < 0 or (
+                    last_full_pass_launch_idx < 0 and not _syntax_only_suffices(last_syntax_pass_lang)
+                ):
+                    cap_desc = (
+                        "2 MiB byte cap"
+                        if (byte_truncated and not entry_truncated)
+                        else ("400-entry & 2 MiB caps" if (byte_truncated and entry_truncated) else "400-entry cap")
+                    )
+                    return "insufficient_evidence", [
+                        f"Missing post-edit verification evidence (insufficient evidence): session transcript "
+                        f"exceeded the Stop-gate tail scan window ({cap_desc}) while source code is modified "
+                        "with no recent sufficient `exit 0` verification command — run the project's verification "
+                        "suite before completing (skills/harness/SKILL.md §3.B)."
+                    ]
+                return "verified", []
+            return "not_applicable", []
+
         if payload.get("fullyIdle") is False and pending_bg:
             assistant_msg_tx = _extract_latest_assistant_message(payload)
             claims_complete = ("### Delivery Block" in assistant_msg_tx) or ("[COMPLETE]" in assistant_msg_tx)
             if not claims_complete:
+                inflight_cats = {
+                    c
+                    for bg_idx, _bg_kind, _bg_lang, bg_cats, _bg_cmd in pending_bg.values()
+                    if bg_idx > last_code_write_idx
+                    for c in bg_cats
+                }
+                failed_cat_names = {cat for cat, _i, _c in failed_cats}
                 has_sufficient_inflight_bg = any(
                     bg_idx > last_code_write_idx and (bg_kind == "full" or _syntax_only_suffices(bg_lang))
-                    for bg_idx, bg_kind, bg_lang in pending_bg.values()
+                    for bg_idx, bg_kind, bg_lang, _bg_cats, _bg_cmd in pending_bg.values()
                 )
-                if has_sufficient_inflight_bg:
+                if has_sufficient_inflight_bg and failed_cat_names <= inflight_cats:
                     if defer_state is not None:
                         defer_state.append(True)
-                    return []
+                    return "verified", []
+
+        if failed_cats:
+            return "failed", [_format_failed_cats()]
 
         if last_pass_launch_idx <= last_code_write_idx:
             sample = ", ".join(f"`{s}`" for s in written_code_samples) or "workspace source files"
-            return [
+            return "insufficient_evidence", [
                 f"Missing post-edit verification evidence: source code was modified ({sample}) with no subsequent "
                 "`exit 0` compiler, typechecker, linter, or test command in the session transcript — run the "
                 "project's verification suite after your last edit before completing (skills/harness/SKILL.md §3.B)."
@@ -1749,12 +2014,29 @@ class _StopQualityRules:
                         else f"`{ws_with_tests.name}` contains a test suite"  # type: ignore[union-attr]
                     )
                     chk_lbl = "`py_compile`/`compileall`"
-                return [
+                return "insufficient_evidence", [
                     f"Insufficient post-edit verification evidence: only syntax-only check ({chk_lbl}) "
                     f"ran after the last source-code edit, while {ctx_msg} — run the relevant tests or typechecker "
                     "before completing (skills/harness/SKILL.md §3.B)."
                 ]
-        return []
+        return "verified", []
+
+    @classmethod
+    def inspect_transcript_verification_evidence(
+        cls,
+        payload: Dict[str, Any],
+        workspaces: Sequence[Path],
+        modified_diff_paths: Sequence[str] = (),
+        *,
+        defer_state: Optional[List[bool]] = None,
+    ) -> List[str]:
+        """Returns verification findings from `evaluate_transcript_verification_evidence()`."""
+        return cls.evaluate_transcript_verification_evidence(
+            payload,
+            workspaces,
+            modified_diff_paths,
+            defer_state=defer_state,
+        )[1]
 
     @staticmethod
     def line_in_spans(line_no: int, spans: Sequence[Tuple[int, int]]) -> bool:
@@ -1769,27 +2051,62 @@ class _StopQualityRules:
         return norm
 
     @classmethod
-    def read_git_blob_text_ex(
+    def read_git_blobs_batch_ex(
         cls,
         workspace: Optional[Path],
         base_ref: str,
-        rel_path: str,
-    ) -> Tuple[Optional[str], str]:
-        """Reads `(old_git_text, status)` where `status` is `'ok'`, `'missing'`, `'oversized'`, or `'error'`."""
-        if workspace is None or not _is_git_repo_workspace(workspace):
-            return None, "error"
+        rel_paths: Sequence[str],
+        *,
+        deadline: Optional[float] = None,
+    ) -> Dict[str, Tuple[Optional[str], str]]:
+        """
+        Batch-reads `(old_git_text, status)` for multiple paths at `base_ref` using a single
+        `git ls-tree --full-tree -l -z` plus a single `git cat-file --batch` subprocess pair
+        (ADR-0029 / F-01), preserving identical `'ok'|'missing'|'oversized'|'error'` semantics.
+        """
+        out: Dict[str, Tuple[Optional[str], str]] = {}
+        if not rel_paths:
+            return out
         ref = (base_ref or "HEAD").strip()
-        norm_rel = cls.normalize_rel_path(rel_path)
-        if (
-            not ref
-            or ref.startswith("-")
-            or "\x00" in ref
-            or not norm_rel
-            or "\x00" in norm_rel
-            or norm_rel.startswith("/")
-            or ".." in norm_rel.split("/")
-        ):
-            return None, "error"
+        valid_paths: List[str] = []
+        seen: set[str] = set()
+        for raw_p in rel_paths:
+            norm_rel = cls.normalize_rel_path(raw_p)
+            if norm_rel in seen:
+                continue
+            seen.add(norm_rel)
+            if (
+                workspace is None
+                or not ref
+                or ref.startswith("-")
+                or "\x00" in ref
+                or not norm_rel
+                or "\x00" in norm_rel
+                or norm_rel.startswith("/")
+                or ".." in norm_rel.split("/")
+            ):
+                out[norm_rel] = (None, "error")
+            else:
+                valid_paths.append(norm_rel)
+        if not valid_paths or workspace is None or not _is_git_repo_workspace(workspace):
+            for p in valid_paths:
+                out[p] = (None, "error")
+            return out
+
+        def _rem_timeout(cap: float) -> Optional[float]:
+            if deadline is None:
+                return cap
+            rem = deadline - time.monotonic()
+            if rem <= 0.15:
+                return None
+            return min(cap, rem)
+
+        ls_to = _rem_timeout(4.0)
+        if ls_to is None:
+            for p in valid_paths:
+                out[p] = (None, "budget_exceeded")
+            return out
+
         try:
             ls_proc = subprocess.run(
                 [
@@ -1805,56 +2122,141 @@ class _StopQualityRules:
                     "-z",
                     ref,
                     "--",
-                    norm_rel,
+                    *valid_paths,
                 ],
                 capture_output=True,
-                timeout=2,
+                timeout=ls_to,
                 stdin=subprocess.DEVNULL,
             )
             if ls_proc.returncode != 0:
-                if ref == "HEAD" and _is_git_unborn_head(workspace):
-                    return None, "missing"
-                return None, "error"
-            if ls_proc.stdout == b"":
-                return None, "missing"
-            entries = [e for e in ls_proc.stdout.split(b"\0") if e]
-            if len(entries) != 1 or b"\t" not in entries[0]:
-                return None, "error"
-            meta_bytes, path_bytes = entries[0].split(b"\t", 1)
-            meta_parts = meta_bytes.split()
-            if len(meta_parts) < 4 or path_bytes.decode("utf-8", errors="replace") != norm_rel:
-                return None, "error"
-            mode_b, obj_type_b, oid_b, size_b = meta_parts[0], meta_parts[1], meta_parts[2], meta_parts[3]
-            if mode_b not in (b"100644", b"100755") or obj_type_b != b"blob":
-                return None, "error"
-            oid_str = oid_b.decode("ascii", errors="strict")
-            if not _HEX_OID_RE.match(oid_str):
-                return None, "error"
-            try:
-                blob_size = int(size_b)
-            except ValueError:
-                return None, "error"
-            if blob_size > 1024 * 1024:
-                return None, "oversized"
+                status_val = "missing" if (ref == "HEAD" and _is_git_unborn_head(workspace)) else "error"
+                for p in valid_paths:
+                    out[p] = (None, status_val)
+                return out
+
+            valid_set = set(valid_paths)
+            to_fetch: List[Tuple[str, str]] = []
+            found_paths: set[str] = set()
+            for raw_entry in ls_proc.stdout.split(b"\0"):
+                if not raw_entry:
+                    continue
+                if b"\t" not in raw_entry:
+                    continue
+                meta_bytes, path_bytes = raw_entry.split(b"\t", 1)
+                meta_parts = meta_bytes.split()
+                entry_path = path_bytes.decode("utf-8", errors="replace")
+                if entry_path not in valid_set:
+                    continue
+                found_paths.add(entry_path)
+                if len(meta_parts) < 4:
+                    out[entry_path] = (None, "error")
+                    continue
+                mode_b, obj_type_b, oid_b, size_b = meta_parts[0], meta_parts[1], meta_parts[2], meta_parts[3]
+                if mode_b not in (b"100644", b"100755") or obj_type_b != b"blob":
+                    out[entry_path] = (None, "error")
+                    continue
+                try:
+                    oid_str = oid_b.decode("ascii", errors="strict")
+                    blob_size = int(size_b)
+                except (UnicodeDecodeError, ValueError):
+                    out[entry_path] = (None, "error")
+                    continue
+                if not _HEX_OID_RE.match(oid_str):
+                    out[entry_path] = (None, "error")
+                    continue
+                if blob_size > 1024 * 1024:
+                    out[entry_path] = (None, "oversized")
+                    continue
+                to_fetch.append((entry_path, oid_str))
+
+            for p in valid_paths:
+                if p not in found_paths and p not in out:
+                    out[p] = (None, "missing")
+
+            if not to_fetch:
+                return out
+
+            cat_to = _rem_timeout(5.0)
+            if cat_to is None:
+                for p, _oid in to_fetch:
+                    out[p] = (None, "budget_exceeded")
+                return out
+
+            batch_in = ("\n".join(oid for _p, oid in to_fetch) + "\n").encode("ascii")
             cat_proc = subprocess.run(
-                ["git", "-c", "core.quotePath=false", "-C", str(workspace), "cat-file", "blob", oid_str],
+                ["git", "-c", "core.quotePath=false", "-C", str(workspace), "cat-file", "--batch"],
+                input=batch_in,
                 capture_output=True,
-                timeout=2,
-                stdin=subprocess.DEVNULL,
+                timeout=cat_to,
             )
             if cat_proc.returncode != 0:
-                return None, "error"
-            if len(cat_proc.stdout) > 1024 * 1024:
-                return None, "oversized"
-            try:
-                return cat_proc.stdout.decode("utf-8"), "ok"
-            except UnicodeDecodeError:
-                return None, "error"
+                for p, _oid in to_fetch:
+                    out[p] = (None, "error")
+                return out
+
+            raw = cat_proc.stdout
+            raw_len = len(raw)
+            pos = 0
+            for entry_path, oid_str in to_fetch:
+                nl = raw.find(b"\n", pos)
+                if nl == -1:
+                    break
+                header = raw[pos:nl].decode("ascii", errors="replace")
+                pos = nl + 1
+                parts = header.split()
+                if len(parts) != 3 or parts[0] != oid_str or parts[1] != "blob":
+                    break
+                try:
+                    size = int(parts[2])
+                except ValueError:
+                    break
+                if size < 0 or pos + size + 1 > raw_len or raw[pos + size : pos + size + 1] != b"\n":
+                    break
+                blob_bytes = raw[pos : pos + size]
+                pos += size + 1
+                if len(blob_bytes) > 1024 * 1024:
+                    out[entry_path] = (None, "oversized")
+                    continue
+                try:
+                    out[entry_path] = (blob_bytes.decode("utf-8"), "ok")
+                except UnicodeDecodeError:
+                    out[entry_path] = (None, "error")
+            for p, _oid in to_fetch:
+                out.setdefault(p, (None, "error"))
+            return out
+        except subprocess.TimeoutExpired as exc:
+            sys.stderr.write(
+                f"[Harness Stop Gate] Batched git blob read timed out at `{ref}` ({type(exc).__name__}): {exc}\n"
+            )
+            for p in valid_paths:
+                out.setdefault(p, (None, "budget_exceeded"))
+            return out
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             sys.stderr.write(
-                f"[Harness Stop Gate] Git blob read failed for `{norm_rel}` at `{ref}` ({type(exc).__name__}): {exc}\n"
+                f"[Harness Stop Gate] Batched git blob read failed at `{ref}` ({type(exc).__name__}): {exc}\n"
             )
+            for p in valid_paths:
+                out.setdefault(p, (None, "error"))
+            return out
+
+    @classmethod
+    def read_git_blob_text_ex(
+        cls,
+        workspace: Optional[Path],
+        base_ref: str,
+        rel_path: str,
+        *,
+        blob_cache: Optional[Mapping[Tuple[str, str], Tuple[Optional[str], str]]] = None,
+    ) -> Tuple[Optional[str], str]:
+        """Reads `(old_git_text, status)` where `status` is `'ok'`, `'missing'`, `'oversized'`, or `'error'`."""
+        ref = (base_ref or "HEAD").strip()
+        norm_rel = cls.normalize_rel_path(rel_path)
+        if blob_cache is not None and (ref, norm_rel) in blob_cache:
+            return blob_cache[(ref, norm_rel)]
+        if workspace is None or not _is_git_repo_workspace(workspace):
             return None, "error"
+        res_map = cls.read_git_blobs_batch_ex(workspace, ref, [norm_rel])
+        return res_map.get(norm_rel, (None, "error"))
 
     @staticmethod
     def split_lf_lines(text: str) -> List[str]:
@@ -1871,21 +2273,40 @@ class _StopQualityRules:
         cls,
         workspace: Path,
         candidates: Sequence[Tuple[str, Dict[str, Any]]],
+        *,
+        deadline: Optional[float] = None,
+        meta_out: Optional[Dict[str, Any]] = None,
     ) -> Tuple[set[str], str]:
         """
         Returns `(resolved_cids, verified_head)` for prior unrecovered conversations
-        (`in_progress_blocked` / `interrupted_notified`) whose work is provably cleanly resolved:
+        (`in_progress_blocked` / `interrupted_notified` / stale `in_flight`) whose work is
+        provably cleanly resolved within the bounded wall-clock budget (ADR-0029):
           1. valid git repo with empty `git status --porcelain --untracked-files=all`,
           2. zero `--assume-unchanged` / `--skip-worktree` flags (`git ls-files -v -z` all `H `),
           3. zero ignored previously-touched non-ledger files and zero `.git/info/exclude` code/test files,
           4. intact active `TestBoundaryGuard` snapshot (if present),
           5. valid `HEAD` and `base_head` where `HEAD == base_head` or `base_head` is a strict ancestor
-             of `HEAD` (`merge-base --is-ancestor`, rejecting `--amend`) passing canonical `git diff -U0`,
-             `inspect_git_diff`, `TestBoundaryGuard(mode="tdd")`, and `verify_workspace_property_ledger`.
+             of `HEAD` (`merge-base --is-ancestor`, rejecting `--amend`) passing `TestBoundaryGuard(mode="tdd")`,
+             canonical `git diff -U0` + batched `inspect_git_diff`, and `verify_workspace_property_ledger`.
         Fails closed (`(set(), "")`) on non-git workspaces, dirty trees, or any git/I/O error.
         """
         if not candidates or not _is_git_repo_workspace(workspace):
             return set(), ""
+        eff_deadline = (time.monotonic() + _RECONCILE_BUDGET_SECONDS) if deadline is None else deadline
+        reasons_map: Dict[str, str] = {}
+        reject_reasons_map: Dict[str, str] = {}
+        budget_exceeded_cids: set[str] = set()
+        if meta_out is not None:
+            meta_out["reasons"] = reasons_map
+            meta_out["reject_reasons"] = reject_reasons_map
+            meta_out["budget_exceeded"] = budget_exceeded_cids
+
+        def _rem(cap: float) -> Optional[float]:
+            rem = eff_deadline - time.monotonic()
+            if rem <= 0.2:
+                return None
+            return min(cap, rem)
+
         git_base = [
             "git",
             "--literal-pathspecs",
@@ -1898,7 +2319,18 @@ class _StopQualityRules:
             "-C",
             str(workspace),
         ]
+        resolved: set[str] = set()
+        cur_head = ""
+
+        def _mark_transient() -> None:
+            if meta_out is not None:
+                meta_out["transient_abort"] = True
+
         try:
+            to_st = _rem(3.0)
+            if to_st is None:
+                budget_exceeded_cids.update(cid for cid, _ in candidates)
+                return set(), ""
             st_proc = subprocess.run(
                 [*git_base, "status", "--porcelain", "--untracked-files=all"],
                 stdin=subprocess.DEVNULL,
@@ -1906,25 +2338,37 @@ class _StopQualityRules:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=3,
+                timeout=to_st,
                 check=False,
             )
             if st_proc.returncode != 0 or st_proc.stdout.strip() != "":
+                _mark_transient()
                 return set(), ""
 
+            to_ls = _rem(3.0)
+            if to_ls is None:
+                budget_exceeded_cids.update(cid for cid, _ in candidates)
+                return set(), ""
             ls_proc = subprocess.run(
                 [*git_base, "ls-files", "-v", "-z"],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                timeout=3,
+                timeout=to_ls,
                 check=False,
             )
             if ls_proc.returncode != 0:
+                _mark_transient()
                 return set(), ""
             for entry in ls_proc.stdout.split(b"\0"):
                 if entry and not entry.startswith(b"H "):
+                    for c_id, _ in candidates:
+                        reject_reasons_map[c_id] = "hidden_index_entries"
                     return set(), ""
 
+            to_hd = _rem(3.0)
+            if to_hd is None:
+                budget_exceeded_cids.update(cid for cid, _ in candidates)
+                return set(), ""
             head_proc = subprocess.run(
                 [*git_base, "rev-parse", "--verify", "HEAD^{commit}"],
                 stdin=subprocess.DEVNULL,
@@ -1932,14 +2376,21 @@ class _StopQualityRules:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=3,
+                timeout=to_hd,
                 check=False,
             )
             cur_head = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
             if not _HEX_OID_RE.match(cur_head):
+                _mark_transient()
                 return set(), ""
+            if meta_out is not None:
+                meta_out["cur_head"] = cur_head
 
             # Guard against hiding untracked files via repo-local/worktree `core.excludesFile`
+            to_ex = _rem(2.0)
+            if to_ex is None:
+                budget_exceeded_cids.update(cid for cid, _ in candidates)
+                return set(), cur_head
             excl_cfg = subprocess.run(
                 [*git_base, "config", "--show-scope", "--get-all", "core.excludesFile"],
                 stdin=subprocess.DEVNULL,
@@ -1947,15 +2398,20 @@ class _StopQualityRules:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=2,
+                timeout=to_ex,
                 check=False,
             )
             if excl_cfg.returncode == 0:
                 for cfg_ln in cls.split_lf_lines(excl_cfg.stdout):
                     scope_part, sep_tab, val_part = cfg_ln.partition("\t")
                     if sep_tab and scope_part.strip() in ("local", "worktree") and val_part.strip():
+                        _mark_transient()
                         return set(), ""
             elif excl_cfg.returncode != 1:
+                to_lcfg = _rem(2.0)
+                if to_lcfg is None:
+                    budget_exceeded_cids.update(cid for cid, _ in candidates)
+                    return set(), cur_head
                 local_cfg = subprocess.run(
                     [*git_base, "config", "--local", "--get-all", "core.excludesFile"],
                     stdin=subprocess.DEVNULL,
@@ -1963,16 +2419,22 @@ class _StopQualityRules:
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    timeout=2,
+                    timeout=to_lcfg,
                     check=False,
                 )
                 if local_cfg.returncode == 0:
                     if any(v.strip() for v in cls.split_lf_lines(local_cfg.stdout)):
+                        _mark_transient()
                         return set(), ""
                 elif local_cfg.returncode != 1:
+                    _mark_transient()
                     return set(), ""
 
             # Guard against hiding untracked source/test files via `.git/info/exclude`
+            to_gd = _rem(2.0)
+            if to_gd is None:
+                budget_exceeded_cids.update(cid for cid, _ in candidates)
+                return set(), cur_head
             git_dir_proc = subprocess.run(
                 [*git_base, "rev-parse", "--git-path", "info/exclude"],
                 stdin=subprocess.DEVNULL,
@@ -1980,21 +2442,26 @@ class _StopQualityRules:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=2,
+                timeout=to_gd,
                 check=False,
             )
             if git_dir_proc.returncode == 0:
                 raw_excl = git_dir_proc.stdout.strip()
                 excl_path = Path(raw_excl) if Path(raw_excl).is_absolute() else (workspace / raw_excl)
                 if excl_path.is_file():
+                    to_exls = _rem(3.0)
+                    if to_exls is None:
+                        budget_exceeded_cids.update(cid for cid, _ in candidates)
+                        return set(), cur_head
                     excl_ls = subprocess.run(
                         [*git_base, "ls-files", "--others", "--ignored", f"--exclude-from={excl_path}", "-z"],
                         stdin=subprocess.DEVNULL,
                         capture_output=True,
-                        timeout=3,
+                        timeout=to_exls,
                         check=False,
                     )
                     if excl_ls.returncode != 0:
+                        _mark_transient()
                         return set(), ""
                     for raw_p in excl_ls.stdout.split(b"\0"):
                         if not raw_p:
@@ -2004,8 +2471,14 @@ class _StopQualityRules:
                         if low_ex in ("tasks.md", "handoff.md"):
                             continue
                         if _is_test_path(rel_ex, workspace=workspace) or low_ex.endswith(_INSCOPE_UNTRACKED_CODE_EXTS):
+                            for c_id, _ in candidates:
+                                reject_reasons_map[c_id] = "git_info_exclude_hides_inscope"
                             return set(), ""
 
+            to_top = _rem(2.0)
+            if to_top is None:
+                budget_exceeded_cids.update(cid for cid, _ in candidates)
+                return set(), cur_head
             top_proc = subprocess.run(
                 [*git_base, "rev-parse", "--show-toplevel"],
                 stdin=subprocess.DEVNULL,
@@ -2013,7 +2486,7 @@ class _StopQualityRules:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=2,
+                timeout=to_top,
                 check=False,
             )
             diff_ws = workspace
@@ -2028,24 +2501,33 @@ class _StopQualityRules:
             from guard.test_boundary import TestBoundaryGuard, _merge_authorized_scope
 
             tbg = TestBoundaryGuard(workspace_dir=diff_ws)
-            auth_scopes = dict(TestBoundaryGuard.load_authorized_scopes_from_tasks_md(diff_ws))
-            if diff_ws != workspace:
-                for p_k, sc_v in TestBoundaryGuard.load_authorized_scopes_from_tasks_md(workspace).items():
-                    auth_scopes[p_k] = _merge_authorized_scope(auth_scopes.get(p_k), sc_v)
             main_root = TestBoundaryGuard.resolve_linked_worktree_root(diff_ws)
-            if main_root is not None:
-                for p_k, sc_v in TestBoundaryGuard.load_authorized_scopes_from_tasks_md(main_root).items():
-                    auth_scopes[p_k] = _merge_authorized_scope(auth_scopes.get(p_k), sc_v)
 
+            def _load_auth_for_ref(ref_arg: Optional[str]) -> Dict[str, Any]:
+                scopes_out = dict(TestBoundaryGuard.load_authorized_scopes_from_tasks_md(diff_ws, base_ref=ref_arg))
+                if diff_ws != workspace:
+                    for p_k, sc_v in TestBoundaryGuard.load_authorized_scopes_from_tasks_md(workspace, base_ref=ref_arg).items():
+                        scopes_out[p_k] = _merge_authorized_scope(scopes_out.get(p_k), sc_v)
+                if main_root is not None:
+                    for p_k, sc_v in TestBoundaryGuard.load_authorized_scopes_from_tasks_md(main_root, base_ref=ref_arg).items():
+                        scopes_out[p_k] = _merge_authorized_scope(scopes_out.get(p_k), sc_v)
+                return scopes_out
+
+            head_auth_scopes = _load_auth_for_ref(None)
             snap_src = tbg._snapshot_source(None)
             if os.path.lexists(snap_src):
-                if not tbg.verify(mode="tdd", authorized_scopes=auth_scopes).is_intact:
+                if not tbg.verify(mode="tdd", authorized_scopes=head_auth_scopes).is_intact:
+                    for c_id, _ in candidates:
+                        reject_reasons_map[c_id] = "snapshot_boundary_violation"
                     return set(), ""
 
             prop_clean_head: Optional[bool] = None
-            verified_by_bh: Dict[Tuple[str, str], bool] = {}
-            resolved: set[str] = set()
+            verified_by_bh: Dict[Tuple[str, str], Tuple[bool, str]] = {}
             for cid, rec in candidates:
+                if time.monotonic() >= eff_deadline:
+                    budget_exceeded_cids.add(cid)
+                    reject_reasons_map[cid] = "wall_clock_budget_exceeded"
+                    continue
                 prev_bh = str(rec.get("base_head") or "").strip()
                 raw_stash = str(rec.get("pre_edit_stash") or "").strip()
                 prev_stash = raw_stash if _HEX_OID_RE.match(raw_stash) else ""
@@ -2059,6 +2541,11 @@ class _StopQualityRules:
                     and cls.normalize_rel_path(str(x).strip()).lower() not in ("tasks.md", "handoff.md")
                 ]
                 if touched_non_ledger:
+                    to_ign = _rem(3.0)
+                    if to_ign is None:
+                        budget_exceeded_cids.add(cid)
+                        reject_reasons_map[cid] = "wall_clock_budget_exceeded"
+                        continue
                     ign_proc = subprocess.run(
                         [*git_base, "status", "--porcelain", "--ignored=matching", "--", *touched_non_ledger],
                         stdin=subprocess.DEVNULL,
@@ -2066,75 +2553,139 @@ class _StopQualityRules:
                         text=True,
                         encoding="utf-8",
                         errors="replace",
-                        timeout=3,
+                        timeout=to_ign,
                         check=False,
                     )
                     if ign_proc.returncode != 0 or ign_proc.stdout.strip() != "":
+                        reject_reasons_map[cid] = "ignored_touched_files_present"
                         continue
                 if not _HEX_OID_RE.match(prev_bh):
                     # Synthetic Stop-only records (`base_head == ""`, no non-ledger writes/shell-writes/overflow)
                     # or legacy empty-`base_head` records superseded by a newer clean substantive `turn_complete`
                     # session can reconcile once git workspace, snapshot, and property ledger are verified clean.
                     if _FlightReconciliation.has_non_ledger_write(rec) and not bool(rec.get("_superseded_by_complete")):
+                        reject_reasons_map[cid] = "empty_base_head_unsuperseded_write"
                         continue
                     if prop_clean_head is None:
                         prop_clean_head = not cls.verify_workspace_property_ledger(diff_ws)
                     if prop_clean_head:
                         resolved.add(cid)
+                        reasons_map[cid] = (
+                            "superseded_by_complete"
+                            if bool(rec.get("_superseded_by_complete"))
+                            else "empty_base_head_verified"
+                        )
+                    else:
+                        reject_reasons_map[cid] = "property_ledger_unclean"
                     continue
                 bh_key = (prev_bh, prev_stash)
                 if bh_key not in verified_by_bh:
                     ok_bh = False
+                    bh_reason = "lineage_verification_failed"
                     if prev_bh == cur_head:
-                        ok_bh = not cls.verify_workspace_property_ledger(diff_ws)
+                        if not cls.verify_workspace_property_ledger(diff_ws):
+                            ok_bh = True
+                            bh_reason = "head_unchanged_clean"
+                        else:
+                            bh_reason = "property_ledger_unclean"
                     else:
+                        to_anc = _rem(3.0)
+                        if to_anc is None:
+                            budget_exceeded_cids.add(cid)
+                            reject_reasons_map[cid] = "wall_clock_budget_exceeded"
+                            continue
                         anc_proc = subprocess.run(
                             [*git_base, "merge-base", "--is-ancestor", prev_bh, "HEAD"],
                             stdin=subprocess.DEVNULL,
                             capture_output=True,
-                            timeout=3,
+                            timeout=to_anc,
                             check=False,
                         )
-                        if anc_proc.returncode == 0:
-                            diff_proc = subprocess.run(
-                                [*git_base, "diff", "-U0", "--no-ext-diff", "--no-textconv", prev_bh],
-                                stdin=subprocess.DEVNULL,
-                                capture_output=True,
-                                text=True,
-                                encoding="utf-8",
-                                errors="replace",
-                                timeout=5,
-                                check=False,
+                        if anc_proc.returncode != 0:
+                            bh_reason = "non_ancestor_base_head"
+                        else:
+                            cand_auth_scopes = _load_auth_for_ref(prev_bh)
+                            tb_rep = tbg.verify(
+                                mode="tdd",
+                                base_ref=prev_bh,
+                                authorized_scopes=cand_auth_scopes,
                             )
-                            if diff_proc.returncode == 0:
-                                diff_clean = (
-                                    not diff_proc.stdout.strip()
-                                    or not inspect_git_diff(
-                                        diff_proc.stdout,
-                                        workspace=diff_ws,
-                                        base_ref=prev_bh,
-                                        pre_edit_stash=prev_stash,
-                                    )
+                            if not tb_rep.is_intact:
+                                bh_reason = "test_boundary_violation"
+                            elif cls.verify_workspace_property_ledger(diff_ws, base_ref=prev_bh):
+                                bh_reason = "property_ledger_unclean"
+                            else:
+                                to_diff = _rem(5.0)
+                                if to_diff is None:
+                                    budget_exceeded_cids.add(cid)
+                                    reject_reasons_map[cid] = "wall_clock_budget_exceeded"
+                                    continue
+                                diff_proc = subprocess.run(
+                                    [*git_base, "diff", "-U0", "--no-ext-diff", "--no-textconv", prev_bh],
+                                    stdin=subprocess.DEVNULL,
+                                    capture_output=True,
+                                    text=True,
+                                    encoding="utf-8",
+                                    errors="replace",
+                                    timeout=to_diff,
+                                    check=False,
                                 )
-                                if (
-                                    diff_clean
-                                    and tbg.verify(mode="tdd", base_ref=prev_bh, authorized_scopes=auth_scopes).is_intact
-                                    and not cls.verify_workspace_property_ledger(diff_ws, base_ref=prev_bh)
-                                ):
-                                    ok_bh = True
-                    verified_by_bh[bh_key] = ok_bh
-                if verified_by_bh[bh_key]:
+                                if diff_proc.returncode == 0:
+                                    if not diff_proc.stdout.strip():
+                                        ok_bh = True
+                                        bh_reason = "clean_lineage_verified"
+                                    else:
+                                        hist_findings = inspect_git_diff(
+                                            diff_proc.stdout,
+                                            workspace=diff_ws,
+                                            base_ref=prev_bh,
+                                            pre_edit_stash=prev_stash,
+                                            deadline=eff_deadline,
+                                            historical_reconcile=True,
+                                            skip_tbg_redundant_checks=True,
+                                        )
+                                        if any("wall-clock budget exceeded" in f for f in hist_findings):
+                                            budget_exceeded_cids.add(cid)
+                                            reject_reasons_map[cid] = "wall_clock_budget_exceeded"
+                                            continue
+                                        if not hist_findings:
+                                            ok_bh = True
+                                            bh_reason = "clean_lineage_verified"
+                                        else:
+                                            bh_reason = "diff_integrity_findings"
+                                else:
+                                    bh_reason = "git_diff_failed"
+                    verified_by_bh[bh_key] = (ok_bh, bh_reason)
+                bh_ok, bh_why = verified_by_bh[bh_key]
+                if bh_ok:
                     resolved.add(cid)
+                    reasons_map[cid] = bh_why
+                else:
+                    reject_reasons_map[cid] = bh_why
             return resolved, cur_head
+        except subprocess.TimeoutExpired:
+            if resolved and cur_head:
+                budget_exceeded_cids.update(cid for cid, _ in candidates if cid not in resolved)
+                return resolved, cur_head
+            budget_exceeded_cids.update(cid for cid, _ in candidates)
+            return set(), cur_head
         except Exception as exc:
+            _mark_transient()
             sys.stderr.write(
                 f"[Harness Stop Gate] Clean-lineage verification failed in `{workspace}` ({type(exc).__name__}): {exc}\n"
             )
             return set(), ""
 
     @classmethod
-    def read_git_blob_text(cls, workspace: Optional[Path], base_ref: str, rel_path: str) -> Optional[str]:
-        return cls.read_git_blob_text_ex(workspace, base_ref, rel_path)[0]
+    def read_git_blob_text(
+        cls,
+        workspace: Optional[Path],
+        base_ref: str,
+        rel_path: str,
+        *,
+        blob_cache: Optional[Mapping[Tuple[str, str], Tuple[Optional[str], str]]] = None,
+    ) -> Optional[str]:
+        return cls.read_git_blob_text_ex(workspace, base_ref, rel_path, blob_cache=blob_cache)[0]
 
     @classmethod
     def read_old_and_new_text_ex(
@@ -2142,9 +2693,11 @@ class _StopQualityRules:
         workspace: Optional[Path],
         base_ref: str,
         rel_path: str,
+        *,
+        blob_cache: Optional[Mapping[Tuple[str, str], Tuple[Optional[str], str]]] = None,
     ) -> Tuple[Optional[str], str, Optional[str], str]:
         """Reads `(old_git_text, old_status, new_disk_text, disk_status)` for `rel_path`."""
-        old_src, old_status = cls.read_git_blob_text_ex(workspace, base_ref, rel_path)
+        old_src, old_status = cls.read_git_blob_text_ex(workspace, base_ref, rel_path, blob_cache=blob_cache)
         new_src: Optional[str] = None
         disk_status = "missing"
         if workspace is not None:
@@ -2162,9 +2715,13 @@ class _StopQualityRules:
         workspace: Optional[Path],
         base_ref: str,
         rel_path: str,
+        *,
+        blob_cache: Optional[Mapping[Tuple[str, str], Tuple[Optional[str], str]]] = None,
     ) -> Tuple[Optional[str], Optional[str], str]:
         """Reads `(old_git_text, new_disk_text, disk_status)` for `rel_path`."""
-        old_src, _old_status, new_src, disk_status = cls.read_old_and_new_text_ex(workspace, base_ref, rel_path)
+        old_src, _old_status, new_src, disk_status = cls.read_old_and_new_text_ex(
+            workspace, base_ref, rel_path, blob_cache=blob_cache
+        )
         return old_src, new_src, disk_status
 
     @classmethod
@@ -2194,15 +2751,24 @@ class _StopQualityRules:
         auth_scope: Any,
         *,
         cached_new_spans: Optional[List[Tuple[int, int]]] = None,
+        blob_cache: Optional[Mapping[Tuple[str, str], Tuple[Optional[str], str]]] = None,
     ) -> List[str]:
         """Scans diff hunks inside Rust inline `#[cfg(test)]` blocks in non-test `.rs` files."""
         from guard.test_boundary import TestBoundaryGuard
 
-        old_src, new_src, disk_status = cls.read_old_and_new_text(workspace, base_ref, norm_path)
+        old_src, old_status, new_src, disk_status = cls.read_old_and_new_text_ex(
+            workspace, base_ref, norm_path, blob_cache=blob_cache
+        )
         findings: List[str] = []
         if workspace is not None and (disk_status in ("oversized", "symlink") or disk_status.startswith("error:")):
             findings.append(
                 f"Could not verify Rust inline `#[cfg(test)]` boundary in `{norm_path}` ({disk_status}) "
+                "— failing closed (GEMINI.md Rule 8 & Rule 9)."
+            )
+            return findings
+        if workspace is not None and old_status in ("error", "oversized", "budget_exceeded"):
+            findings.append(
+                f"Could not verify Rust inline `#[cfg(test)]` baseline in `{norm_path}` (`old={old_status}`) "
                 "— failing closed (GEMINI.md Rule 8 & Rule 9)."
             )
             return findings
@@ -2271,11 +2837,15 @@ class _StopQualityRules:
         workspace: Optional[Path],
         base_ref: str,
         auth_scope: Any,
+        *,
+        blob_cache: Optional[Mapping[Tuple[str, str], Tuple[Optional[str], str]]] = None,
     ) -> List[str]:
         """Scans non-test `.py` files for mutated/removed Python doctest `>>>` expectations or `+SKIP` markers."""
         from guard.test_boundary import TestBoundaryGuard
 
-        old_src, new_src, disk_status = cls.read_old_and_new_text(workspace, base_ref, norm_path)
+        old_src, old_status, new_src, disk_status = cls.read_old_and_new_text_ex(
+            workspace, base_ref, norm_path, blob_cache=blob_cache
+        )
         findings: List[str] = []
         if workspace is not None and (disk_status in ("oversized", "symlink") or disk_status.startswith("error:")):
             if auth_scope is not None or any(
@@ -2283,6 +2853,17 @@ class _StopQualityRules:
             ):
                 findings.append(
                     f"Could not verify Python doctest expectations in `{norm_path}` ({disk_status}) "
+                    "— failing closed (GEMINI.md Rule 8 & Rule 9)."
+                )
+            return findings
+        if workspace is not None and old_status in ("error", "oversized", "budget_exceeded"):
+            if (
+                old_status == "budget_exceeded"
+                or auth_scope is not None
+                or any(cls.DOCTEST_PROMPT_RE.match(b) or cls.DOCTEST_SKIP_RE.search(b) for _, _, b, _ in events)
+            ):
+                findings.append(
+                    f"Could not verify Python doctest baseline in `{norm_path}` (`old={old_status}`) "
                     "— failing closed (GEMINI.md Rule 8 & Rule 9)."
                 )
             return findings
@@ -2374,6 +2955,8 @@ class _StopQualityRules:
         added_lines: Sequence[str],
         workspace: Optional[Path],
         base_ref: str,
+        *,
+        blob_cache: Optional[Mapping[Tuple[str, str], Tuple[Optional[str], str]]] = None,
     ) -> List[str]:
         """Unconditionally flags manifest test scripts replaced with a no-op (even when authorized)."""
         from guard.test_boundary import TestBoundaryGuard
@@ -2381,7 +2964,9 @@ class _StopQualityRules:
         name = Path(norm_path).name
         if name not in ("package.json", "pyproject.toml"):
             return []
-        old_src, new_src, disk_status = cls.read_old_and_new_text(workspace, base_ref, norm_path)
+        old_src, new_src, disk_status = cls.read_old_and_new_text(
+            workspace, base_ref, norm_path, blob_cache=blob_cache
+        )
         if workspace is not None and (disk_status in ("oversized", "symlink") or disk_status.startswith("error:")):
             return [
                 f"Could not verify manifest test scripts in `{norm_path}` ({disk_status}) "
@@ -2493,6 +3078,10 @@ def _extract_latest_assistant_message(payload: Dict[str, Any]) -> str:
                     return content.strip()
     return ""
 
+_STOP_GATE_BUDGET_SECONDS = 12.0
+_RECONCILE_BUDGET_SECONDS = 6.0
+
+
 def _record_flight_stop(
     workspace: Optional[Path],
     conv_id: str,
@@ -2501,13 +3090,15 @@ def _record_flight_stop(
     workspace_clean: bool = False,
     deferred_question: bool = False,
     create_if_missing: bool = False,
+    deadline: Optional[float] = None,
 ) -> None:
     """
     Reconciles the per-conversation workspace flight record when a turn reaches `handle_stop`
     normally, transitioning `conv_id`'s status from `"in_flight"` to `"turn_complete"` (`0` findings)
     or `"in_progress_blocked"` (`>0` findings), without allowing a read-only or sibling conversation
     to overwrite another worker's live `"in_flight"` record or erase unrecovered crash/blocked state
-    on a still-dirty workspace.
+    on a still-dirty workspace. Records explicit historical-lineage reconciliation provenance
+    (`closed_verified` / `rejected` / `budget_exceeded`) within a bounded wall-clock budget (ADR-0029).
     """
     flight_file = _flight_recorder_file()
     if workspace is None or not workspace.is_dir():
@@ -2528,9 +3119,30 @@ def _record_flight_stop(
         ws_resolved = workspace.resolve()
         ws_key = str(ws_resolved)
         is_git_ws = _is_git_repo_workspace(ws_resolved)
+        reconcile_deadline = (
+            min(deadline, time.monotonic() + _RECONCILE_BUDGET_SECONDS)
+            if deadline is not None
+            else (time.monotonic() + _RECONCILE_BUDGET_SECONDS)
+        )
+        cur_head_fast = ""
+        auth_digest_fast = ""
+        head_digest_loaded = False
+
+        def _ensure_head_and_digest(*, force_refresh: bool = False) -> Tuple[str, str]:
+            nonlocal cur_head_fast, auth_digest_fast, head_digest_loaded
+            if head_digest_loaded and not force_refresh:
+                return cur_head_fast, auth_digest_fast
+            head_digest_loaded = True
+            if not is_git_ws:
+                return "", ""
+            cur_head_fast = _FlightReconciliation.read_git_head_oid(ws_resolved, timeout=2.0)
+            auth_digest_fast = _FlightReconciliation.compute_workspace_auth_digest(ws_resolved) if cur_head_fast else ""
+            return cur_head_fast, auth_digest_fast
+
         resolved_cids: set[str] = set()
         verified_head = ""
         cand_by_cid: Dict[str, Dict[str, Any]] = {}
+        reconcile_meta: Dict[str, Any] = {}
         for _attempt in range(2):
             need_verify: List[Tuple[str, Dict[str, Any]]] = []
             with file_lock(flight_file, timeout=HOOK_LOCK_TIMEOUT):
@@ -2595,10 +3207,88 @@ def _record_flight_stop(
                     atomic_write_json(flight_file, ledger)
                     return
 
-                if not isinstance(self_entry, dict):
+                def _apply_sibling_reconcile_result(
+                    s_cid: str,
+                    s_rec: Dict[str, Any],
+                    now_iso: str,
+                    *,
+                    can_clear: bool,
+                    close_reason: str,
+                ) -> bool:
+                    """Updates `convs[s_cid]` with explicit provenance; returns True when resolved cleanly."""
+                    if can_clear:
+                        s_upd = dict(s_rec)
+                        s_upd["status"] = "turn_complete"
+                        s_upd["last_stop_findings_count"] = 0
+                        s_upd["updated_at"] = now_iso
+                        s_upd.pop("reconcile_rejected", None)
+                        s_upd["reconciliation"] = {
+                            "state": "closed_verified",
+                            "closed_by": conv_id,
+                            "closed_at": now_iso,
+                            "verified_head": verified_head,
+                            "reason": close_reason,
+                        }
+                        convs[s_cid] = s_upd
+                        return True
+                    budget_cids = reconcile_meta.get("budget_exceeded") or set()
+                    reject_reasons = reconcile_meta.get("reject_reasons") or {}
+                    transient_abort = bool(reconcile_meta.get("transient_abort"))
+                    checked_hd = str(reconcile_meta.get("cur_head") or verified_head or cur_head_fast or "")
+                    if is_git_ws and s_cid in cand_by_cid and s_cid not in resolved_cids:
+                        s_rej = dict(s_rec)
+                        if s_cid in budget_cids:
+                            s_rej["reconciliation"] = {
+                                "state": "budget_exceeded",
+                                "checked_head": checked_hd,
+                                "checked_at": now_iso,
+                                "reason": "wall_clock_budget_exceeded",
+                            }
+                            convs[s_cid] = s_rej
+                        elif not transient_abort:
+                            det_reason = str(reject_reasons.get(s_cid) or "")
+                            if det_reason and det_reason not in ("wall_clock_budget_exceeded", "git_diff_failed"):
+                                lock2_hd, lock2_ad = _ensure_head_and_digest(force_refresh=True)
+                                if lock2_hd and lock2_ad and (not checked_hd or checked_hd == lock2_hd):
+                                    s_rej["reconcile_rejected"] = True
+                                    s_rej["reconciliation"] = {
+                                        "state": "rejected",
+                                        "checked_head": lock2_hd,
+                                        "checked_at": now_iso,
+                                        "auth_digest": lock2_ad,
+                                        "reason": det_reason,
+                                    }
+                                    convs[s_cid] = s_rej
+                    return False
+
+                def _pending_reconcile_cands() -> List[Tuple[str, Dict[str, Any]]]:
+                    raw_cands = _FlightReconciliation.collect_candidates(convs, conv_id, ref_now)
+                    if not raw_cands:
+                        return []
+                    ch_f, ad_f = _ensure_head_and_digest()
+                    return [
+                        (c_id, c_rec)
+                        for c_id, c_rec in raw_cands
+                        if not _FlightReconciliation.is_cached_rejection(c_rec, ch_f, ad_f)
+                    ]
+
+                is_post_only_complete_self = (
+                    isinstance(self_entry, dict)
+                    and not _is_substantive_flight_record(self_entry)
+                    and str(self_entry.get("status") or "") == "turn_complete"
+                )
+                if not isinstance(self_entry, dict) or is_post_only_complete_self:
                     if findings_count == 0:
                         if active_in_flight_sibling:
-                            if pruned_dead:
+                            if is_post_only_complete_self:
+                                cleaned_self = dict(self_entry)
+                                cleaned_self["post_tool_events"] = []
+                                convs[conv_id] = cleaned_self
+                                ledger[ws_key] = _rebuild_ws_flight_entry(
+                                    ws_key, convs, primary_conv=active_in_flight_sibling
+                                )
+                                atomic_write_json(flight_file, ledger)
+                            elif pruned_dead:
                                 atomic_write_json(flight_file, ledger)
                             return
                         has_unrecovered_sibling = any(
@@ -2606,20 +3296,35 @@ def _record_flight_stop(
                             for rec in sibling_entries.values()
                         )
                         if not workspace_clean and has_unrecovered_sibling:
-                            if pruned_dead:
+                            if is_post_only_complete_self:
+                                cleaned_self = dict(self_entry)
+                                cleaned_self["post_tool_events"] = []
+                                convs[conv_id] = cleaned_self
+                                first_unrec = next(
+                                    (
+                                        sc
+                                        for sc, sr in reversed(list(sibling_entries.items()))
+                                        if str(sr.get("status") or "") in _UNRECOVERED_FLIGHT_STATES
+                                    ),
+                                    conv_id,
+                                )
+                                ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=first_unrec)
+                                atomic_write_json(flight_file, ledger)
+                            elif pruned_dead:
                                 atomic_write_json(flight_file, ledger)
                             return
                         if workspace_clean:
                             if _attempt == 0 and is_git_ws:
-                                need_verify = _FlightReconciliation.collect_candidates(convs, conv_id, ref_now)
+                                need_verify = _pending_reconcile_cands()
                             if not need_verify:
                                 head_still_matches = (
                                     _FlightReconciliation.verify_clean_git_toctou(ws_resolved, verified_head)
-                                    if is_git_ws
-                                    else True
+                                    if (is_git_ws and bool(verified_head))
+                                    else (not is_git_ws)
                                 )
                                 now_iso = _utc_now_iso()
                                 unresolved_sib_cid = ""
+                                reasons_map = reconcile_meta.get("reasons") or {}
                                 for s_cid, s_rec in reversed(list(convs.items())):
                                     if not _FlightReconciliation.is_reconcilable(s_cid, s_rec, conv_id, ref_now):
                                         continue
@@ -2630,42 +3335,48 @@ def _record_flight_stop(
                                             and s_cid in resolved_cids
                                             and _FlightReconciliation.matches_snapshot(s_rec, snap_rec)
                                         )
+                                        c_reason = str(reasons_map.get(s_cid) or "clean_lineage_verified")
                                     else:
                                         # Non-git clean read-only Stop clears only acknowledged `interrupted_notified`
                                         # (never `in_progress_blocked` or stale `in_flight` without git lineage proof).
                                         can_clear = str(s_rec.get("status") or "") == "interrupted_notified"
-                                    if can_clear:
-                                        s_upd = dict(s_rec)
-                                        s_upd["status"] = "turn_complete"
-                                        s_upd["last_stop_findings_count"] = 0
-                                        s_upd["updated_at"] = now_iso
-                                        s_upd.pop("reconcile_rejected", None)
-                                        convs[s_cid] = s_upd
-                                    else:
-                                        if is_git_ws and s_cid in cand_by_cid and s_cid not in resolved_cids:
-                                            s_rej = dict(s_rec)
-                                            s_rej["reconcile_rejected"] = True
-                                            convs[s_cid] = s_rej
+                                        c_reason = "non_git_interrupted_acknowledged"
+                                    if not _apply_sibling_reconcile_result(
+                                        s_cid, s_rec, now_iso, can_clear=can_clear, close_reason=c_reason
+                                    ):
                                         if not unresolved_sib_cid:
                                             unresolved_sib_cid = s_cid
                                 max_seq = max((_safe_int(rec.get("seq"), default=0) for rec in convs.values()), default=0)
-                                convs[conv_id] = {
-                                    "workspace": ws_key,
-                                    "conversation_id": conv_id,
-                                    "status": "turn_complete",
-                                    "seq": max_seq + 1,
-                                    "updated_at": now_iso,
-                                    "base_head": "",
-                                    "pre_edit_stash": "",
-                                    "last_tool": "stop",
-                                    "last_target": "",
-                                    "touched_files": [],
-                                    "last_stop_findings_count": 0,
-                                }
+                                base_self = dict(self_entry) if is_post_only_complete_self else {}
+                                base_self.update(
+                                    {
+                                        "workspace": ws_key,
+                                        "conversation_id": conv_id,
+                                        "status": "turn_complete",
+                                        "seq": max_seq + 1,
+                                        "updated_at": now_iso,
+                                        "base_head": "",
+                                        "pre_edit_stash": "",
+                                        "last_tool": "stop",
+                                        "last_target": "",
+                                        "touched_files": [],
+                                        "last_stop_findings_count": 0,
+                                        "workspace_clean": True,
+                                        "post_tool_events": [],
+                                    }
+                                )
+                                convs[conv_id] = base_self
                                 primary_c = unresolved_sib_cid or conv_id
                                 ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=primary_c)
                                 atomic_write_json(flight_file, ledger)
                                 return
+                        elif is_post_only_complete_self:
+                            cleaned_self = dict(self_entry)
+                            cleaned_self["post_tool_events"] = []
+                            convs[conv_id] = cleaned_self
+                            ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=conv_id)
+                            atomic_write_json(flight_file, ledger)
+                            return
                         elif pruned_dead:
                             atomic_write_json(flight_file, ledger)
                             return
@@ -2673,19 +3384,24 @@ def _record_flight_stop(
                             return
                     else:
                         max_seq = max((_safe_int(rec.get("seq"), default=0) for rec in convs.values()), default=0)
-                        convs[conv_id] = {
-                            "workspace": ws_key,
-                            "conversation_id": conv_id,
-                            "status": "in_progress_blocked",
-                            "seq": max_seq + 1,
-                            "updated_at": _utc_now_iso(),
-                            "base_head": "",
-                            "pre_edit_stash": "",
-                            "last_tool": "stop",
-                            "last_target": "(workspace diff)",
-                            "touched_files": [],
-                            "last_stop_findings_count": _safe_int(findings_count, default=0),
-                        }
+                        base_blk = dict(self_entry) if is_post_only_complete_self else {}
+                        base_blk.update(
+                            {
+                                "workspace": ws_key,
+                                "conversation_id": conv_id,
+                                "status": "in_progress_blocked",
+                                "seq": max_seq + 1,
+                                "updated_at": _utc_now_iso(),
+                                "base_head": "",
+                                "pre_edit_stash": "",
+                                "last_tool": "stop",
+                                "last_target": "(workspace diff)",
+                                "touched_files": [],
+                                "last_stop_findings_count": _safe_int(findings_count, default=0),
+                                "workspace_clean": bool(workspace_clean),
+                            }
+                        )
+                        convs[conv_id] = base_blk
                         ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=conv_id)
                         atomic_write_json(flight_file, ledger)
                         return
@@ -2706,6 +3422,8 @@ def _record_flight_stop(
                     updated["last_stop_findings_count"] = _safe_int(findings_count, default=0)
                     updated["updated_at"] = now_iso
                     updated["workspace_clean"] = bool(workspace_clean)
+                    if findings_count == 0:
+                        updated["post_tool_events"] = []
                     if findings_count == 0 and not can_reconcile_siblings:
                         updated["skipped_sibling_reconcile"] = True
                     else:
@@ -2713,14 +3431,16 @@ def _record_flight_stop(
                     updated.pop("deferred_question", None)
                     updated.pop("reconcile_rejected", None)
                     if _attempt == 0 and can_reconcile_siblings:
-                        need_verify = _FlightReconciliation.collect_candidates(convs, conv_id, ref_now)
+                        need_verify = _pending_reconcile_cands()
                     if not need_verify:
-                        convs[conv_id] = updated
                         unresolved_sib_cid = ""
-                        if can_reconcile_siblings and cand_by_cid:
-                            head_still_matches = _FlightReconciliation.verify_clean_git_toctou(
-                                ws_resolved, verified_head
+                        if can_reconcile_siblings:
+                            head_still_matches = (
+                                _FlightReconciliation.verify_clean_git_toctou(ws_resolved, verified_head)
+                                if bool(verified_head)
+                                else False
                             )
+                            reasons_map = reconcile_meta.get("reasons") or {}
                             for s_cid, s_rec in reversed(list(convs.items())):
                                 if not _FlightReconciliation.is_reconcilable(s_cid, s_rec, conv_id, ref_now):
                                     continue
@@ -2730,20 +3450,19 @@ def _record_flight_stop(
                                     and s_cid in resolved_cids
                                     and _FlightReconciliation.matches_snapshot(s_rec, snap_rec)
                                 )
-                                if can_clear:
-                                    s_upd = dict(s_rec)
-                                    s_upd["status"] = "turn_complete"
-                                    s_upd["last_stop_findings_count"] = 0
-                                    s_upd["updated_at"] = now_iso
-                                    s_upd.pop("reconcile_rejected", None)
-                                    convs[s_cid] = s_upd
-                                else:
-                                    if s_cid in cand_by_cid and s_cid not in resolved_cids:
-                                        s_rej = dict(s_rec)
-                                        s_rej["reconcile_rejected"] = True
-                                        convs[s_cid] = s_rej
+                                c_reason = str(reasons_map.get(s_cid) or "clean_lineage_verified")
+                                if not _apply_sibling_reconcile_result(
+                                    s_cid, s_rec, now_iso, can_clear=can_clear, close_reason=c_reason
+                                ):
                                     if not unresolved_sib_cid:
                                         unresolved_sib_cid = s_cid
+                        if unresolved_sib_cid:
+                            updated["historical_reconciliation_pending"] = True
+                        else:
+                            updated.pop("historical_reconciliation_pending", None)
+                        if findings_count == 0 and (verified_head or cur_head_fast):
+                            updated["turn_verified_head"] = verified_head or cur_head_fast
+                        convs[conv_id] = updated
                         if findings_count == 0 and active_in_flight_sibling:
                             primary = active_in_flight_sibling
                         elif findings_count == 0 and unresolved_sib_cid:
@@ -2754,9 +3473,21 @@ def _record_flight_stop(
                         atomic_write_json(flight_file, ledger)
                         return
             cand_by_cid = dict(need_verify)
-            resolved_cids, verified_head = _StopQualityRules.verify_cleanly_resolved_unrecovered(
-                ws_resolved, need_verify
-            )
+            reconcile_meta = {}
+            verify_fn = _StopQualityRules.verify_cleanly_resolved_unrecovered
+            try:
+                _vparams = inspect.signature(verify_fn).parameters
+            except (TypeError, ValueError):
+                _vparams = {}
+            if "deadline" in _vparams and "meta_out" in _vparams:
+                resolved_cids, verified_head = verify_fn(
+                    ws_resolved,
+                    need_verify,
+                    deadline=reconcile_deadline,
+                    meta_out=reconcile_meta,
+                )
+            else:
+                resolved_cids, verified_head = verify_fn(ws_resolved, need_verify)
     except (OSError, RuntimeError, TimeoutError) as exc:
         sys.stderr.write(
             f"[Harness Stop Gate] Failed recording stop state in `{flight_file}` ({type(exc).__name__}): {exc}\n"
@@ -3304,24 +4035,14 @@ _UNTRACKED_MAX_FILES = 200
 
 _UNTRACKED_MAX_BYTES = 1024 * 1024
 
-_INSCOPE_UNTRACKED_CODE_EXTS = (
-    ".py",
-    ".js",
-    ".ts",
-    ".tsx",
-    ".jsx",
-    ".mjs",
-    ".cjs",
-    ".go",
-    ".rs",
-    ".java",
-    ".kt",
-    ".kts",
-    ".cs",
-    ".swift",
-    ".dart",
-    ".rb",
-    *_UI_SLOP_EXTENSIONS,
+_STRUCTURED_VALIDATE_EXTS = (".json", ".toml", ".svg")
+
+_INSCOPE_UNTRACKED_CODE_EXTS = tuple(
+    sorted(
+        set(_StopQualityRules.SOURCE_CODE_WRITE_EXTS)
+        | set(_UI_SLOP_EXTENSIONS)
+        | set(_STRUCTURED_VALIDATE_EXTS)
+    )
 )
 
 def _unquote_git_diff_path(header_line: str, prefix: str = "b/") -> str:
@@ -3467,6 +4188,9 @@ def inspect_git_diff(
     base_ref: str = "",
     pre_edit_stash: str = "",
     trust_workspace_tasks: bool = True,
+    deadline: Optional[float] = None,
+    historical_reconcile: bool = False,
+    skip_tbg_redundant_checks: bool = False,
 ) -> List[str]:
     """
     Scans a unified git diff (`git diff -U0`) for:
@@ -3531,10 +4255,26 @@ def inspect_git_diff(
         )
     if workspace is not None:
         if trust_workspace_tasks or not base_ref:
-            auth_scopes = TestBoundaryGuard.load_authorized_scopes_from_tasks_md(workspace)
+            auth_scopes = TestBoundaryGuard.load_authorized_scopes_from_tasks_md(
+                workspace,
+                base_ref=base_ref or None,
+            )
         else:
             ref_tasks = _StopQualityRules.read_git_blob_text(workspace, base_ref, "tasks.md")
-            auth_scopes = TestBoundaryGuard.parse_authorized_scopes_text(ref_tasks) if ref_tasks else {}
+            parsed_ref_scopes = TestBoundaryGuard.parse_authorized_scopes_text(ref_tasks) if ref_tasks else {}
+            auth_scopes = (
+                TestBoundaryGuard._filter_expired_authorized_scopes(
+                    workspace,
+                    parsed_ref_scopes,
+                    tasks_text=ref_tasks,
+                    tasks_file=None,
+                    handoff_dir=workspace,
+                    base_ref=base_ref,
+                    tasks_from_git_ref=base_ref,
+                )
+                if ref_tasks and parsed_ref_scopes
+                else {}
+            )
     else:
         auth_scopes = {}
     non_empty_auth_paths: set[str] = set()
@@ -3543,10 +4283,10 @@ def inspect_git_diff(
         norm_ak = _StopQualityRules.normalize_rel_path(p_k)
         if not norm_ak or norm_ak.lower() in _EMPTY_AUTH_TOKENS:
             continue
-        if not sc_v.is_scoped:
+        if sc_v.allows_whole_file:
             unscoped_auth_paths.add(norm_ak)
             non_empty_auth_paths.add(norm_ak)
-        elif (sc_v.symbols is not None and len(sc_v.symbols) > 0) or (sc_v.sections is not None and len(sc_v.sections) > 0):
+        elif sc_v.allows_modification:
             non_empty_auth_paths.add(norm_ak)
     rs_hunk_events: Dict[str, List[Tuple[str, int, str, str]]] = {}
     py_hunk_events: Dict[str, List[Tuple[str, int, str, str]]] = {}
@@ -3906,14 +4646,76 @@ def inspect_git_diff(
                 "`## Authorized Test Modifications` in `tasks.md` (GEMINI.md Rule 9)."
             )
 
-    if workspace is not None and _is_git_repo_workspace(workspace):
+    # ADR-0029 (F-01): Batch-prefetch all needed baseline git blobs per ref via `git ls-tree` +
+    # `git cat-file --batch` instead of per-file subprocess pairs, bounded by `deadline`.
+    blob_cache: Dict[Tuple[str, str], Tuple[Optional[str], str]] = {}
+    budget_hit = False
+    is_git_ws_diff = workspace is not None and _is_git_repo_workspace(workspace)
+    if is_git_ws_diff and workspace is not None:
+        ref_to_paths: Dict[str, List[str]] = {}
+        eff_diff_ref = (base_ref or "HEAD").strip()
+
+        def _queue_blob(ref_s: str, rel_s: str) -> None:
+            norm_s = _StopQualityRules.normalize_rel_path(rel_s)
+            if norm_s:
+                ref_to_paths.setdefault(ref_s, []).append(norm_s)
+
+        if not skip_tbg_redundant_checks:
+            for norm_path in sorted(modified_test_files):
+                if norm_path.lower().endswith(".py") and norm_path in file_is_partial and not _is_test_authorized(norm_path):
+                    _queue_blob(eff_diff_ref, norm_path)
+        for rs_path in sorted(rs_hunk_events):
+            if rs_path not in deleted_all_files:
+                _queue_blob(eff_diff_ref, rs_path)
+        for py_path in sorted(py_hunk_events):
+            if py_path not in deleted_all_files and not _cached_is_exempt_scanner(py_path):
+                _queue_blob(eff_diff_ref, py_path)
+        for mf_path in sorted(file_added_lines):
+            if mf_path not in deleted_all_files and Path(mf_path).name in ("package.json", "pyproject.toml"):
+                _queue_blob(eff_diff_ref, mf_path)
+        for sc_path, sc_obj in sorted(auth_scopes.items()):
+            if (
+                sc_obj.is_scoped
+                and sc_path not in deleted_all_files
+                and sc_path in file_added_lines
+                and (_cached_is_test_path(sc_path) or Path(sc_path).name in TestBoundaryGuard.KNOWN_CONFIG_NAMES)
+            ):
+                _queue_blob(eff_diff_ref, sc_path)
+        ui_base_ref_pref = pre_edit_stash if _HEX_OID_RE.match(pre_edit_stash) else eff_diff_ref
+        for norm_path in file_added_lines:
+            if (
+                norm_path not in deleted_all_files
+                and norm_path not in file_is_new
+                and norm_path not in copy_targets
+                and (not _cached_is_test_path(norm_path))
+                and norm_path.lower().endswith(_UI_SLOP_EXTENSIONS)
+            ):
+                baseline_rel = rename_sources.get(norm_path, norm_path)
+                if _is_gated_ui_path(baseline_rel):
+                    _queue_blob(ui_base_ref_pref, baseline_rel)
+        for batch_ref, batch_paths in ref_to_paths.items():
+            if deadline is not None and time.monotonic() >= deadline:
+                budget_hit = True
+                break
+            batch_res = _StopQualityRules.read_git_blobs_batch_ex(
+                workspace, batch_ref, batch_paths, deadline=deadline
+            )
+            for b_path, b_val in batch_res.items():
+                blob_cache[(batch_ref, b_path)] = b_val
+                if b_val[1] == "budget_exceeded":
+                    budget_hit = True
+
+    if is_git_ws_diff and workspace is not None and not skip_tbg_redundant_checks and not budget_hit:
         for norm_path in sorted(modified_test_files):
+            if deadline is not None and time.monotonic() >= deadline:
+                budget_hit = True
+                break
             if not norm_path.lower().endswith(".py") or norm_path not in file_is_partial or _is_test_authorized(norm_path):
                 continue
             old_t_src, old_t_status, new_t_src, st_t = _StopQualityRules.read_old_and_new_text_ex(
-                workspace, base_ref, norm_path
+                workspace, base_ref, norm_path, blob_cache=blob_cache
             )
-            if old_t_status in ("error", "oversized"):
+            if old_t_status in ("error", "oversized", "budget_exceeded"):
                 findings.append(
                     f"Could not verify Python test boundary in `{norm_path}` (`old={old_t_status}`) "
                     "— failing closed (GEMINI.md Rule 8 & Rule 9)."
@@ -3929,17 +4731,21 @@ def inspect_git_diff(
                         "— weakening existing tests without authorization is forbidden (GEMINI.md Rule 9)."
                     )
 
-    # Validate up to 20 modified structured/UI files and up to 40 modified Python files (.py AST + stub check)
+    # Validate modified structured/UI files (cap 20) and Python files (cap 40 interactively;
+    # unbounded within wall-clock budget during historical clean-lineage reconciliation per F-02).
     checked_structured = 0
     checked_py = 0
     py_cap_overflow = 0
     struct_cap_overflow = 0
     ui_cap_overflow = 0
     for norm_path, added_lines in file_added_lines.items():
+        if deadline is not None and time.monotonic() >= deadline:
+            budget_hit = True
+            break
         if norm_path in deleted_all_files:
             continue
         lower_path = norm_path.lower()
-        is_struct = lower_path.endswith((".json", ".toml", ".svg"))
+        is_struct = lower_path.endswith(_STRUCTURED_VALIDATE_EXTS)
         is_ui = (not _cached_is_test_path(norm_path)) and lower_path.endswith(_UI_SLOP_EXTENSIONS)
         is_py = lower_path.endswith(".py")
         if not is_struct and not is_ui and not is_py:
@@ -3956,7 +4762,7 @@ def inspect_git_diff(
         if disk_status == "missing" and not added_lines:
             continue
         if is_py:
-            if checked_py >= 40:
+            if not historical_reconcile and checked_py >= 40:
                 py_cap_overflow += 1
                 continue
             checked_py += 1
@@ -3995,7 +4801,7 @@ def inspect_git_diff(
                 )
             continue
 
-        if checked_structured >= 20:
+        if not historical_reconcile and checked_structured >= 20:
             if is_struct:
                 struct_cap_overflow += 1
             if is_ui:
@@ -4039,7 +4845,7 @@ def inspect_git_diff(
                     workspace is not None
                     and norm_path not in file_is_new
                     and norm_path not in copy_targets
-                    and _is_git_repo_workspace(workspace)
+                    and is_git_ws_diff
                 ):
                     baseline_rel = rename_sources.get(norm_path, norm_path)
                     rename_still_exists = (
@@ -4048,7 +4854,7 @@ def inspect_git_diff(
                     if _is_gated_ui_path(baseline_rel) and not rename_still_exists:
                         ui_base_ref = pre_edit_stash if _HEX_OID_RE.match(pre_edit_stash) else (base_ref or "HEAD")
                         old_ui_src, old_ui_status = _StopQualityRules.read_git_blob_text_ex(
-                            workspace, ui_base_ref, baseline_rel
+                            workspace, ui_base_ref, baseline_rel, blob_cache=blob_cache
                         )
                         if old_ui_status == "ok" and old_ui_src is not None:
                             ui_baseline = old_ui_src
@@ -4098,39 +4904,64 @@ def inspect_git_diff(
                 )
                 break
 
-    findings.extend(
-        _scan_stale_negative_assertions(removed_by_prod_file, all_added_lines, modified_test_files, workspace)
-    )
+    if not budget_hit and (deadline is None or time.monotonic() < deadline):
+        findings.extend(
+            _scan_stale_negative_assertions(removed_by_prod_file, all_added_lines, modified_test_files, workspace)
+        )
+    elif not budget_hit:
+        budget_hit = True
 
     # W2: Rust inline `#[cfg(test)]`, Python doctest `>>>`, unconditional manifest no-op test scripts, and scoped auth
-    for rs_path, rs_evs in sorted(rs_hunk_events.items()):
-        if rs_path in deleted_all_files:
-            continue
-        findings.extend(
-            _StopQualityRules.inspect_rust_inline_test_hunks(
-                rs_path,
-                rs_evs,
-                workspace,
-                base_ref,
-                auth_scopes.get(rs_path),
-                cached_new_spans=rs_new_spans_cache.get(rs_path),
+    if not budget_hit:
+        for rs_path, rs_evs in sorted(rs_hunk_events.items()):
+            if deadline is not None and time.monotonic() >= deadline:
+                budget_hit = True
+                break
+            if rs_path in deleted_all_files:
+                continue
+            findings.extend(
+                _StopQualityRules.inspect_rust_inline_test_hunks(
+                    rs_path,
+                    rs_evs,
+                    workspace,
+                    base_ref,
+                    auth_scopes.get(rs_path),
+                    cached_new_spans=rs_new_spans_cache.get(rs_path),
+                    blob_cache=blob_cache,
+                )
             )
-        )
-    for py_path, py_evs in sorted(py_hunk_events.items()):
-        if py_path in deleted_all_files or _cached_is_exempt_scanner(py_path):
-            continue
-        findings.extend(
-            _StopQualityRules.inspect_python_doctest_hunks(
-                py_path, py_evs, workspace, base_ref, auth_scopes.get(py_path)
+    if not budget_hit:
+        for py_path, py_evs in sorted(py_hunk_events.items()):
+            if deadline is not None and time.monotonic() >= deadline:
+                budget_hit = True
+                break
+            if py_path in deleted_all_files or _cached_is_exempt_scanner(py_path):
+                continue
+            findings.extend(
+                _StopQualityRules.inspect_python_doctest_hunks(
+                    py_path, py_evs, workspace, base_ref, auth_scopes.get(py_path), blob_cache=blob_cache
+                )
             )
-        )
-    for mf_path, mf_added in sorted(file_added_lines.items()):
-        if mf_path in deleted_all_files or Path(mf_path).name not in ("package.json", "pyproject.toml"):
-            continue
-        findings.extend(_StopQualityRules.inspect_manifest_noop_hunks(mf_path, mf_added, workspace, base_ref))
+    if not budget_hit:
+        for mf_path, mf_added in sorted(file_added_lines.items()):
+            if deadline is not None and time.monotonic() >= deadline:
+                budget_hit = True
+                break
+            if mf_path in deleted_all_files or Path(mf_path).name not in ("package.json", "pyproject.toml"):
+                continue
+            if skip_tbg_redundant_checks and len(Path(mf_path).parts) <= 1:
+                continue
+            findings.extend(
+                _StopQualityRules.inspect_manifest_noop_hunks(
+                    mf_path, mf_added, workspace, base_ref, blob_cache=blob_cache
+                )
+            )
 
-    if workspace is not None and auth_scopes and _is_git_repo_workspace(workspace):
+    if not budget_hit and not skip_tbg_redundant_checks and is_git_ws_diff and workspace is not None and auth_scopes:
         for sc_path, sc_obj in sorted(auth_scopes.items()):
+            if deadline is not None and time.monotonic() >= deadline:
+                budget_hit = True
+                break
             if not sc_obj.is_scoped:
                 continue
             if not _cached_is_test_path(sc_path) and Path(sc_path).name not in TestBoundaryGuard.KNOWN_CONFIG_NAMES:
@@ -4138,13 +4969,13 @@ def inspect_git_diff(
             if sc_path in deleted_all_files:
                 findings.append(
                     f"Out-of-scope authorized deletion in `{sc_path}` "
-                    "— scoped `[symbols: ...]` / `[sections: ...]` authorization never permits deleting the file (GEMINI.md Rule 9)."
+                    "— scoped `[symbols: ...]` / `[sections: ...]` / `[scope: file]` authorization never permits deleting the file (GEMINI.md Rule 9)."
                 )
                 continue
             if sc_path not in file_added_lines:
                 continue
             old_sc_src, old_sc_status, new_sc_src, st_sc = _StopQualityRules.read_old_and_new_text_ex(
-                workspace, base_ref, sc_path
+                workspace, base_ref, sc_path, blob_cache=blob_cache
             )
             if (
                 old_sc_status == "missing"
@@ -4166,14 +4997,24 @@ def inspect_git_diff(
                     "— failing closed (GEMINI.md Rule 8 & Rule 9)."
                 )
                 continue
+            if not sc_obj.allows_modification and _cached_is_test_path(sc_path):
+                rem_sc, _add_sc = TestBoundaryGuard._line_changes(old_sc_src, new_sc_src)
+                if not rem_sc:
+                    continue
             sc_errs = TestBoundaryGuard.check_scoped_authorization(
                 sc_path, old_sc_src, new_sc_src, sc_obj, mode="tdd"
             )
             for err in sc_errs[:3]:
                 findings.append(
                     f"Out-of-scope authorized modification in `{sc_path}` (`{err}`) "
-                    "— edits must stay strictly within declared `[symbols: ...]` / `[sections: ...]` scope (GEMINI.md Rule 9)."
+                    "— edits must stay strictly within declared `[symbols: ...]` / `[sections: ...]` / `[scope: file]` scope (GEMINI.md Rule 9)."
                 )
+
+    if budget_hit:
+        findings.append(
+            "Stop-gate internal wall-clock budget exceeded during diff inspection "
+            "— run project verification checks explicitly or split large diffs before completing (ADR-0029 / GEMINI.md Rule 8)."
+        )
 
     # Deduplicate while preserving order
     seen = set()
@@ -4402,7 +5243,33 @@ def _collect_workspace_diff_status_ex(workspace: Path, conv_id: str = "") -> Tup
 
     joined = "\n".join(chunks)
     git_error = _is_git_repo_workspace(workspace) and not (diff_ok and untracked_ok)
-    is_clean = (not git_error) and diff_ok and untracked_ok and not joined.strip() and not has_any_untracked
+    # ADR-0029 (F-02): Separate working-tree cleanliness (`vs HEAD`) from current-turn committed
+    # diff (`base_head..HEAD`). When `diff_ref != "HEAD"`, verify clean working tree directly via
+    # `git status --porcelain --untracked-files=all` so clean committed turns are not misclassified.
+    if not git_error and diff_ok and untracked_ok:
+        if diff_ref == "HEAD":
+            is_clean = not joined.strip() and not has_any_untracked
+        else:
+            try:
+                wt_proc = subprocess.run(
+                    [*git_base, "status", "--porcelain", "--untracked-files=all"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=3,
+                    stdin=subprocess.DEVNULL,
+                )
+                if wt_proc.returncode == 0:
+                    is_clean = wt_proc.stdout.strip() == ""
+                else:
+                    git_error = True
+                    is_clean = False
+            except (OSError, subprocess.SubprocessError):
+                git_error = True
+                is_clean = False
+    else:
+        is_clean = False
     return joined, is_clean, git_error
 
 def _collect_workspace_diff_status(workspace: Path) -> Tuple[str, bool]:
@@ -4413,7 +5280,9 @@ def _collect_workspace_diff(workspace: Path) -> str:
     return _collect_workspace_diff_status(workspace)[0]
 
 def _finding_structural_key(finding: str) -> str:
-    """Strips the volatile (`line snippet`) portion so A/B edit flipping on a line shares one strike key."""
+    """Strips the volatile (`line snippet`) portion so A/B edit flipping on a line shares one strike key, while preserving verification-gate target file/command lists."""
+    if finding.startswith(("Missing post-edit verification evidence", "Insufficient post-edit verification evidence")):
+        return finding
     return re.sub(r"\s*\(`[^`]*`\)", "", finding)
 
 _STRICT_READONLY_TOOL_NAMES = frozenset({
@@ -4553,7 +5422,7 @@ def _conversation_has_recorded_writes(workspaces: Sequence[Path], conv_id: str) 
                 return True
     return False
 
-def _transcript_proves_readonly_turn(payload: Dict[str, Any]) -> bool:
+def _transcript_proves_readonly_turn(payload: Dict[str, Any], workspaces: Sequence[Path] = ()) -> bool:
     """
     Returns True only when a regular transcript exists for the current turn, reaches the latest
     `USER_INPUT`/`USER_EXPLICIT` turn boundary without read error, and every recorded tool call
@@ -4563,6 +5432,8 @@ def _transcript_proves_readonly_turn(payload: Dict[str, Any]) -> bool:
     tx_path = _resolve_transcript_path(payload)
     if tx_path is None:
         return False
+    ws_list = list(workspaces) if workspaces else _workspaces_from_payload(payload)
+    tx_ws: Optional[Path] = ws_list[0] if ws_list else None
 
     _trunc_substrings = ("tool_call", "toolcall", "arg", "command", "cmd", "input")
 
@@ -4592,7 +5463,9 @@ def _transcript_proves_readonly_turn(payload: Dict[str, Any]) -> bool:
                 return False
             from ._shell_guard import _FlightShellClassifier
 
-            return _FlightShellClassifier.is_strictly_readonly(tc_cmd, allow_python_exec=False)
+            return _FlightShellClassifier.is_strictly_readonly(
+                tc_cmd, allow_python_exec=False, workspace=tx_ws
+            )
         allowed_acts = {
             "swarm": ("status", "models", "title"),
             "manage_task": ("list", "status"),
@@ -5339,12 +6212,16 @@ def _verify_workspace_test_boundary(
 
         from guard.test_boundary import _merge_authorized_scope
 
-        auth_scopes = dict(TestBoundaryGuard.load_authorized_scopes_from_tasks_md(workspace))
+        auth_scopes = dict(
+            TestBoundaryGuard.load_authorized_scopes_from_tasks_md(workspace, base_ref=effective_ref or None)
+        )
         main_root = TestBoundaryGuard.resolve_linked_worktree_root(workspace)
         if main_root is not None and (
             use_git_head or (snap_src != tbg.state_file and snap_src != tbg.legacy_state_file)
         ):
-            for p_k, sc_v in TestBoundaryGuard.load_authorized_scopes_from_tasks_md(main_root).items():
+            for p_k, sc_v in TestBoundaryGuard.load_authorized_scopes_from_tasks_md(
+                main_root, base_ref=effective_ref or None
+            ).items():
                 auth_scopes[p_k] = _merge_authorized_scope(auth_scopes.get(p_k), sc_v)
         excluded_auth: set[str] = set()
         for ex_p in excluded_paths:
@@ -5507,9 +6384,14 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     if bool(payload.get("readOnly") or payload.get("read_only")) and not has_session_writes:
         return {}
-    raw_prompt, _ = _extract_latest_user_prompt(payload)
+    raw_prompt, user_step_idx = _extract_latest_user_prompt(payload)
     cleaned_prompt = _extract_user_request_prose(raw_prompt) if raw_prompt else ""
     prompt_with_inline = _extract_user_request_with_inline(raw_prompt) if raw_prompt else ""
+    turn_sig = (
+        f"{user_step_idx}:{hashlib.sha256(cleaned_prompt.encode('utf-8')).hexdigest()[:12]}"
+        if (cleaned_prompt or user_step_idx >= 0)
+        else ""
+    )
     if not has_session_writes:
         if cleaned_prompt and re.match(r"^\s*/(?:audit|retro)\b", cleaned_prompt, re.IGNORECASE):
             return {}
@@ -5519,13 +6401,14 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
             and conv_id != "default"
             and (
                 _is_auxiliary_readonly_context(payload, prompt_with_inline)
-                or _transcript_proves_readonly_turn(payload)
+                or _transcript_proves_readonly_turn(payload, workspaces)
             )
         ):
             return {}
 
     assistant_msg = _extract_latest_assistant_message(payload)
     is_question = _is_deferrable_question(assistant_msg)
+    stop_deadline = time.monotonic() + _STOP_GATE_BUDGET_SECONDS
 
     findings: List[str] = []
     all_modified_diff_paths: List[str] = []
@@ -5541,13 +6424,13 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
         for ws_c, ws_clean_c, _ws_touched_c in clean_ws_pending_record:
             if findings:
                 if not ws_clean_c and (is_question or bg_ver_deferred):
-                    _record_flight_stop(ws_c, conv_id, len(findings), workspace_clean=False)
+                    _record_flight_stop(ws_c, conv_id, len(findings), workspace_clean=False, deadline=stop_deadline)
                 else:
-                    _record_flight_stop(ws_c, conv_id, 0, workspace_clean=ws_clean_c)
+                    _record_flight_stop(ws_c, conv_id, 0, workspace_clean=ws_clean_c, deadline=stop_deadline)
             elif is_question:
-                _record_flight_stop(ws_c, conv_id, 0, deferred_question=True)
+                _record_flight_stop(ws_c, conv_id, 0, deferred_question=True, deadline=stop_deadline)
             else:
-                _record_flight_stop(ws_c, conv_id, 0, workspace_clean=ws_clean_c)
+                _record_flight_stop(ws_c, conv_id, 0, workspace_clean=ws_clean_c, deadline=stop_deadline)
         clean_ws_pending_record.clear()
 
     def _append_transcript_verification(*, update_flight: bool = True) -> None:
@@ -5571,15 +6454,24 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
             blocked_set = set(target_blocked)
             for ws_c, ws_clean_c, _ws_touched_c in clean_ws_pending_record:
                 if ws_c not in blocked_set:
-                    _record_flight_stop(ws_c, conv_id, 0, workspace_clean=ws_clean_c)
+                    _record_flight_stop(ws_c, conv_id, 0, workspace_clean=ws_clean_c, deadline=stop_deadline)
             clean_ws_pending_record.clear()
             for ws_u in target_blocked:
-                _record_flight_stop(ws_u, conv_id, len(findings), workspace_clean=False)
+                _record_flight_stop(ws_u, conv_id, len(findings), workspace_clean=False, deadline=stop_deadline)
         else:
             _flush_clean_ws_flight_records()
 
     def _inspect_workspaces(require_base_head: bool) -> None:
         for ws in workspaces:
+            if time.monotonic() >= stop_deadline:
+                budget_msg = (
+                    "Stop-gate internal wall-clock budget exceeded before completing workspace verification "
+                    "— run project verification checks explicitly or split large diffs before completing "
+                    "(ADR-0029 / GEMINI.md Rule 8)."
+                )
+                if budget_msg not in findings:
+                    findings.append(budget_msg)
+                break
             is_git_ws = _is_git_repo_workspace(ws)
             ws_diff, ws_clean, ws_git_error = _collect_workspace_diff_status_ex(ws, conv_id=conv_id)
             prov = _conversation_write_provenance(ws, conv_id)
@@ -5609,7 +6501,13 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
             tb_base_ref = ws_base_head if _should_use_session_base_head(ws_base_head, conv_id, prov, workspace=ws) else ""
             if scoped_diff.strip() and (not require_base_head or ws_base_head):
                 ws_findings.extend(
-                    inspect_git_diff(scoped_diff, workspace=ws, base_ref=ws_base_head, pre_edit_stash=ws_pre_stash)
+                    inspect_git_diff(
+                        scoped_diff,
+                        workspace=ws,
+                        base_ref=ws_base_head,
+                        pre_edit_stash=ws_pre_stash,
+                        deadline=stop_deadline,
+                    )
                 )
             if not is_git_ws:
                 for tp in sorted(prov.get("conv_touched") or ()):
@@ -5635,6 +6533,7 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                     len(ws_findings),
                     workspace_clean=False,
                     create_if_missing=ws_git_error,
+                    deadline=stop_deadline,
                 )
                 for item in ws_findings:
                     if item not in findings:
@@ -5644,9 +6543,9 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
         if not explicit_diff.strip():
             if not workspaces:
                 if is_question:
-                    _record_flight_stop(workspace, conv_id, 0, deferred_question=True)
+                    _record_flight_stop(workspace, conv_id, 0, deferred_question=True, deadline=stop_deadline)
                     return {}
-                _record_flight_stop(workspace, conv_id, 0, workspace_clean=True)
+                _record_flight_stop(workspace, conv_id, 0, workspace_clean=True, deadline=stop_deadline)
                 _clear_stop_strikes(state_dir() / "hook_strikes.json", conv_id)
                 return {}
             _inspect_workspaces(require_base_head=True)
@@ -5667,6 +6566,7 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                     workspace=workspace,
                     base_ref=primary_bh,
                     pre_edit_stash=exp_pre_stash,
+                    deadline=stop_deadline,
                 )
             )
             if workspaces:
@@ -5692,7 +6592,11 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                     tb_ws_ref = ws_bh if _should_use_session_base_head(ws_bh, conv_id, prov, workspace=ws) else ""
                     if scoped_ws_diff.strip():
                         for item in inspect_git_diff(
-                            scoped_ws_diff, workspace=ws, base_ref=ws_bh, pre_edit_stash=ws_pre_stash
+                            scoped_ws_diff,
+                            workspace=ws,
+                            base_ref=ws_bh,
+                            pre_edit_stash=ws_pre_stash,
+                            deadline=stop_deadline,
                         ):
                             if item not in findings:
                                 findings.append(item)
@@ -5712,10 +6616,10 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                 return {}
             if not findings and is_question:
                 for ws in target_workspaces:
-                    _record_flight_stop(ws, conv_id, 0, deferred_question=True)
+                    _record_flight_stop(ws, conv_id, 0, deferred_question=True, deadline=stop_deadline)
                 return {}
             for ws in target_workspaces:
-                _record_flight_stop(ws, conv_id, len(findings), workspace_clean=False)
+                _record_flight_stop(ws, conv_id, len(findings), workspace_clean=False, deadline=stop_deadline)
     else:
         if not workspaces:
             _append_transcript_verification(update_flight=False)
@@ -5723,7 +6627,7 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                 if bg_ver_deferred:
                     return {}
                 if is_question:
-                    _record_flight_stop(None, conv_id, 0, deferred_question=True)
+                    _record_flight_stop(None, conv_id, 0, deferred_question=True, deadline=stop_deadline)
                 return {}
         else:
             _inspect_workspaces(require_base_head=False)
@@ -5733,7 +6637,9 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     continuation_active = payload.get("continuationActive") is True
     fully_idle = payload.get("fullyIdle")
-    exec_num = _safe_int(payload.get("executionNum"), default=0)
+    has_exec_num = ("executionNum" in payload) or ("execution_num" in payload)
+    exec_num_raw = payload.get("executionNum") if "executionNum" in payload else payload.get("execution_num")
+    exec_num = _safe_int(exec_num_raw, default=0)
 
     strikes_file = state_dir() / "hook_strikes.json"
     if not findings:
@@ -5741,6 +6647,7 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
         return {}
     count = 1
     total_strikes = 1
+    turn_epoch = 0
     max_total_strikes = MAX_STRIKES + 2
     stable_keys = sorted({_finding_structural_key(f) for f in findings})
     stable_key_hashes = [hashlib.sha256(k.encode("utf-8")).hexdigest()[:16] for k in stable_keys[:128]]
@@ -5763,9 +6670,14 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                     skip_ledger_write = True
 
             record = ledger.get(conv_id) if isinstance(ledger.get(conv_id), dict) else {}
+            prev_turn_epoch = max(0, _safe_int(record.get("turn_epoch"), default=0))
+            prev_turn_sig = str(record.get("turn_sig") or "")
+            prev_exec_num = max(0, _safe_int(record.get("last_exec_num"), default=0))
+            prev_cont = bool(record.get("last_continuation_active"))
             prev_fp = str(record.get("fingerprint") or "")
             prev_count = max(0, _safe_int(record.get("count"), default=0))
             prev_total = max(0, _safe_int(record.get("total_strikes"), default=prev_count))
+            prev_tripped = bool(record.get("tripped"))
             raw_seen_fps = record.get("seen_fingerprints")
             seen_fps: Dict[str, int] = {}
             if isinstance(raw_seen_fps, dict):
@@ -5782,7 +6694,53 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                 if isinstance(raw_prev_hashes, list)
                 else set()
             )
+            raw_tripped_fps = record.get("tripped_fingerprints")
+            tripped_fps: List[str] = (
+                [fp for fp in raw_tripped_fps if isinstance(fp, str) and fp][-16:]
+                if isinstance(raw_tripped_fps, list)
+                else []
+            )
+            raw_tripped_keys = record.get("tripped_key_hashes")
+            tripped_key_hashes = (
+                {h for h in raw_tripped_keys if isinstance(h, str) and h}
+                if isinstance(raw_tripped_keys, list)
+                else set()
+            )
+            if prev_tripped:
+                if prev_fp and prev_fp not in tripped_fps:
+                    tripped_fps.append(prev_fp)
+                if prev_key_hashes and not tripped_key_hashes:
+                    tripped_key_hashes = set(prev_key_hashes)
+
             curr_key_hashes = set(stable_key_hashes)
+            # ADR-0029 (F-06): Scope circuit-breaker strikes to user turn/epoch + finding fingerprint
+            # so a tripped Turn 1 breaker never silences an independent error on a later user turn (`executionNum == 0`).
+            has_prompt_turn_advance = bool(
+                turn_sig and prev_turn_sig and turn_sig != prev_turn_sig and not continuation_active
+            )
+            has_exec_turn_reset = bool(
+                has_exec_num
+                and exec_num == 0
+                and not continuation_active
+                and (prev_tripped or prev_exec_num > 0 or prev_cont or prev_total >= max_total_strikes)
+            )
+            is_new_user_turn = bool(record) and (has_prompt_turn_advance or has_exec_turn_reset)
+            fp_already_tripped = fingerprint in tripped_fps
+            all_keys_previously_tripped = bool(
+                tripped_key_hashes and curr_key_hashes and (curr_key_hashes <= tripped_key_hashes)
+            )
+            has_novel_finding = (not fp_already_tripped) and (not all_keys_previously_tripped)
+            if is_new_user_turn and has_novel_finding:
+                turn_epoch = prev_turn_epoch + 1
+                prev_fp = ""
+                prev_count = 0
+                prev_total = 0
+                seen_fps = {}
+                prev_key_hashes = set()
+                prev_tripped = False
+            else:
+                turn_epoch = prev_turn_epoch
+
             is_subset_or_superset = bool(
                 prev_key_hashes
                 and curr_key_hashes
@@ -5793,7 +6751,7 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
             prior_for_fp = seen_fps.get(fingerprint, 0)
 
             already_tripped = strikes_ok and (
-                bool(record.get("tripped"))
+                prev_tripped
                 or prev_total >= max_total_strikes
                 or (
                     is_same_or_related
@@ -5801,7 +6759,7 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                 )
             )
             if already_tripped:
-                # Freeze strike counter, disk writes, and audit log emission once tripped until workspace is clean
+                # Freeze strike counter, disk writes, and audit log emission once tripped until workspace is clean or a new turn introduces an independent finding
                 return {}
 
             count = (max(prev_count, prior_for_fp) + 1) if is_same_or_related else 1
@@ -5815,6 +6773,11 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
             seen_fps[fingerprint] = count
             while len(seen_fps) > 16:
                 seen_fps.pop(next(iter(seen_fps)))
+            if tripped:
+                if fingerprint not in tripped_fps:
+                    tripped_fps.append(fingerprint)
+                tripped_fps = tripped_fps[-16:]
+                tripped_key_hashes.update(curr_key_hashes)
 
             if conv_id in ledger:
                 del ledger[conv_id]
@@ -5822,9 +6785,18 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "fingerprint": fingerprint,
                 "count": count,
                 "total_strikes": total_strikes,
+                "turn_epoch": turn_epoch,
+                "last_exec_num": exec_num,
+                "last_continuation_active": continuation_active,
                 "structural_key_hashes": stable_key_hashes,
                 "seen_fingerprints": seen_fps,
             }
+            if turn_sig:
+                entry["turn_sig"] = turn_sig
+            if tripped_fps:
+                entry["tripped_fingerprints"] = tripped_fps
+            if tripped_key_hashes:
+                entry["tripped_key_hashes"] = sorted(tripped_key_hashes)[:128]
             if tripped:
                 entry["tripped"] = True
             ledger[conv_id] = entry
@@ -5855,6 +6827,7 @@ def handle_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
         conv_id=conv_id or "default",
         strike=count,
         total_strikes=total_strikes,
+        turn_epoch=turn_epoch,
         max_strikes=MAX_STRIKES,
         fingerprint=fingerprint,
         structural_keys=stable_keys[:20],

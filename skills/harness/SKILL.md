@@ -24,17 +24,19 @@ Classify every task into one operational tier before writing code:
   * *Procedure:* Skip heavy `tasks.md` or multi-agent pipelines unless `GEMINI.md` Critical Exceptions or Rules 9, 11, 13 apply.
   * *Gate:* Run syntax/type checks and targeted unit tests directly before delivery.
 * **Tier 2 (Standard Production - Default Harness Engine):**
-  * *Scope:* 1-2 files with >=20 changed lines, or 3-8 files (features, bug fixes, API endpoints, queries, UI components).
+  * *Scope:* 1-2 files with >=20 changed lines, 3-8 files, or localized (<=8 files) SQL/schema/auth/protocol edits
+    (with mandatory boundary/contract auditors below); plain >8-file greenfield scaffolds (`greenfield_boilerplate=true`)
+    and pure game content/asset/tuning batches (`game_content_only=true`) also stay Tier 2.
   * *Plan:* Write `implementation_plan.md` (§4.A) with `AC-1..N` (§4.E) and track steps in `tasks.md`.
-  * *Blast Radius:* Map callers via `plumb-guard code-map blast-radius <symbol>`; escalate `>8 files` to Tier 3.
+  * *Blast Radius:* Map callers via `plumb-guard code-map blast-radius <symbol>`; escalate `>8 files` (non-boilerplate) to Tier 3.
   * *Auditors (Targeted):* Dispatch `spec-consistency-auditor` on formal specs, ADRs, state machines, or safety cores.
   * *Auditors (Boundaries):* Dispatch `security-boundary-verifier` (authz/silent security bypasses) and `silent-failure-hunter` (general swallowed errors) on auth, crypto, storage, or financial seams.
   * *Auditors (Contracts & Scope):* Dispatch `contract-change-auditor` on public schema/API shifts, `test-adequacy-auditor` on caller/data shifts, and `simplicity-auditor` on new helpers or `> +150` net lines.
   * *Auditors (Games):* Dispatch `game-visual-auditor` on game loop, scene, shader, or visual-render changes with `game_capture.py` Contact Sheet + telemetry.
 * **Tier 3 (High-Volume / Architectural Refactoring):**
   * *Scope:* >8 files (pure game content/asset/tuning batches with `game_content_only=true` and plain greenfield
-    scaffolding with no auth, schema, crypto, or protocol boundaries remain Tier 2), cross-system architectural
-    migrations, schema redesigns, or authentication protocol overhauls.
+    scaffolding with `greenfield_boilerplate=true` and no auth, schema, crypto, or protocol boundaries remain Tier 2),
+    `docs/adr/` changes, cross-system architectural migrations, structural schema redesigns, or auth-protocol overhauls.
   * *Procedure:* Run all Tier 2 gates plus `deep-grill` (or `game-director` for games) and an ADR (`~/.gemini/config/skills/harness/references/adr.md`).
   * *Verification:* Run `plumb-guard code-map audit-bundle` and dispatch the selective Tier-3 matrix:
     3 core (`test-adequacy-auditor`, `simplicity-auditor`, `silent-failure-hunter`) plus conditional lenses
@@ -112,7 +114,7 @@ Evaluate the seven rungs in order before writing new code and stop at the first 
   * Inspect `git diff HEAD` on test paths plus `git ls-files --others --exclude-standard` before delivery.
   * Bound untracked reads to plain-text non-secret files `<= 50 KB`; report path and bytes only for binary/oversized/secret files; aggregate `>= 5` files via scratch scripts.
   * Unauthorized assertion edits trigger `BLOCKED: Unconfirmed Test Mutation Detected`.
-  * Record user-approved contract updates in `tasks.md` under `## Authorized Test Modifications: [<file_path>: <reason>]`.
+  * Log approved updates in `tasks.md` under `## Authorized Test Modifications` with `[symbols: ...]`, `[sections: ...]`, or `[scope: file]` (bare entries fail closed; expires on `[COMPLETE]`/clean `HEAD`).
   * Mechanical backstop: `plumb-guard test-boundary verify` / `plumb-guard verify-invariants --test-boundary`.
 
 ---
@@ -183,7 +185,7 @@ Maintain four aligned artifacts for Tier 2/3 tasks:
 * Flush completed steps immediately into `tasks.md`.
 * Recommend host compaction only at `>= 30` tool calls or explicit user request after flushing to `tasks.md` (or `scratch/compact_checkpoint.md` for read-only tasks).
 * Never create competing root state files alongside `tasks.md` and `HANDOFF.md`.
-* Runtime hooks (`~/.local/share/plumbwork/runtime/guard/agy_hooks.py`) maintain `~/.local/state/plumbwork/flight_recorder.json` (`PreToolUse`, `Stop`, `PreInvocation` continuity gate).
+* Runtime hooks (`~/.local/share/plumbwork/runtime/guard/agy_hooks.py`) maintain `~/.local/state/plumbwork/flight_recorder.json` (`PreToolUse`, `PostToolUse`, `Stop`, `PreInvocation` continuity gate).
 * Parallel-session ledger hygiene & flight-recorder mechanics: [references/context-and-artifacts.md](./references/context-and-artifacts.md) §3.
 
 ### C. Think in Code (Constitution Rule 11)

@@ -502,8 +502,15 @@ def file_lock(target: Path, timeout: float = HOOK_LOCK_TIMEOUT, stale_after: flo
     _ = stale_after  # retained for signature compatibility; kernel releases locks on process exit
     lock_path = Path(target).with_name(Path(target).name + ".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    deadline = _time.time() + timeout
-    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    deadline = _time.monotonic() + max(0.0, float(timeout))
+    open_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(lock_path), open_flags, 0o600)
+    retry_errnos = {
+        errno.EAGAIN,
+        errno.EACCES,
+        getattr(errno, "EWOULDBLOCK", errno.EAGAIN),
+        getattr(errno, "EDEADLK", errno.EAGAIN),
+    }
     locked = False
     try:
         while True:
@@ -511,6 +518,12 @@ def file_lock(target: Path, timeout: float = HOOK_LOCK_TIMEOUT, stale_after: flo
                 if os.name == "nt":
                     import msvcrt
 
+                    if os.fstat(fd).st_size == 0:
+                        try:
+                            os.write(fd, b"0")
+                        except OSError as w_exc:
+                            if w_exc.errno not in retry_errnos:
+                                raise
                     os.lseek(fd, 0, os.SEEK_SET)
                     msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                 else:
@@ -519,17 +532,21 @@ def file_lock(target: Path, timeout: float = HOOK_LOCK_TIMEOUT, stale_after: flo
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 locked = True
                 break
-            except OSError:
-                if _time.time() > deadline:
+            except OSError as exc:
+                if exc.errno not in retry_errnos:
+                    raise
+                rem = deadline - _time.monotonic()
+                if rem <= 0:
                     raise TimeoutError(f"State store is busy ({lock_path}).")
-                _time.sleep(0.02)
+                _time.sleep(min(0.02, rem))
         try:
-            if os.name != "nt" and hasattr(os, "fchmod"):
-                os.fchmod(fd, 0o600)
-            payload = f"{os.getpid()}\n".encode("utf-8")
-            os.ftruncate(fd, 0)
-            os.lseek(fd, 0, os.SEEK_SET)
-            os.write(fd, payload)
+            if os.name != "nt":
+                if hasattr(os, "fchmod"):
+                    os.fchmod(fd, 0o600)
+                payload = f"{os.getpid()}\n".encode("utf-8")
+                os.ftruncate(fd, 0)
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.write(fd, payload)
         except OSError:
             pass
         yield

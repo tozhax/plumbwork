@@ -28,6 +28,18 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command|bash|execute_command|shell|send_command_input|manage_task|write_to_file|write_file|replace_file_content|multi_replace_file_content|edit_file|create_file|write|edit|multiedit|notebookedit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"guard/agy_hooks.py\" post-tool-use",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "type": "command",

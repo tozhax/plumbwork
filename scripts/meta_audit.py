@@ -92,8 +92,8 @@ _BUILTIN_OR_IGNORED_SUBAGENTS = {
 _LINE_ANCHOR_RE = re.compile(r"^L\d+(?:-L?\d+)?$", re.IGNORECASE)
 
 
-def _extract_pre_tool_use_matcher_tools(py_text: str) -> Optional[Tuple[str, ...]]:
-    """Extracts PRE_TOOL_USE_MATCHER_TOOLS string tuple from guard/agy_hooks.py via AST."""
+def _extract_matcher_tools(py_text: str, const_name: str) -> Optional[Tuple[str, ...]]:
+    """Extracts a string tuple constant (e.g. PRE_TOOL_USE_MATCHER_TOOLS) from guard/agy_hooks.py via AST."""
     try:
         tree = ast.parse(py_text)
     except SyntaxError:
@@ -102,11 +102,11 @@ def _extract_pre_tool_use_matcher_tools(py_text: str) -> Optional[Tuple[str, ...
         val_node = None
         if isinstance(node, ast.Assign):
             for tgt in node.targets:
-                if isinstance(tgt, ast.Name) and tgt.id == "PRE_TOOL_USE_MATCHER_TOOLS":
+                if isinstance(tgt, ast.Name) and tgt.id == const_name:
                     val_node = node.value
                     break
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            if node.target.id == "PRE_TOOL_USE_MATCHER_TOOLS":
+            if node.target.id == const_name:
                 val_node = node.value
         if isinstance(val_node, (ast.Tuple, ast.List)):
             items: List[str] = []
@@ -117,6 +117,11 @@ def _extract_pre_tool_use_matcher_tools(py_text: str) -> Optional[Tuple[str, ...
                     return None
             return tuple(items) if items else None
     return None
+
+
+def _extract_pre_tool_use_matcher_tools(py_text: str) -> Optional[Tuple[str, ...]]:
+    """Extracts PRE_TOOL_USE_MATCHER_TOOLS string tuple from guard/agy_hooks.py via AST."""
+    return _extract_matcher_tools(py_text, "PRE_TOOL_USE_MATCHER_TOOLS")
 
 
 @dataclass
@@ -949,7 +954,7 @@ class MetaAuditEngine:
                 pass
             req_subs = list(
                 dict.fromkeys(
-                    ("__init__.py", "common.py", "pre_invocation.py", "pre_tool_use.py", "stop_gate.py")
+                    ("__init__.py", "common.py", "pre_invocation.py", "pre_tool_use.py", "post_tool_use.py", "stop_gate.py")
                     + tuple(sorted(declared_submods))
                 )
             )
@@ -1023,7 +1028,7 @@ class MetaAuditEngine:
                             "Restore harness-gate block in hooks.json.",
                         )
                     else:
-                        for ev_req in ("PreInvocation", "PreToolUse", "Stop"):
+                        for ev_req in ("PreInvocation", "PreToolUse", "PostToolUse", "Stop"):
                             ev_val = gate_block.get(ev_req)
                             if not isinstance(ev_val, list) or not ev_val:
                                 self._add(
@@ -1035,6 +1040,7 @@ class MetaAuditEngine:
                                 )
 
                     expected_tools: Optional[Tuple[str, ...]] = None
+                    expected_post_tools: Optional[Tuple[str, ...]] = None
                     if hooks_py.is_file():
                         expected_tools = _extract_pre_tool_use_matcher_tools(h_text)
                         if expected_tools is None:
@@ -1045,33 +1051,68 @@ class MetaAuditEngine:
                                 "Could not extract PRE_TOOL_USE_MATCHER_TOOLS from guard/agy_hooks.py",
                                 "Define PRE_TOOL_USE_MATCHER_TOOLS as a non-empty string tuple in guard/agy_hooks.py.",
                             )
-
-                    ptu_list = gate_block.get("PreToolUse") if isinstance(gate_block, dict) else None
-                    if isinstance(ptu_list, list) and ptu_list:
-                        for ptu_idx, ptu_entry in enumerate(ptu_list):
-                            hj_matcher = ptu_entry.get("matcher") if isinstance(ptu_entry, dict) else None
-                            if not isinstance(hj_matcher, str) or not hj_matcher.strip():
+                        expected_post_tools = _extract_matcher_tools(h_text, "POST_TOOL_USE_MATCHER_TOOLS")
+                        if expected_post_tools is None and (
+                            isinstance(gate_block, dict) and isinstance(gate_block.get("PostToolUse"), list)
+                        ):
+                            self._add(
+                                "CRITICAL",
+                                name,
+                                "guard/agy_hooks.py",
+                                "Could not extract POST_TOOL_USE_MATCHER_TOOLS from guard/agy_hooks.py",
+                                "Define POST_TOOL_USE_MATCHER_TOOLS as a non-empty string tuple in guard/agy_hooks.py.",
+                            )
+                        elif expected_post_tools is not None:
+                            readonly_forbidden = {
+                                "*", ".*", "read_file", "view_file", "grep_search", "list_dir",
+                                "find_by_name", "search_web", "read_url_content", "read_resource", "list_resources",
+                            }
+                            bad_post = [
+                                t
+                                for t in expected_post_tools
+                                if t.strip().lower() in readonly_forbidden
+                                or t.strip().lower().startswith("mcp_")
+                                or bool(re.search(r"[.*+?\[\]()^$\\|]", t))
+                            ]
+                            if bad_post:
                                 self._add(
                                     "CRITICAL",
                                     name,
-                                    "hooks.json",
-                                    f"hooks.json is missing harness-gate.PreToolUse[{ptu_idx}].matcher",
-                                    "Restore PreToolUse matcher in hooks.json.",
+                                    "guard/agy_hooks.py",
+                                    f"POST_TOOL_USE_MATCHER_TOOLS must exclude read-only/wildcard tools (found: {', '.join(bad_post)})",
+                                    "Keep PostToolUse narrowly scoped to literal write and shell execution tools only (ADR-0029 A1).",
                                 )
-                            elif expected_tools is not None:
-                                expected_matcher = "|".join(expected_tools)
-                                if hj_matcher != expected_matcher:
+
+                    for ev_key, const_name, exp_list in (
+                        ("PreToolUse", "PRE_TOOL_USE_MATCHER_TOOLS", expected_tools),
+                        ("PostToolUse", "POST_TOOL_USE_MATCHER_TOOLS", expected_post_tools),
+                    ):
+                        ev_list = gate_block.get(ev_key) if isinstance(gate_block, dict) else None
+                        if isinstance(ev_list, list) and ev_list:
+                            for m_idx, m_entry in enumerate(ev_list):
+                                hj_matcher = m_entry.get("matcher") if isinstance(m_entry, dict) else None
+                                if not isinstance(hj_matcher, str) or not hj_matcher.strip():
                                     self._add(
                                         "CRITICAL",
                                         name,
                                         "hooks.json",
-                                        f"hooks.json PreToolUse[{ptu_idx}] matcher differs from PRE_TOOL_USE_MATCHER_TOOLS in guard/agy_hooks.py (`{hj_matcher}` != `{expected_matcher}`)",
-                                        "Synchronize hooks.json PreToolUse matcher with PRE_TOOL_USE_MATCHER_TOOLS in guard/agy_hooks.py.",
+                                        f"hooks.json is missing harness-gate.{ev_key}[{m_idx}].matcher",
+                                        f"Restore {ev_key} matcher in hooks.json.",
                                     )
+                                elif exp_list is not None:
+                                    expected_matcher = "|".join(exp_list)
+                                    if hj_matcher != expected_matcher:
+                                        self._add(
+                                            "CRITICAL",
+                                            name,
+                                            "hooks.json",
+                                            f"hooks.json {ev_key}[{m_idx}] matcher differs from {const_name} in guard/agy_hooks.py (`{hj_matcher}` != `{expected_matcher}`)",
+                                            f"Synchronize hooks.json {ev_key} matcher with {const_name} in guard/agy_hooks.py.",
+                                        )
 
                     for grp_name, grp_events in (
                         ("upstream-watchdog", ("SessionStart",)),
-                        ("harness-gate", ("PreInvocation", "PreToolUse", "Stop")),
+                        ("harness-gate", ("PreInvocation", "PreToolUse", "PostToolUse", "Stop")),
                     ):
                         grp_obj = hj_data.get(grp_name)
                         if not isinstance(grp_obj, dict):
@@ -1090,7 +1131,7 @@ class MetaAuditEngine:
                                         f"Provide a valid hook entry under {grp_name}.{ev_name}[{e_idx}].",
                                     )
                                     continue
-                                if ev_name == "PreToolUse" or "hooks" in ev_item:
+                                if ev_name in ("PreToolUse", "PostToolUse") or "hooks" in ev_item:
                                     hooks_sub = ev_item.get("hooks")
                                     if not isinstance(hooks_sub, list) or not hooks_sub:
                                         self._add(
@@ -1123,6 +1164,24 @@ class MetaAuditEngine:
                                             t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in ("'", '"') else t
                                             for t in cmd_tokens
                                         ]
+                                    if grp_name == "harness-gate" and ev_name == "PostToolUse":
+                                        hook_to = hook_item.get("timeout") if isinstance(hook_item, dict) else None
+                                        if isinstance(hook_to, bool) or not isinstance(hook_to, int) or not (0 < hook_to <= 5):
+                                            self._add(
+                                                "CRITICAL",
+                                                name,
+                                                "hooks.json",
+                                                f"hooks.json harness-gate.PostToolUse[{e_idx}].hooks[{h_idx}] timeout must be an integer in 1..5 (got {hook_to!r})",
+                                                "Set PostToolUse hook timeout to 5 seconds per ADR-0029 A1.",
+                                            )
+                                        if not any(t.strip().lower().replace("_", "-") in ("post-tool-use", "posttooluse") for t in cmd_tokens):
+                                            self._add(
+                                                "CRITICAL",
+                                                name,
+                                                "hooks.json",
+                                                f"hooks.json harness-gate.PostToolUse[{e_idx}].hooks[{h_idx}] command must invoke `post-tool-use` event",
+                                                "Pass `post-tool-use` to guard/agy_hooks.py in hooks.json.",
+                                            )
                                     for tok in cmd_tokens:
                                         if tok.startswith("-") or not tok.endswith((".py", ".sh", ".mjs")):
                                             continue

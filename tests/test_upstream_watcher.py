@@ -191,15 +191,22 @@ class TestUpstreamWatcherNotice(WatcherTestBase):
     def test_new_session_sees_the_notice_once(self):
         self.add_builtin("gamma")
         self.notice(self.hook(conversationId="conv-1"))
-        # A second conversation right away stays quiet (minimum interval between repeats).
+        # ADR-0029 A4: once-per-change-signature cadence suppresses repeat sessions even after time elapses.
         self.assertEqual(self.hook(conversationId="conv-2"), {})
         self.rewind_notices(hours=2)
-        self.notice(self.hook(conversationId="conv-2"))
-        self.last_notify.assert_not_called()  # desktop notification only for a new signature
         self.assertEqual(self.hook(conversationId="conv-2"), {})
+        self.last_notify.assert_not_called()
         self.assertEqual(self.hook(conversationId="conv-1"), {})
 
     def test_session_id_is_probed_under_other_key_names(self):
+        k_conv = self.watcher.session_key({"conversationId": "abc"})
+        k_cascade = self.watcher.session_key({"cascade_id": "abc"})
+        k_traj = self.watcher.session_key({"metadata": {"trajectoryId": "abc"}})
+        self.assertTrue(k_conv)
+        self.assertEqual(k_cascade, k_conv)
+        self.assertEqual(k_traj, k_conv)
+        self.assertNotEqual(self.watcher.session_key({"cascade_id": "xyz"}), k_conv)
+        self.assertEqual(self.watcher.session_key({}), "")
         self.add_builtin("gamma")
         self.notice(self.hook(conversationId=None, cascade_id="abc"))
         self.assertEqual(self.hook(conversationId=None, cascade_id="abc"), {})
@@ -211,8 +218,9 @@ class TestUpstreamWatcherNotice(WatcherTestBase):
         self.assertEqual(self.hook(conversationId=None), {})
         self.rewind_notices(hours=6)
         self.assertEqual(self.hook(conversationId=None), {})
+        # ADR-0029 A4: same signature remains silent without a session id until --ack or a new change signature.
         self.rewind_notices(hours=7)
-        self.notice(self.hook(conversationId=None))
+        self.assertEqual(self.hook(conversationId=None), {})
 
     def test_changed_findings_produce_a_new_notice(self):
         self.add_builtin("gamma")
@@ -379,10 +387,15 @@ class TestUpstreamWatcherNetwork(WatcherTestBase):
         self.assertFalse(state["last_audit_failed"])
         self.assertIn("repo-a", state["pending_repo_updates"])
 
-        # The finding persists between checks until the ledger records the new commit.
+        # The finding persists between checks until the ledger records the new commit (ADR-0029 A4: no repeat injection).
         self.assertEqual(self.hook(conversationId="conv-2"), {})
         self.rewind_notices(days=1)
-        self.notice(self.hook(conversationId="conv-3"))
+        self.assertEqual(self.hook(conversationId="conv-3"), {})
+        with mock.patch.dict(os.environ, self.env):
+            self.assertTrue(
+                any("repo-a" in r for r in self.watcher.collect_reasons(self.read_state(), MODEL)),
+                "repo-a finding must remain active until last_synced_commit updates",
+            )
         state = self.read_state()
         state["tracked_repositories"]["repo-a"]["last_synced_commit"] = "ccccccc1234"
         self.write_state(state)

@@ -30,3 +30,4 @@
 | [0026](0026-greenfield-routing-skill-visibility-size-caps-and-doc-research.md) | Greenfield Routing, DB/Data Skill Visibility, Antigravity 24 KB / 46 KB Ceilings, and `doc-research` Coexistence | accepted | 2026-12-11 |
 | [0027](0027-stratified-audit-remediation-and-game-runtime-playability.md) | Stratified Audit Remediation Policy, Pre-Seal Triage Gate, and Game Runtime Playability Verification (`v3.4.0`) | accepted | 2026-12-11 |
 | [0028](0028-hook-wire-stability-flight-reconciliation-and-midturn-handoff.md) | Hook Wire Stability, Flight-Recorder Reconciliation, Stop-Gate Scaling, and Mid-Turn Predictive Handoff | accepted | 2026-12-13 |
+| [0029](0029-external-audit-hook-reliability-posttooluse-and-contract-parity.md) | External Audit Remediation: Hook Reliability, PostToolUse, Flight State Separation, and Contract Parity | accepted | 2026-12-15 |

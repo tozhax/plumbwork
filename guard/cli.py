@@ -1305,7 +1305,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 
         _chmod_skill_scripts(target_dir / "skills")
 
-        from guard.agy_hooks import PRE_TOOL_USE_MATCHER
+        from guard.agy_hooks import POST_TOOL_USE_MATCHER, PRE_TOOL_USE_MATCHER
 
         hooks_path = target_dir / "hooks.json"
         existing_hooks: dict = {}
@@ -1362,6 +1362,14 @@ def cmd_init(args: argparse.Namespace) -> int:
                     "matcher": PRE_TOOL_USE_MATCHER,
                     "hooks": [
                         {"type": "command", "command": _fmt_cmd(str(hooks_script), "pre-tool-use"), "timeout": 5}
+                    ],
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": POST_TOOL_USE_MATCHER,
+                    "hooks": [
+                        {"type": "command", "command": _fmt_cmd(str(hooks_script), "post-tool-use"), "timeout": 5}
                     ],
                 }
             ],

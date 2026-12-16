@@ -175,6 +175,22 @@ AI_SLOP_PATTERNS: List[Tuple[str, str, bool]] = [
     (r"(?i)\blight\s+gray\s+text\b", "Low-contrast WCAG AA violation hazard", True),
 ]
 
+# Target-specific skill/agent export directories aligned with porter/emitters/*.py (ADR-0029 F-13)
+_TARGET_EXPORT_DIRS: Dict[str, Tuple[str, str]] = {
+    "claude": (".claude/skills", ".claude/agents"),
+    "cursor": (".cursor/skills", ".cursor/agents"),
+    "windsurf": (".cursor/skills", ".cursor/agents"),
+    "universal": (".agents/skills", ".agents/agents"),
+    "aider": (".aider/skills", ".aider/agents"),
+    "generic": ("skills", "agents"),
+}
+_BARE_SKILL_PATH_RE = re.compile(
+    r"(?<![.\w/-])skills/([a-z0-9][a-z0-9_-]*)/((?:SKILL\.md|(?:references|scripts|assets|examples)/[^\s`'\")\]<>]+))"
+)
+_BARE_AGENT_PATH_RE = re.compile(
+    r"(?<![.\w/-])agents/([a-z0-9][a-z0-9_-]*\.md)\b"
+)
+
 # Antigravity-specific internal runtime markers to strip or abstract during export
 AGY_INTERNAL_MARKERS = [
     r"<RULE\[.*?\]>",
@@ -881,15 +897,16 @@ class ConstitutionalSanitizer:
         text = re.sub(r"<appDataDir>/brain/[^/\s`]+/?", ".harness/artifacts/", text)
         text = re.sub(r"<appDataDir>/", ".harness/artifacts/", text)
         text = re.sub(r"<appDataDir>", ".harness/artifacts", text)
-        # Templates, design contract, skills, agents, and config references are rewritten to portable relative paths.
+        # Templates, design contract, skills, agents, and config references are rewritten to portable target paths.
+        skills_dir, agents_dir = _TARGET_EXPORT_DIRS.get(target, ("skills", "agents"))
         _home_cfg = r"(?:~|\$HOME|\$\{HOME\})/\.gemini/config"
         text = re.sub(_home_cfg + r"/templates/", "templates/", text)
         text = re.sub(_home_cfg + r"/DESIGN\.md\b", "DESIGN.md", text)
         text = re.sub(_home_cfg + r"/GEMINI\.md\b", "GEMINI.md", text)
         text = re.sub(_home_cfg + r"/MISTAKES\.md\b", "MISTAKES.md", text)
         text = re.sub(_home_cfg + r"/hooks\.json\b", "hooks.json", text)
-        text = re.sub(_home_cfg + r"/skills/", "skills/", text)
-        text = re.sub(_home_cfg + r"/agents/", "agents/", text)
+        text = re.sub(_home_cfg + r"/skills/", f"{skills_dir}/", text)
+        text = re.sub(_home_cfg + r"/agents/", f"{agents_dir}/", text)
         text = re.sub(_home_cfg + r"/sidecars/?", ".harness/sidecars/", text)
         text = re.sub(_home_cfg + r"/", ".harness/", text)
         text = re.sub(_home_cfg + r"\b", ".harness", text)
@@ -901,7 +918,8 @@ class ConstitutionalSanitizer:
             r"|%LOCALAPPDATA%|[A-Za-z]:[/\\]Users[/\\][^/\\\s`'\"]+[/\\]AppData[/\\]Local)"
             r"[/\\](?:plumbwork|plumb-guard)[/\\]runtime)"
         )
-        text = re.sub(_home_rt + r"[/\\](guard(?:/|\.py\b)|scripts/|porter(?:/|\.py\b)|skills/)", r"\1", text)
+        text = re.sub(_home_rt + r"[/\\](guard(?:/|\.py\b)|scripts/|porter(?:/|\.py\b))", r"\1", text)
+        text = re.sub(_home_rt + r"[/\\]skills/", f"{skills_dir}/", text)
         text = re.sub(_home_rt + r"[/\\]", ".harness/runtime/", text)
         text = re.sub(_home_rt + r"\b", ".harness/runtime", text)
 
@@ -921,6 +939,10 @@ class ConstitutionalSanitizer:
 
         text = _FENCED_CODE_BLOCK_RE.sub(_mask_fence, text)
         text = re.sub(r"\bdefault_api:(\w+)", r"\1", text)
+        if skills_dir != "skills":
+            text = _BARE_SKILL_PATH_RE.sub(rf"{skills_dir}/\1/\2", text)
+        if agents_dir != "agents":
+            text = _BARE_AGENT_PATH_RE.sub(rf"{agents_dir}/\1", text)
 
         if target == "claude":
             tool_map = {

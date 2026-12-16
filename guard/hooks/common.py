@@ -7,6 +7,7 @@ Zero external dependencies: uses strictly the Python standard library.
 from __future__ import annotations
 
 import bisect
+import hashlib
 import json as _stdlib_json
 import os
 import re
@@ -773,6 +774,130 @@ def _is_substantive_flight_record(rec: Any) -> bool:
 class _FlightReconciliation:
     """Shared flight-recorder sibling reconciliation, supersession, and Lock-2 TOCTOU helpers (ADR-0028)."""
 
+    SHELL_TOOL_NAMES = frozenset({
+        "run_command", "bash", "execute_command", "shell", "send_command_input", "manage_task",
+    })
+    SOURCE_CODE_WRITE_EXTS = frozenset({
+        ".py", ".pyi", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".go",
+        ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx",
+        ".java", ".kt", ".kts", ".cs", ".swift", ".dart", ".rb", ".php", ".scala",
+        ".zig", ".ex", ".exs", ".erl", ".hs", ".ml", ".mli", ".vue", ".svelte", ".astro",
+        ".sql", ".sh", ".bash", ".zsh", ".ps1", ".lua", ".gd", ".qml", ".sol",
+    })
+
+    @staticmethod
+    def resolve_payload_cwd(
+        payload: Dict[str, Any],
+        args: Optional[Dict[str, Any]] = None,
+        workspace: Optional[Path] = None,
+    ) -> Optional[Path]:
+        for container in ((args, payload) if isinstance(args, dict) else (payload,)):
+            if not isinstance(container, dict):
+                continue
+            for key in ("cwd", "Cwd", "workingDirectory", "working_directory"):
+                val = container.get(key)
+                if isinstance(val, str) and val.strip():
+                    raw_v = val.strip()
+                    if os.name != "nt" and re.match(
+                        r"^(?:~|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})|%[A-Za-z_][A-Za-z0-9_]*%|[A-Za-z]:)\\",
+                        raw_v,
+                        re.IGNORECASE,
+                    ):
+                        raw_v = raw_v.replace("\\\\", "/").replace("\\", "/")
+                    raw_v = re.sub(
+                        r"^(?:\$HOME|\$\{HOME\}|%USERPROFILE%|\$USERPROFILE)(?=[/\\]|$)",
+                        lambda _m: str(Path.home()),
+                        raw_v,
+                        flags=re.IGNORECASE,
+                    )
+                    if os.name != "nt" and re.match(r"^[A-Za-z]:\\", raw_v):
+                        raw_v = raw_v.replace("\\\\", "/").replace("\\", "/")
+                    p = Path(os.path.expanduser(raw_v))
+                    return p if (p.is_absolute() or workspace is None) else (workspace / p)
+        return workspace
+
+    @staticmethod
+    def resolve_workspace_target(
+        raw_target: str,
+        workspaces: Sequence[Path],
+        fallback_ws: Optional[Path] = None,
+        *,
+        log_prefix: str = "",
+    ) -> Tuple[Optional[Path], str]:
+        cleaned = (raw_target or "").strip()
+        if not cleaned or "\x00" in cleaned:
+            return None, ""
+        if cleaned.lower().startswith("file:"):
+            parsed = _parse_file_uri(cleaned)
+            if parsed is None:
+                if log_prefix:
+                    sys.stderr.write(f"{log_prefix} Skipping unparsable `file:` target `{raw_target}`.\n")
+                return None, ""
+            cleaned = parsed
+        exp = Path(os.path.expanduser(cleaned))
+        cand_list = list(workspaces) if workspaces else ([fallback_ws] if fallback_ws is not None else [])
+        for ws in cand_list:
+            if ws is None:
+                continue
+            try:
+                if not ws.is_dir():
+                    continue
+            except (OSError, ValueError) as exc:
+                if log_prefix:
+                    sys.stderr.write(f"{log_prefix} Failed checking workspace directory `{ws}` ({type(exc).__name__}): {exc}\n")
+                continue
+            try:
+                ws_res = ws.resolve()
+                probe = exp if exp.is_absolute() else (ws_res / exp)
+                probe_res = probe.resolve()
+            except (OSError, RuntimeError, ValueError) as exc:
+                if log_prefix:
+                    sys.stderr.write(f"{log_prefix} Failed to resolve target `{raw_target}` in `{ws}` ({type(exc).__name__}): {exc}\n")
+                continue
+            if is_within(probe_res, ws_res):
+                try:
+                    rel = str(probe_res.relative_to(ws_res)).replace("\\", "/")
+                except ValueError:
+                    rel = cleaned.replace("\\", "/")
+                if rel and rel != ".":
+                    return ws_res, rel
+        return None, ""
+
+    @staticmethod
+    def trim_touched_files(touched: List[str], limit: int = 30) -> Tuple[List[str], bool]:
+        if len(touched) <= limit:
+            return touched, False
+        priority = [
+            t
+            for t in touched
+            if t.startswith("<") or any(tok in t.lower() for tok in ("test", "spec", "tasks.md"))
+        ]
+        regular = [t for t in touched if t not in priority]
+        keep_reg = max(0, limit - len(priority))
+        return ((priority[-limit:] + regular[-keep_reg:]) if keep_reg > 0 else priority[-limit:]), True
+
+    @staticmethod
+    def read_git_head_oid(ws_resolved: Path, *, timeout: float = 2.0) -> str:
+        """Reads current `HEAD^{commit}` full OID for `ws_resolved`, returning `""` on error or unborn HEAD."""
+        if not _is_git_repo_workspace(ws_resolved):
+            return ""
+        try:
+            hp = subprocess.run(
+                ["git", "-C", str(ws_resolved), "rev-parse", "--verify", "HEAD^{commit}"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+            )
+            if hp.returncode == 0 and _HEX_OID_RE.match(hp.stdout.strip()):
+                return hp.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return ""
+
     @staticmethod
     def has_non_ledger_write(rec: Any) -> bool:
         if not isinstance(rec, dict):
@@ -818,7 +943,8 @@ class _FlightReconciliation:
         non-deferred substantive `turn_complete` sibling completed cleanly after `rec`
         (strictly higher `seq` AND non-older `updated_at`, with non-ledger writes or valid `base_head`).
         """
-        if rec.get("reconcile_rejected"):
+        reconc = rec.get("reconciliation") if isinstance(rec.get("reconciliation"), dict) else {}
+        if rec.get("reconcile_rejected") or reconc.get("state") == "rejected":
             return False
         rec_has_bh = bool(_HEX_OID_RE.match(str(rec.get("base_head") or "").strip()))
         r_seq = _safe_int(rec.get("seq"), default=0)
@@ -866,6 +992,23 @@ class _FlightReconciliation:
         return out
 
     @staticmethod
+    def extract_tool_call_id(payload: Any) -> str:
+        """Extracts Antigravity `toolCall.id` (or flat alias) for PreToolUse/PostToolUse/Stop correlation."""
+        if not isinstance(payload, dict):
+            return ""
+        tc = payload.get("toolCall")
+        if isinstance(tc, dict):
+            for k in ("id", "callId", "call_id", "toolCallId", "tool_call_id"):
+                v = tc.get(k)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()[:128]
+        for k in ("toolCallId", "tool_call_id", "callId", "call_id"):
+            v = payload.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()[:128]
+        return ""
+
+    @staticmethod
     def matches_snapshot(rec: Any, snap_rec: Any) -> bool:
         if not isinstance(rec, dict) or not isinstance(snap_rec, dict):
             return False
@@ -879,23 +1022,87 @@ class _FlightReconciliation:
         )
 
     @staticmethod
-    def verify_clean_git_toctou(ws_resolved: Path, verified_head: str) -> bool:
+    def compute_workspace_auth_digest(ws_resolved: Path) -> str:
+        """
+        Computes a fast content/stat fingerprint of workspace authorization & boundary state
+        (`tasks.md`, `HANDOFF.md`, `verify/ledger.tsv`, and active TestBoundaryGuard snapshot)
+        so previously rejected historical lineages skip redundant multi-commit re-scans while
+        `HEAD` and authorization/boundary inputs remain unchanged (ADR-0029).
+        """
+        h = hashlib.sha256()
+        candidates: List[Tuple[str, Path]] = [
+            ("tasks", ws_resolved / "tasks.md"),
+            ("handoff", ws_resolved / "HANDOFF.md"),
+            ("ledger", ws_resolved / "verify" / "ledger.tsv"),
+        ]
+        try:
+            from guard.test_boundary import TestBoundaryGuard
+
+            tbg = TestBoundaryGuard(workspace_dir=ws_resolved)
+            candidates.append(("snap", tbg._snapshot_source(None)))
+            main_root = TestBoundaryGuard.resolve_linked_worktree_root(ws_resolved)
+            if main_root is not None:
+                candidates.append(("main_tasks", main_root / "tasks.md"))
+                candidates.append(("main_handoff", main_root / "HANDOFF.md"))
+        except Exception:
+            h.update(b"tbg:err\n")
+        excl_path = ws_resolved / ".git" / "info" / "exclude"
+        if not excl_path.is_file():
+            try:
+                gp = subprocess.run(
+                    ["git", "-C", str(ws_resolved), "rev-parse", "--git-path", "info/exclude"],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=1.5,
+                    check=False,
+                )
+                if gp.returncode == 0 and gp.stdout.strip():
+                    raw_ex = Path(gp.stdout.strip())
+                    excl_path = raw_ex if raw_ex.is_absolute() else (ws_resolved / raw_ex)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        candidates.append(("git_exclude", excl_path))
+        for label, p in candidates:
+            try:
+                st = os.lstat(p)
+                h.update(f"{label}:{st.st_mode}:{st.st_size}:{st.st_mtime_ns}\n".encode("utf-8"))
+                if stat.S_ISLNK(st.st_mode):
+                    try:
+                        h.update(f"{label}:symlink:{os.readlink(p)}\n".encode("utf-8", errors="replace"))
+                    except OSError:
+                        h.update(f"{label}:symlink\n".encode("utf-8"))
+                elif stat.S_ISREG(st.st_mode) and st.st_size <= 262144:
+                    h.update(p.read_bytes())
+                    h.update(b"\n")
+            except OSError:
+                h.update(f"{label}:missing\n".encode("utf-8"))
+        return h.hexdigest()[:16]
+
+    @staticmethod
+    def is_cached_rejection(rec: Any, cur_head: str, auth_digest: str) -> bool:
+        """True when `rec` already failed reconciliation for the exact `(cur_head, auth_digest)` pair."""
+        if not isinstance(rec, dict) or not cur_head or not auth_digest:
+            return False
+        reconc = rec.get("reconciliation")
+        if not isinstance(reconc, dict):
+            return False
+        return (
+            reconc.get("state") == "rejected"
+            and str(reconc.get("checked_head") or "") == cur_head
+            and str(reconc.get("auth_digest") or "") == auth_digest
+        )
+
+    @classmethod
+    def verify_clean_git_toctou(cls, ws_resolved: Path, verified_head: str) -> bool:
         """Lock-2 TOCTOU re-check: HEAD matches, tree is clean, and zero index-hiding bits were set."""
         if not verified_head:
             return False
+        if cls.read_git_head_oid(ws_resolved, timeout=2.0) != verified_head:
+            return False
         try:
-            hp = subprocess.run(
-                ["git", "-C", str(ws_resolved), "rev-parse", "--verify", "HEAD^{commit}"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=2,
-                check=False,
-            )
-            if hp.returncode != 0 or hp.stdout.strip() != verified_head:
-                return False
             sp = subprocess.run(
                 ["git", "-C", str(ws_resolved), "status", "--porcelain", "--untracked-files=all"],
                 stdin=subprocess.DEVNULL,
@@ -1192,6 +1399,7 @@ def _iter_jsonl_tail_entries(
     max_scan_bytes: int = 2 * 1024 * 1024,
     max_line_bytes: int = 2 * 1024 * 1024,
     raise_on_error: bool = False,
+    truncation_state: Optional[Dict[str, Any]] = None,
 ) -> Iterator[Dict[str, Any]]:
     """Yields valid JSON object lines from the tail of a regular non-symlink JSONL file, newest first."""
     try:
@@ -1227,6 +1435,10 @@ def _iter_jsonl_tail_entries(
             size = fh.tell()
             chunk_size = 131072
             min_offset = max(0, size - max_scan_bytes)
+            if truncation_state is not None:
+                truncation_state["byte_truncated"] = bool(min_offset > 0)
+                truncation_state["file_size"] = size
+                truncation_state["min_offset"] = min_offset
             pos = size
             carry = b""
             while pos > min_offset:
@@ -1311,15 +1523,69 @@ def _extract_normalized_auth_section(text: str) -> str:
             sections.append(combined)
     return "\n".join(sections)
 
+_GIT_DIR_STRUCTURE_MARKERS = (
+    "HEAD",
+    "objects",
+    "refs",
+    "config",
+    "index",
+    "commondir",
+    "packed-refs",
+)
+
+
+def _git_marker_indicates_repo(git_entry: Path, *, is_direct_workspace: bool) -> bool:
+    """
+    Verifies whether `git_entry` (`<dir>/.git`) represents a valid git repository/worktree OR a
+    corrupt git artifact (which must fail closed as a git workspace), while rejecting empty
+    placeholder `.git` directories (e.g. `/tmp/.git`) and unrelated ancestor files (F-14 / ADR-0029).
+    """
+    try:
+        st = os.lstat(git_entry)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        try:
+            st = os.stat(git_entry)
+        except OSError:
+            return is_direct_workspace
+    if stat.S_ISDIR(st.st_mode):
+        for marker in _GIT_DIR_STRUCTURE_MARKERS:
+            try:
+                os.lstat(git_entry / marker)
+                return True
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                if is_direct_workspace:
+                    return True
+                continue
+        return False
+    if stat.S_ISREG(st.st_mode):
+        try:
+            with open(git_entry, "rb") as fh:
+                raw = fh.read(4096)
+        except OSError:
+            return is_direct_workspace
+        text = raw.lstrip(b"\xef\xbb\xbf").decode("utf-8", errors="replace").strip()
+        if not text:
+            return is_direct_workspace
+        first_line = text.splitlines()[0].strip()
+        if first_line.lower().startswith("gitdir:"):
+            return True
+        return is_direct_workspace
+    return is_direct_workspace
+
+
 def _is_git_repo_workspace(workspace: Path) -> bool:
     cur = workspace
     try:
         cur = workspace.resolve()
     except (OSError, RuntimeError):
         pass
-    for candidate in (cur, *cur.parents):
+    for idx, candidate in enumerate((cur, *cur.parents)):
         try:
-            if (candidate / ".git").exists():
+            if _git_marker_indicates_repo(candidate / ".git", is_direct_workspace=(idx == 0)):
                 return True
         except OSError:
             continue
@@ -1650,6 +1916,68 @@ class _VerificationCmdSpecs:
     SHELL_SEP_SPLIT_RE = _LazyRegex(r"(&&|\|\||&|;|\||\n)")
     PIPEFAIL_RE = _LazyRegex(r"\bset\s+(?:-[A-Za-z]*o\s+pipefail|-[A-Za-z]*e[A-Za-z]*o\s+pipefail)\b")
     WIN_EXEC_SUFFIXES = (".exe", ".cmd", ".bat")
+    TEST_VERBS = frozenset({
+        "pytest", "pytest-3", "py.test", "nosetests", "vitest", "jest", "mocha", "ava", "tap",
+        "karma", "playwright", "cypress", "cargo-nextest", "nextest", "ctest", "phpunit", "pest",
+        "behat", "codecept", "rspec", "minitest", "tox", "nox", "nunit3-console", "vstest.console",
+        "xunit.console",
+    })
+    TYPECHECK_VERBS = frozenset({
+        "tsc", "tsgo", "mypy", "pyright", "basedpyright", "pyre", "ty", "phpstan", "psalm",
+    })
+    LINT_VERBS = frozenset({
+        "ruff", "flake8", "pylint", "eslint", "biome", "oxlint", "clippy-driver", "rubocop",
+        "luacheck", "shellcheck", "golangci-lint", "staticcheck",
+    })
+    TEST_ARG_BUILD_VERBS = frozenset({"mvn", "mvnw", "gradle", "gradlew", "mix", "make", "gmake"})
+
+    @classmethod
+    def _category_for_verb(cls, verb: str, arg_tokens: Sequence[str]) -> str:
+        if verb in cls.TEST_VERBS:
+            return "test"
+        if verb in cls.TYPECHECK_VERBS:
+            return "typecheck"
+        if verb in cls.LINT_VERBS:
+            return "lint"
+        if verb in cls.TEST_ARG_BUILD_VERBS:
+            pos_low = [a.lower() for a in arg_tokens if a and not a.startswith("-")]
+            if any(a == "test" or a.endswith(":test") or a.startswith("test") for a in pos_low):
+                return "test"
+        return "build"
+
+    @staticmethod
+    def _category_for_subcmd(sub: str) -> str:
+        low = sub.lower()
+        if low in ("test", "t", "tst", "nextest", "drive", "test-without-building", "bench") or low.startswith(("test:", "test-")):
+            return "test"
+        if low in ("lint", "clippy", "analyze", "analyse", "stan", "psalm", "fmt-check") or low.startswith(("lint:", "lint-")):
+            return "lint"
+        if low in ("typecheck", "vet", "check", "c") or low.startswith(("typecheck:", "check:", "check-")):
+            return "typecheck"
+        if low in ("build", "b", "compile", "install", "publish", "pack", "doc", "build-for-testing") or low.startswith("build:"):
+            return "build"
+        return "verify"
+
+    @staticmethod
+    def _category_for_py_module(mod: str) -> str:
+        if mod in ("unittest", "pytest", "doctest"):
+            return "test"
+        if mod in ("mypy", "pyright"):
+            return "typecheck"
+        if mod in ("ruff", "flake8", "pylint"):
+            return "lint"
+        if mod in ("compileall", "py_compile"):
+            return "syntax"
+        return "verify"
+
+    @staticmethod
+    def _category_for_script_name(script_basename: str) -> str:
+        low = script_basename.lower()
+        if "test" in low:
+            return "test"
+        if "lint" in low or "audit" in low:
+            return "lint"
+        return "verify"
 
     @staticmethod
     def unwrap_json_str(raw_val: str) -> str:
@@ -1810,16 +2138,23 @@ class _VerificationCmdSpecs:
         return False
 
     @classmethod
-    def classify_with_lang(cls, cmd_line: str, *, strict_evidence: bool = True) -> Tuple[str, str]:
+    def classify_with_categories(
+        cls,
+        cmd_line: str,
+        *,
+        strict_evidence: bool = True,
+    ) -> Tuple[str, str, Tuple[str, ...]]:
         """
-        Classifies a shell command as `("full", "")`, `("syntax_only", "py"|"js")`, or `("", "")`.
+        Classifies a shell command as `(ver_kind, syn_lang, categories)` where `ver_kind` is
+        `"full"`, `"syntax_only"`, or `""`, and `categories` is an ordered deduplicated tuple
+        of verification categories (`"test"`, `"typecheck"`, `"lint"`, `"build"`, `"syntax"`, `"verify"`).
         """
         if not cmd_line or not cmd_line.strip():
-            return "", ""
+            return "", "", ()
         scrubbed = _scrub_shell_quotes_and_substitutions(cmd_line)
         if scrubbed is None:
             if strict_evidence:
-                return "", ""
+                return "", "", ()
             surface = _BENIGN_STDERR_REDIR_RE.sub(" ", cmd_line)
         else:
             surface = cls.strip_unquoted_comments(_BENIGN_STDERR_REDIR_RE.sub(" ", scrubbed))
@@ -1832,11 +2167,11 @@ class _VerificationCmdSpecs:
         if strict_evidence:
             for sep in seps:
                 if sep in ("||", "&"):
-                    return "", ""
+                    return "", "", ()
                 if sep == "|" and not has_pipefail:
-                    return "", ""
+                    return "", "", ()
 
-        credited: List[Tuple[int, str, str, bool]] = []
+        credited: List[Tuple[int, str, str, str, bool]] = []
         errexit_active = False
         errexit_disabled_at: List[int] = []
         paren_depth = 0
@@ -1875,7 +2210,7 @@ class _VerificationCmdSpecs:
                 errexit_active = False
                 errexit_disabled_at.append(seg_idx)
             if strict_evidence and any(t.lower() in cls.CONTROL_FLOW_KEYWORDS for t in tokens):
-                return "", ""
+                return "", "", ()
             idx = 0
             negated = False
             wrapper_rejected = False
@@ -2007,18 +2342,22 @@ class _VerificationCmdSpecs:
 
             seg_kind = ""
             seg_syn_lang = ""
+            seg_cat = ""
             if verb in _COMPILER_OR_TEST_CMD_VERBS:
                 seg_kind = "full"
+                seg_cat = cls._category_for_verb(verb, arg_tokens)
             elif verb == "plumb-guard":
                 rest = cls.extract_subcmd_positionals(verb, arg_tokens, strict=strict_evidence)
                 if rest:
                     sub = rest[0]
                     if sub in ("verify-invariants", "self-audit"):
                         seg_kind = "full"
+                        seg_cat = "lint"
                     elif sub == "test-boundary" and len(rest) > 1 and rest[1] in (
                         "verify", "run-reproducible", "ledger-run", "ledger-status",
                     ):
                         seg_kind = "full"
+                        seg_cat = "test"
             elif verb in _SUBCMD_BUILD_RUNNERS:
                 rest = cls.extract_subcmd_positionals(verb, arg_tokens, strict=strict_evidence)
                 if rest:
@@ -2031,6 +2370,7 @@ class _VerificationCmdSpecs:
                         ("test:", "build:", "lint:", "typecheck:", "check:", "verify:", "test-", "check-", "lint-")
                     ):
                         seg_kind = "full"
+                        seg_cat = cls._category_for_subcmd(sub)
             elif re.fullmatch(r"python(?:3(?:\.\d+)?)?|py", verb):
                 j = idx + 1
                 while j < len(tokens):
@@ -2042,17 +2382,19 @@ class _VerificationCmdSpecs:
                             if not strict_evidence or any(t for t in after_mod if not t.startswith("-")):
                                 seg_kind = "syntax_only"
                                 seg_syn_lang = "py"
+                                seg_cat = "syntax"
                         elif mod in _PY_M_BUILD_MODULES:
                             seg_kind = "full"
+                            seg_cat = cls._category_for_py_module(mod)
                         break
                     if tok_j in ("-W", "-X", "--check-hash-based-pycs"):
                         j += 2
                         continue
                     if not tok_j.startswith("-"):
-                        if cls.CUSTOM_VERIFY_SCRIPT_RE.match(
-                            tok_j.replace("\\", "/").rsplit("/", 1)[-1]
-                        ):
+                        base_s = tok_j.replace("\\", "/").rsplit("/", 1)[-1]
+                        if cls.CUSTOM_VERIFY_SCRIPT_RE.match(base_s):
                             seg_kind = "full"
+                            seg_cat = cls._category_for_script_name(base_s)
                         break
                     j += 1
             elif verb in cls.SCRIPT_INTERP_VERBS:
@@ -2098,41 +2440,48 @@ class _VerificationCmdSpecs:
                     if not has_node_eval:
                         if has_node_test:
                             seg_kind = "full"
+                            seg_cat = "test"
                         elif has_node_check and first_script:
                             seg_kind = "syntax_only"
                             seg_syn_lang = "js"
-                        elif first_script and cls.CUSTOM_VERIFY_SCRIPT_RE.match(
-                            first_script.replace("\\", "/").rsplit("/", 1)[-1]
-                        ):
-                            seg_kind = "full"
+                            seg_cat = "syntax"
+                        elif first_script:
+                            base_s = first_script.replace("\\", "/").rsplit("/", 1)[-1]
+                            if cls.CUSTOM_VERIFY_SCRIPT_RE.match(base_s):
+                                seg_kind = "full"
+                                seg_cat = cls._category_for_script_name(base_s)
                 else:
                     for j in range(idx + 1, len(tokens)):
                         if not tokens[j].startswith("-"):
-                            if cls.CUSTOM_VERIFY_SCRIPT_RE.match(
-                                tokens[j].replace("\\", "/").rsplit("/", 1)[-1]
-                            ):
+                            base_s = tokens[j].replace("\\", "/").rsplit("/", 1)[-1]
+                            if cls.CUSTOM_VERIFY_SCRIPT_RE.match(base_s):
                                 seg_kind = "full"
+                                seg_cat = cls._category_for_script_name(base_s)
                             break
-            elif cls.CUSTOM_VERIFY_SCRIPT_RE.match(
-                raw_verb.replace("\\", "/").rsplit("/", 1)[-1]
-            ) and ("/" in raw_verb or "\\" in raw_verb or raw_verb.startswith(".")):
-                seg_kind = "full"
+            else:
+                base_v = raw_verb.replace("\\", "/").rsplit("/", 1)[-1]
+                if cls.CUSTOM_VERIFY_SCRIPT_RE.match(base_v) and (
+                    "/" in raw_verb or "\\" in raw_verb or raw_verb.startswith(".")
+                ):
+                    seg_kind = "full"
+                    seg_cat = cls._category_for_script_name(base_v)
 
             if seg_kind:
                 if strict_evidence and negated:
-                    return "", ""
-                credited.append((seg_idx, seg_kind, seg_syn_lang, errexit_active))
+                    return "", "", ()
+                credited.append((seg_idx, seg_kind, seg_syn_lang, seg_cat or "verify", errexit_active))
 
         if not credited:
-            return "", ""
+            return "", "", ()
         if not strict_evidence:
-            for _si, sk, sl, _se in reversed(credited):
+            all_cats = tuple(dict.fromkeys(sc for _si, _sk, _sl, sc, _se in credited))
+            for _si, sk, _sl, _sc, _se in reversed(credited):
                 if sk == "full":
-                    return "full", ""
-            return credited[-1][1], credited[-1][2]
+                    return "full", "", all_cats
+            return credited[-1][1], credited[-1][2], all_cats
 
-        surviving: List[Tuple[str, str]] = []
-        for s_idx, s_kind, s_lang, s_errexit in credited:
+        surviving: List[Tuple[str, str, str]] = []
+        for s_idx, s_kind, s_lang, s_cat, s_errexit in credited:
             masked = False
             for tail_idx in range(s_idx, len(seps)):
                 if seps[tail_idx] in (";", "\n") and any(s for s in segs[tail_idx + 1 :]):
@@ -2152,14 +2501,23 @@ class _VerificationCmdSpecs:
                     if masked:
                         break
             if not masked:
-                surviving.append((s_kind, s_lang))
+                surviving.append((s_kind, s_lang, s_cat))
 
-        for sk, _sl in surviving:
+        if not surviving:
+            return "", "", ()
+        surv_cats = tuple(dict.fromkeys(sc for _sk, _sl, sc in surviving))
+        for sk, _sl, _sc in surviving:
             if sk == "full":
-                return "full", ""
-        if surviving:
-            return surviving[-1]
-        return "", ""
+                return "full", "", surv_cats
+        return surviving[-1][0], surviving[-1][1], surv_cats
+
+    @classmethod
+    def classify_with_lang(cls, cmd_line: str, *, strict_evidence: bool = True) -> Tuple[str, str]:
+        """
+        Classifies a shell command as `("full", "")`, `("syntax_only", "py"|"js")`, or `("", "")`.
+        """
+        kind, lang, _cats = cls.classify_with_categories(cmd_line, strict_evidence=strict_evidence)
+        return kind, lang
 
 
 def _extract_cmd_from_args_obj(args_obj: Any) -> str:

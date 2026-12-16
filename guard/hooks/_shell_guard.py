@@ -6213,6 +6213,29 @@ class _FlightShellClassifier:
     RO_PY_MODULES = frozenset({
         "unittest", "pytest", "mypy", "ruff", "flake8", "doctest", "ast", "tokenize", "dis",
     })
+    RO_PLUMBWORK_SUBCMDS = frozenset({
+        "self-audit", "verify-invariants", "status", "verify", "ui-slop",
+        "synthetic-markers", "doctor",
+    })
+    RO_PLUMBWORK_CODE_MAP_SUBCMDS = frozenset({
+        "audit-bundle", "profile", "callers", "flow", "blast-radius",
+        "gate-syntax", "fts-search", "diff-profile",
+    })
+    RO_PLUMBWORK_TEST_BOUNDARY_SUBCMDS = frozenset({"verify", "ledger-status"})
+    RO_PLUMBWORK_SCRIPTS = frozenset({
+        "scripts/meta_audit.py", "scripts/verify_invariants.py", "scripts/code_map.py",
+    })
+    RO_PLUMBWORK_PY_MODULES = frozenset({
+        "scripts.meta_audit", "scripts.verify_invariants", "scripts.code_map",
+    })
+    RO_PLUMBWORK_FORBIDDEN_EXACT = frozenset({
+        "-o", "--out", "--output", "--output-file", "--fix", "--recover",
+        "--authorize", "--write", "--save", "--force", "--apply", "--update",
+    })
+    RO_PLUMBWORK_FORBIDDEN_PREFIXES = (
+        "--out=", "--output=", "--output-file=", "--auth", "--fix-", "--rec",
+        "--write=", "--save=",
+    )
     RO_PY_INTERP_FLAGS = frozenset({"-B", "-E", "-I", "-S", "-s", "-u", "-q", "-O", "-OO"})
     RO_PY_MOD_FORBIDDEN_EXACT = frozenset({
         "-o", "--override-ini", "--outfile", "--output-file", "--output", "--log-file",
@@ -7224,7 +7247,10 @@ class _FlightShellClassifier:
                 tk = cm_args[j]
                 if tk == "--":
                     break
-                if tk == "--out":
+                if tk.lower() == "trace":
+                    has_write = True
+                    _add_tgt("\x00OPAQUE")
+                elif tk == "--out":
                     has_write = True
                     if j + 1 < len(cm_args):
                         _add_tgt(cm_args[j + 1])
@@ -7260,7 +7286,93 @@ class _FlightShellClassifier:
         return True
 
     @classmethod
-    def is_strictly_readonly(cls, cmd: str, *, allow_python_exec: bool = True) -> bool:
+    def _has_plumbwork_write_flag(cls, args: Sequence[str]) -> bool:
+        for raw_a in args:
+            low_a = raw_a.lower()
+            if low_a in cls.RO_PLUMBWORK_FORBIDDEN_EXACT or low_a.startswith(cls.RO_PLUMBWORK_FORBIDDEN_PREFIXES):
+                return True
+            if raw_a.startswith("-") and not raw_a.startswith("--") and "o" in raw_a[1:]:
+                return True
+        return False
+
+    @classmethod
+    def _is_readonly_plumbwork_subcmd(cls, args: Sequence[str]) -> bool:
+        """True strictly for proven read-only `plumb-guard` subcommands with zero write/auth/trace flags (ADR-0029 F-07)."""
+        if not args or cls._has_plumbwork_write_flag(args):
+            return False
+        if args[0].startswith("-"):
+            return args[0] in ("-h", "--help", "-V", "--version")
+        sub = args[0].lower()
+        tail = args[1:]
+        if sub in cls.RO_PLUMBWORK_SUBCMDS:
+            return True
+        if sub == "code-map":
+            return bool(tail) and tail[0].lower() in cls.RO_PLUMBWORK_CODE_MAP_SUBCMDS
+        if sub == "test-boundary":
+            return bool(tail) and tail[0].lower() in cls.RO_PLUMBWORK_TEST_BOUNDARY_SUBCMDS
+        if sub == "env":
+            return bool(tail) and tail[0].lower() in ("list", "status")
+        if sub == "snapshot":
+            return bool(tail) and tail[0].lower() == "list"
+        return False
+
+    @classmethod
+    def _is_readonly_plumbwork_script(
+        cls,
+        target: str,
+        script_args: Sequence[str],
+        *,
+        is_module: bool = False,
+        workspace: Optional[Path] = None,
+    ) -> bool:
+        """
+        True strictly for Plumbwork's read-only audit/invariant/code-map scripts (`meta_audit.py`,
+        `verify_invariants.py`, `code_map.py` excluding `trace`/`--out`) with zero write/auth flags.
+        Fails closed unless `workspace` is supplied and verified as a genuine Plumbwork checkout
+        (`_is_harness_repo_root`) with non-symlink script containment inside `workspace` (ADR-0029 F-07).
+        """
+        if workspace is None:
+            return False
+        from .common import _is_harness_repo_root
+
+        if not _is_harness_repo_root(workspace):
+            return False
+        if cls._has_plumbwork_write_flag(script_args):
+            return False
+        if is_module:
+            norm = target.lower()
+            if norm not in cls.RO_PLUMBWORK_PY_MODULES:
+                return False
+            if norm == "scripts.code_map":
+                return bool(script_args) and script_args[0].lower() in cls.RO_PLUMBWORK_CODE_MAP_SUBCMDS
+            return True
+        norm = target.replace("\\", "/")
+        if norm.startswith("./"):
+            norm = norm[2:]
+        if ".." in norm.split("/") or norm.startswith(("/", "~")) or (len(norm) >= 2 and norm[1] == ":"):
+            return False
+        norm_low = norm.lower()
+        if norm_low not in cls.RO_PLUMBWORK_SCRIPTS:
+            return False
+        try:
+            ws_res = workspace.resolve()
+            cand_script = workspace / norm
+            if os.path.islink(cand_script) or not is_within(cand_script.resolve(), ws_res):
+                return False
+        except (OSError, RuntimeError, ValueError):
+            return False
+        if norm_low == "scripts/code_map.py":
+            return bool(script_args) and script_args[0].lower() in cls.RO_PLUMBWORK_CODE_MAP_SUBCMDS
+        return True
+
+    @classmethod
+    def is_strictly_readonly(
+        cls,
+        cmd: str,
+        *,
+        allow_python_exec: bool = True,
+        workspace: Optional[Path] = None,
+    ) -> bool:
         """
         Returns True ONLY when every shell segment uses a proven read-only utility/subcommand with
         zero redirections, command/var expansions, subshells, unsafe env overrides, or file-writing
@@ -7335,6 +7447,8 @@ class _FlightShellClassifier:
         import shlex
 
         saw_segment = False
+        saw_chdir = False
+        _home_guard_bins: Optional[set[str]] = None
         for seg in segments:
             if not seg.strip():
                 continue
@@ -7360,12 +7474,41 @@ class _FlightShellClassifier:
                     return False
                 continue
             if "/" in verb or "\\" in verb:
-                if (
-                    not verb.startswith(("/usr/bin/", "/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"))
-                    or ".." in verb.split("/")
-                ):
+                norm_v = verb.replace("\\", "/")
+                if ".." in norm_v.split("/"):
                     return False
-                verb = verb.rsplit("/", 1)[-1]
+                base_v = norm_v.rsplit("/", 1)[-1].lower()
+                is_std_bin = norm_v.startswith(("/usr/bin/", "/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"))
+                is_local_guard = False
+                if base_v in ("plumb-guard", "plumb-guard.exe"):
+                    if norm_v.startswith(("~/.local/bin/", "/usr/local/bin/", "/usr/bin/", "/opt/homebrew/bin/")):
+                        is_local_guard = True
+                    elif norm_v.startswith("/") or (len(norm_v) >= 3 and norm_v[1] == ":" and norm_v[2] == "/"):
+                        if _home_guard_bins is None:
+                            try:
+                                _hbin = (Path.home() / ".local" / "bin").resolve()
+                                _home_guard_bins = {
+                                    str(_hbin / nm).replace("\\", "/").lower()
+                                    for nm in ("plumb-guard", "plumb-guard.exe")
+                                }
+                            except (OSError, RuntimeError):
+                                _home_guard_bins = set()
+                        try:
+                            vp = Path(verb)
+                            if not os.path.islink(vp):
+                                is_local_guard = str(vp.resolve()).replace("\\", "/").lower() in _home_guard_bins
+                        except (OSError, RuntimeError, ValueError):
+                            is_local_guard = False
+                if not is_std_bin and not is_local_guard:
+                    return False
+                verb = base_v if is_local_guard else norm_v.rsplit("/", 1)[-1]
+            if verb in ("plumb-guard", "plumb-guard.exe"):
+                if not cls._is_readonly_plumbwork_subcmd(rest):
+                    return False
+                continue
+            if verb in ("cd", "pushd", "popd"):
+                saw_chdir = True
+                continue
             if verb in cls.STRICT_READONLY_VERBS:
                 continue
             if verb == "find":
@@ -7421,8 +7564,6 @@ class _FlightShellClassifier:
                     return False
                 continue
             if re.fullmatch(r"python3?(?:\.\d+)?", verb):
-                if not allow_python_exec:
-                    return False
                 pi = 0
                 while pi < len(rest) and rest[pi] in cls.RO_PY_INTERP_FLAGS:
                     pi += 1
@@ -7437,9 +7578,21 @@ class _FlightShellClassifier:
                 elif m_tok.startswith("-m") and len(m_tok) > 2:
                     mod_name = m_tok[2:].lower()
                     mod_args = rest[pi + 1 :]
+                elif not m_tok.startswith("-"):
+                    if saw_chdir or not cls._is_readonly_plumbwork_script(
+                        m_tok, rest[pi + 1 :], is_module=False, workspace=workspace
+                    ):
+                        return False
+                    continue
                 else:
                     return False
-                if mod_name not in cls.RO_PY_MODULES or not cls._is_safe_ro_py_mod_args(mod_name, mod_args):
+                if mod_name in cls.RO_PLUMBWORK_PY_MODULES:
+                    if saw_chdir or not cls._is_readonly_plumbwork_script(
+                        mod_name, mod_args, is_module=True, workspace=workspace
+                    ):
+                        return False
+                    continue
+                if not allow_python_exec or mod_name not in cls.RO_PY_MODULES or not cls._is_safe_ro_py_mod_args(mod_name, mod_args):
                     return False
                 continue
             if verb == "file":
@@ -7501,11 +7654,11 @@ class _FlightShellClassifier:
         return saw_segment
 
     @classmethod
-    def should_record_flight_write(cls, cmd: str) -> bool:
+    def should_record_flight_write(cls, cmd: str, *, workspace: Optional[Path] = None) -> bool:
         """Fail-closed: every non-empty shell command records a flight write unless proven strictly read-only."""
         if not cmd or not cmd.strip():
             return False
-        return not cls.is_strictly_readonly(cmd)
+        return not cls.is_strictly_readonly(cmd, workspace=workspace)
 
     @classmethod
     def resolve_target_workspaces(
@@ -9547,7 +9700,7 @@ def _handle_command_pre_tool_use(
         cmd_res = _eval_shell_command_string(cmd)
         if cmd_res is not None:
             return cmd_res
-        if _FlightShellClassifier.should_record_flight_write(cmd):
+        if _FlightShellClassifier.should_record_flight_write(cmd, workspace=effective_cwd or workspace):
             for cmd_ws in _FlightShellClassifier.resolve_target_workspaces(cmd, workspaces, workspace, effective_cwd):
                 _ptu._record_flight_pre_write(payload, cmd_ws, tool_name, f"<shell:{tool_name}>")
         return {"decision": "allow"}
@@ -9587,7 +9740,7 @@ def _handle_command_pre_tool_use(
             else:
                 data.pop(buf_key, None)
             atomic_write_json(buf_file, data)
-            if _FlightShellClassifier.should_record_flight_write(combined_interactive):
+            if _FlightShellClassifier.should_record_flight_write(combined_interactive, workspace=effective_cwd or workspace):
                 for cmd_ws in _FlightShellClassifier.resolve_target_workspaces(
                     combined_interactive, workspaces, workspace, effective_cwd
                 ):

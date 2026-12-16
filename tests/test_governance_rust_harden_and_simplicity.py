@@ -491,7 +491,7 @@ class TestAgentSkillIntegrationAndTechnicalAntiSlopGate(unittest.TestCase):
         self.assertTrue(any("tests/test_inventory.py" in v for v in tb_unauth.violations))
 
         (mini_ws / "tasks.md").write_text(
-            "## Authorized Test Modifications\n- `tests/test_inventory.py`: expand expected inventory to 3\n",
+            "## Authorized Test Modifications\n- `tests/test_inventory.py` [symbols: test_items]: expand expected inventory to 3\n",
             encoding="utf-8",
         )
         parsed_auth = TestBoundaryGuard.load_authorized_from_tasks_md(mini_ws)

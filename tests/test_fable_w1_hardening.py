@@ -179,7 +179,7 @@ class TestW1Rule9ExpectedValueCircuitBreakerAndNonGitStopGate(unittest.TestCase)
 
         # 3. Authorized expected-value update logged in tasks.md passes cleanly
         (ws / "tasks.md").write_text(
-            "# Tasks\n\n## Authorized Test Modifications\n- `tests/test_calc.py`: tax rate changed to 0.99\n",
+            "# Tasks\n\n## Authorized Test Modifications\n- `tests/test_calc.py` [symbols: test_total]: tax rate changed to 0.99\n",
             encoding="utf-8",
         )
         py_test.write_text("from src.calc import calc\n\ndef test_total():\n    assert calc(100) == 99.0\n", encoding="utf-8")

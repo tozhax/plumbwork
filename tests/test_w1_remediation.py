@@ -693,7 +693,7 @@ class TestPass1CStopBoundaryConcurrencyAndScanners(SandboxCase):
 
         # Forging tasks.md after snapshot without re-sealing
         tasks_md.write_text(
-            "## Authorized Test Modifications\n- `tests/unit/test_auth.py`: forged post-snapshot\n",
+            "## Authorized Test Modifications\n- `tests/unit/test_auth.py` [scope: file]: forged post-snapshot\n",
             encoding="utf-8",
         )
         u_test.write_text("def test_u():\n    assert 99 == 99\n", encoding="utf-8")

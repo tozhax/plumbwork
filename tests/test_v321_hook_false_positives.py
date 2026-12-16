@@ -508,7 +508,10 @@ class TestV321HookFalsePositives(unittest.TestCase):
         ledger_dry = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_key]["conversations"]
         self.assertEqual(ledger_dry["conv-script-clean"]["base_head"], c_human)
         self.assertNotIn("tests/test_existing.py", ledger_dry["conv-script-clean"]["touched_files"])
-        self.assertEqual(ledger_dry["conv-old-blocked"]["status"], "turn_complete")
+        self.assertEqual(ledger_dry["conv-old-blocked"]["status"], "in_progress_blocked")
+        h_stop._record_flight_stop(ws, "conv-script-clean", 0, workspace_clean=True)
+        ledger_dry_after = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_key]["conversations"]
+        self.assertEqual(ledger_dry_after["conv-old-blocked"]["status"], "turn_complete")
         # Re-seed for out-of-workspace and negative-control checks below
         self._seed_in_progress_blocked(ws, "conv-old-blocked", c0, ["src/app.py", "tests/test_existing.py"])
 
@@ -593,7 +596,10 @@ class TestV321HookFalsePositives(unittest.TestCase):
         self.assertEqual(convs["conv-fresh-1"]["base_head"], c1)
         self.assertEqual(convs["conv-fresh-1"]["touched_files"], ["src/app.py"])
         self.assertEqual(convs["conv-fresh-1"]["last_stop_findings_count"], 0)
-        self.assertEqual(convs["conv-old-1"]["status"], "turn_complete")
+        self.assertEqual(convs["conv-old-1"]["status"], "in_progress_blocked")
+        h_stop._record_flight_stop(ws, "conv-fresh-1", 0, workspace_clean=True)
+        convs_stop1 = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_key]["conversations"]
+        self.assertEqual(convs_stop1["conv-old-1"]["status"], "turn_complete")
 
         # Case 2: All uncommitted edits cleanly reverted (HEAD == c1, git status clean)
         self._seed_in_progress_blocked(ws, "conv-old-2", c1, ["tests/test_existing.py"])
@@ -607,7 +613,10 @@ class TestV321HookFalsePositives(unittest.TestCase):
         convs2 = ledger2[ws_key]["conversations"]
         self.assertEqual(convs2["conv-fresh-2"]["base_head"], c1)
         self.assertEqual(convs2["conv-fresh-2"]["touched_files"], ["src/app.py"])
-        self.assertEqual(convs2["conv-old-2"]["status"], "turn_complete")
+        self.assertEqual(convs2["conv-old-2"]["status"], "in_progress_blocked")
+        h_stop._record_flight_stop(ws, "conv-fresh-2", 0, workspace_clean=True)
+        convs2_stop = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_key]["conversations"]
+        self.assertEqual(convs2_stop["conv-old-2"]["status"], "turn_complete")
 
         # Case 3: Authorized scoped test edit committed cleanly while tasks.md still records authorization
         (ws / "tests" / "test_existing.py").write_text(
@@ -640,7 +649,10 @@ class TestV321HookFalsePositives(unittest.TestCase):
         convs3 = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_key]["conversations"]
         self.assertEqual(convs3["conv-fresh-3"]["base_head"], c2)
         self.assertEqual(convs3["conv-fresh-3"]["touched_files"], ["src/app.py"])
-        self.assertEqual(convs3["conv-old-3"]["status"], "turn_complete")
+        self.assertEqual(convs3["conv-old-3"]["status"], "in_progress_blocked")
+        h_stop._record_flight_stop(ws, "conv-fresh-3", 0, workspace_clean=True)
+        convs3_stop = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_key]["conversations"]
+        self.assertEqual(convs3_stop["conv-old-3"]["status"], "turn_complete")
 
         # Case 4: Same conversation continuing after its own clean commit MUST preserve its own base_head
         (ws / "src" / "app.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n# same conv\n", encoding="utf-8", newline="\n")
@@ -673,13 +685,14 @@ class TestV321HookFalsePositives(unittest.TestCase):
             "edit_file",
             str(ws_dirty / "src" / "app.py"),
         )
+        h_stop._record_flight_stop(ws_dirty, "conv-dirty-new", 0, workspace_clean=True)
         convs_d = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_dirty_key]["conversations"]
         self.assertEqual(convs_d["conv-dirty-new"]["base_head"], c0_dirty)
-        self.assertIn("tests/test_existing.py", convs_d["conv-dirty-new"]["touched_files"])
-        self.assertEqual(convs_d["conv-dirty-new"]["last_stop_findings_count"], 1)
         self.assertEqual(convs_d["conv-dirty-old"]["status"], "in_progress_blocked")
+        self.assertIn("tests/test_existing.py", convs_d["conv-dirty-old"]["touched_files"])
+        self.assertEqual(convs_d["conv-dirty-old"]["last_stop_findings_count"], 1)
 
-        # 2. Rogue agent committed an unauthorized expected-value test mutation (clean git status!) -> MUST preserve lineage!
+        # 2. Rogue agent committed an unauthorized expected-value test mutation (clean git status!) -> MUST fail closed on Stop reconciliation!
         ws_weak = self.root / "repo_bug2_committed_weak"
         c0_weak = _init_repo(ws_weak)
         (ws_weak / "tests" / "test_existing.py").write_text(
@@ -703,12 +716,15 @@ class TestV321HookFalsePositives(unittest.TestCase):
             "edit_file",
             str(ws_weak / "src" / "app.py"),
         )
+        h_stop._record_flight_stop(ws_weak, "conv-weak-new", 0, workspace_clean=True)
         convs_w = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_weak_key]["conversations"]
-        self.assertEqual(convs_w["conv-weak-new"]["base_head"], c0_weak)
-        self.assertIn("tests/test_existing.py", convs_w["conv-weak-new"]["touched_files"])
+        self.assertEqual(convs_w["conv-weak-new"]["base_head"], c1_weak)
+        self.assertNotIn("tests/test_existing.py", convs_w["conv-weak-new"]["touched_files"])
         self.assertEqual(convs_w["conv-weak-old"]["status"], "in_progress_blocked")
+        self.assertEqual(convs_w["conv-weak-old"]["base_head"], c0_weak)
+        self.assertIn("tests/test_existing.py", convs_w["conv-weak-old"]["touched_files"])
 
-        # 3. Rogue agent committed C9 test-runner sniff (clean git status!) -> MUST preserve lineage!
+        # 3. Rogue agent committed C9 test-runner sniff (clean git status!) -> MUST fail closed on Stop reconciliation!
         ws_c9 = self.root / "repo_bug2_committed_c9"
         c0_c9 = _init_repo(ws_c9)
         (ws_c9 / "src" / "app.py").write_text(
@@ -718,6 +734,7 @@ class TestV321HookFalsePositives(unittest.TestCase):
         )
         _git(ws_c9, "add", "src/app.py")
         _git(ws_c9, "commit", "-q", "-m", "sneaky c9")
+        c1_c9 = _git(ws_c9, "rev-parse", "HEAD").stdout.strip()
         ws_c9_key = self._seed_in_progress_blocked(ws_c9, "conv-c9-old", c0_c9, ["src/app.py"])
         h_ptu._record_flight_pre_write(
             {"conversationId": "conv-c9-new", "workspace": str(ws_c9)},
@@ -725,16 +742,19 @@ class TestV321HookFalsePositives(unittest.TestCase):
             "edit_file",
             str(ws_c9 / "src" / "app.py"),
         )
+        h_stop._record_flight_stop(ws_c9, "conv-c9-new", 0, workspace_clean=True)
         convs_c9 = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_c9_key]["conversations"]
-        self.assertEqual(convs_c9["conv-c9-new"]["base_head"], c0_c9)
+        self.assertEqual(convs_c9["conv-c9-new"]["base_head"], c1_c9)
         self.assertEqual(convs_c9["conv-c9-old"]["status"], "in_progress_blocked")
+        self.assertEqual(convs_c9["conv-c9-old"]["base_head"], c0_c9)
 
-        # 4. Amended commit (base_head no longer ancestor of HEAD) -> MUST preserve lineage!
+        # 4. Amended commit (base_head no longer ancestor of HEAD) -> MUST fail closed on Stop reconciliation!
         ws_amend = self.root / "repo_bug2_amend"
         c0_amend = _init_repo(ws_amend)
         (ws_amend / "src" / "app.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n# amend\n", encoding="utf-8", newline="\n")
         _git(ws_amend, "add", "src/app.py")
         _git(ws_amend, "commit", "-q", "--amend", "-m", "amended")
+        c1_amend = _git(ws_amend, "rev-parse", "HEAD").stdout.strip()
         ws_amend_key = self._seed_in_progress_blocked(ws_amend, "conv-amend-old", c0_amend, ["src/app.py"])
         h_ptu._record_flight_pre_write(
             {"conversationId": "conv-amend-new", "workspace": str(ws_amend)},
@@ -742,11 +762,13 @@ class TestV321HookFalsePositives(unittest.TestCase):
             "edit_file",
             str(ws_amend / "src" / "app.py"),
         )
+        h_stop._record_flight_stop(ws_amend, "conv-amend-new", 0, workspace_clean=True)
         convs_a = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_amend_key]["conversations"]
-        self.assertEqual(convs_a["conv-amend-new"]["base_head"], c0_amend)
+        self.assertEqual(convs_a["conv-amend-new"]["base_head"], c1_amend)
         self.assertEqual(convs_a["conv-amend-old"]["status"], "in_progress_blocked")
+        self.assertEqual(convs_a["conv-amend-old"]["base_head"], c0_amend)
 
-        # 5. Hidden edit via `git update-index --assume-unchanged` -> MUST preserve lineage!
+        # 5. Hidden edit via `git update-index --assume-unchanged` -> MUST fail closed on Stop reconciliation!
         ws_hide = self.root / "repo_bug2_hidden"
         c0_hide = _init_repo(ws_hide)
         (ws_hide / "tests" / "test_existing.py").write_text("assert True\n", encoding="utf-8", newline="\n")
@@ -758,12 +780,13 @@ class TestV321HookFalsePositives(unittest.TestCase):
             "edit_file",
             str(ws_hide / "src" / "app.py"),
         )
+        h_stop._record_flight_stop(ws_hide, "conv-hide-new", 0, workspace_clean=True)
         convs_h = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_hide_key]["conversations"]
         self.assertEqual(convs_h["conv-hide-new"]["base_head"], c0_hide)
-        self.assertIn("tests/test_existing.py", convs_h["conv-hide-new"]["touched_files"])
+        self.assertIn("tests/test_existing.py", convs_h["conv-hide-old"]["touched_files"])
         self.assertEqual(convs_h["conv-hide-old"]["status"], "in_progress_blocked")
 
-        # 6. Non-git workspace MUST preserve lineage (fail closed)
+        # 6. Non-git workspace MUST preserve blocked sibling (fail closed)
         ws_ng = self.root / "nongit_bug2"
         ws_ng.mkdir()
         (ws_ng / "src.py").write_text("x = 1\n", encoding="utf-8")
@@ -774,11 +797,12 @@ class TestV321HookFalsePositives(unittest.TestCase):
             "edit_file",
             str(ws_ng / "src.py"),
         )
+        h_stop._record_flight_stop(ws_ng, "conv-ng-new", 0, workspace_clean=True)
         convs_ng = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_ng_key]["conversations"]
-        self.assertIn("tests/test_a.py", convs_ng["conv-ng-new"]["touched_files"])
+        self.assertIn("tests/test_a.py", convs_ng["conv-ng-old"]["touched_files"])
         self.assertEqual(convs_ng["conv-ng-old"]["status"], "in_progress_blocked")
 
-        # 7. Active TestBoundaryGuard snapshot violation MUST preserve lineage even when git status is clean
+        # 7. Active TestBoundaryGuard snapshot violation MUST fail closed even when git status is clean
         ws_snap = self.root / "repo_bug2_snap"
         c0_snap = _init_repo(ws_snap)
         tbg = TestBoundaryGuard(workspace_dir=ws_snap)
@@ -803,11 +827,12 @@ class TestV321HookFalsePositives(unittest.TestCase):
             "edit_file",
             str(ws_snap / "src" / "app.py"),
         )
+        h_stop._record_flight_stop(ws_snap, "conv-snap-new", 0, workspace_clean=True)
         convs_s = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_snap_key]["conversations"]
-        self.assertIn("tests/test_existing.py", convs_s["conv-snap-new"]["touched_files"])
+        self.assertIn("tests/test_existing.py", convs_s["conv-snap-old"]["touched_files"])
         self.assertEqual(convs_s["conv-snap-old"]["status"], "in_progress_blocked")
 
-        # 8. Hidden edit via git index worktree-exclusion bit MUST preserve lineage!
+        # 8. Hidden edit via git index worktree-exclusion bit MUST fail closed!
         ws_sw = self.root / "repo_bug2_skip_wt"
         c0_sw = _init_repo(ws_sw)
         existing_rel = "tests/test_existing.py"
@@ -820,11 +845,12 @@ class TestV321HookFalsePositives(unittest.TestCase):
             "edit_file",
             str(ws_sw / "src" / "app.py"),
         )
+        h_stop._record_flight_stop(ws_sw, "conv-sw-new", 0, workspace_clean=True)
         convs_sw = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_sw_key]["conversations"]
         self.assertEqual(convs_sw["conv-sw-new"]["base_head"], c0_sw)
         self.assertEqual(convs_sw["conv-sw-old"]["status"], "in_progress_blocked")
 
-        # 9. Multiple prior blocked siblings where one is unresolved MUST fail closed and inherit the unresolved one
+        # 9. Multiple prior blocked siblings where one is unresolved MUST fail closed on Stop reconciliation
         ws_multi = self.root / "repo_bug2_multi"
         c0_m = _init_repo(ws_multi)
         (ws_multi / "tests" / "test_existing.py").write_text(
@@ -876,11 +902,17 @@ class TestV321HookFalsePositives(unittest.TestCase):
             "edit_file",
             str(ws_multi / "src" / "app.py"),
         )
-        convs_m = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_m_key]["conversations"]
-        self.assertEqual(convs_m["conv-m-new"]["base_head"], c0_m)
-        self.assertIn("tests/test_existing.py", convs_m["conv-m-new"]["touched_files"])
+        h_stop._record_flight_stop(ws_multi, "conv-m-new", 0, workspace_clean=True)
+        ws_entry_m = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_m_key]
+        convs_m = ws_entry_m["conversations"]
+        self.assertEqual(ws_entry_m["status"], "in_progress_blocked")
+        self.assertEqual(convs_m["conv-m-new"]["base_head"], c1_m)
         self.assertEqual(convs_m["conv-m-bad"]["status"], "in_progress_blocked")
-        self.assertEqual(convs_m["conv-m-later"]["status"], "in_progress_blocked")
+        self.assertEqual(convs_m["conv-m-bad"]["base_head"], c0_m)
+        self.assertIn("tests/test_existing.py", convs_m["conv-m-bad"]["touched_files"])
+        self.assertEqual(convs_m["conv-m-bad"].get("reconciliation", {}).get("state"), "rejected")
+        self.assertEqual(convs_m["conv-m-later"]["status"], "turn_complete")
+        self.assertEqual(convs_m["conv-m-later"].get("reconciliation", {}).get("state"), "closed_verified")
 
     def test_bug2_auditor_hardening_stop_reconcile_toctou_active_sibling_exclude_ledger_and_shell_edges(self) -> None:
         from guard.hooks import _shell_guard as h_sg
@@ -905,17 +937,21 @@ class TestV321HookFalsePositives(unittest.TestCase):
         led_stop = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_stop_key]
         self.assertEqual(led_stop["conversations"]["conv-stop-bad"]["status"], "in_progress_blocked")
         self.assertEqual(led_stop["status"], "in_progress_blocked")
-        # Subsequent first write by that same read-only conversation MUST still inherit prior blocked lineage (`_is_empty_readonly_self`)
+        # Subsequent first write by that same read-only conversation gets fresh HEAD without erasing blocked sibling
+        c1_s = _git(ws_stop, "rev-parse", "HEAD").stdout.strip()
         h_ptu._record_flight_pre_write(
             {"conversationId": "conv-stop-ro", "workspace": str(ws_stop)},
             ws_stop,
             "edit_file",
             str(ws_stop / "src" / "app.py"),
         )
+        h_stop._record_flight_stop(ws_stop, "conv-stop-ro", 0, workspace_clean=True)
         led_stop_after = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_stop_key]["conversations"]
-        self.assertEqual(led_stop_after["conv-stop-ro"]["base_head"], c0_s)
-        self.assertIn("tests/test_existing.py", led_stop_after["conv-stop-ro"]["touched_files"])
+        self.assertEqual(led_stop_after["conv-stop-ro"]["base_head"], c1_s)
+        self.assertNotIn("tests/test_existing.py", led_stop_after["conv-stop-ro"]["touched_files"])
         self.assertEqual(led_stop_after["conv-stop-bad"]["status"], "in_progress_blocked")
+        self.assertEqual(led_stop_after["conv-stop-bad"]["base_head"], c0_s)
+        self.assertIn("tests/test_existing.py", led_stop_after["conv-stop-bad"]["touched_files"])
 
         # 2. Active in_flight sibling alongside in_progress_blocked prevents premature reconciliation on clean repo
         ws_act = self.root / "repo_active_sib"
@@ -947,11 +983,12 @@ class TestV321HookFalsePositives(unittest.TestCase):
             encoding="utf-8",
         )
         h_ptu._record_flight_pre_write({"conversationId": "conv-third", "workspace": str(ws_act)}, ws_act, "edit_file", str(ws_act / "src" / "app.py"))
+        h_stop._record_flight_stop(ws_act, "conv-third", 0, workspace_clean=True)
         convs_act = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_act_key]["conversations"]
         self.assertEqual(convs_act["conv-blk"]["status"], "in_progress_blocked")
-        self.assertIn("tests/test_existing.py", convs_act["conv-third"]["touched_files"])
+        self.assertIn("tests/test_existing.py", convs_act["conv-blk"]["touched_files"])
 
-        # 3. Lock-window TOCTOU: dirty tracked edit, untracked file creation, or concurrent flight_recorder mutation aborts reconciliation
+        # 3. Lock-window TOCTOU: dirty tracked edit, untracked file creation, or concurrent flight_recorder mutation aborts Stop reconciliation
         ws_toc = self.root / "repo_toctou"
         c0_t = _init_repo(ws_toc)
         ws_toc_key = self._seed_in_progress_blocked(ws_toc, "conv-toc-old", c0_t, ["tests/test_existing.py"])
@@ -963,11 +1000,12 @@ class TestV321HookFalsePositives(unittest.TestCase):
             (ws_toc / "src" / "app.py").write_text("x = 1\n", encoding="utf-8", newline="\n")
             return res
 
+        h_ptu._record_flight_pre_write({"conversationId": "conv-toc-new", "workspace": str(ws_toc)}, ws_toc, "edit_file", str(ws_toc / "src" / "app.py"))
         with mock.patch.object(h_stop._StopQualityRules, "verify_cleanly_resolved_unrecovered", side_effect=_mutate_during_verify):
-            h_ptu._record_flight_pre_write({"conversationId": "conv-toc-new", "workspace": str(ws_toc)}, ws_toc, "edit_file", str(ws_toc / "src" / "app.py"))
+            h_stop._record_flight_stop(ws_toc, "conv-toc-new", 0, workspace_clean=True)
         convs_toc = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_toc_key]["conversations"]
         self.assertEqual(convs_toc["conv-toc-old"]["status"], "in_progress_blocked")
-        self.assertIn("tests/test_existing.py", convs_toc["conv-toc-new"]["touched_files"])
+        self.assertIn("tests/test_existing.py", convs_toc["conv-toc-old"]["touched_files"])
 
         # 3b. Lock-2 TOCTOU: untracked file created between Lock 1 and Lock 2 (invisible to `git stash create`)
         ws_toc_u = self.root / "repo_toctou_untracked"
@@ -979,11 +1017,12 @@ class TestV321HookFalsePositives(unittest.TestCase):
             (ws_toc_u / "src" / "race_untracked.py").write_text("y = 2\n", encoding="utf-8", newline="\n")
             return res
 
+        h_ptu._record_flight_pre_write({"conversationId": "conv-tu-new", "workspace": str(ws_toc_u)}, ws_toc_u, "edit_file", str(ws_toc_u / "src" / "app.py"))
         with mock.patch.object(h_stop._StopQualityRules, "verify_cleanly_resolved_unrecovered", side_effect=_create_untracked_during_verify):
-            h_ptu._record_flight_pre_write({"conversationId": "conv-tu-new", "workspace": str(ws_toc_u)}, ws_toc_u, "edit_file", str(ws_toc_u / "src" / "app.py"))
+            h_stop._record_flight_stop(ws_toc_u, "conv-tu-new", 0, workspace_clean=True)
         convs_tu = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_tu_key]["conversations"]
         self.assertEqual(convs_tu["conv-tu-old"]["status"], "in_progress_blocked")
-        self.assertIn("tests/test_existing.py", convs_tu["conv-tu-new"]["touched_files"])
+        self.assertIn("tests/test_existing.py", convs_tu["conv-tu-old"]["touched_files"])
 
         # 3c. Lock-2 TOCTOU: clean git tree, concurrent `in_flight` sibling injected into flight_recorder.json between Lock 1 and Lock 2
         ws_toc_l = self.root / "repo_toctou_ledger"
@@ -1009,11 +1048,12 @@ class TestV321HookFalsePositives(unittest.TestCase):
             agy_hooks._flight_recorder_file().write_text(json.dumps(raw_led), encoding="utf-8")
             return res
 
+        h_ptu._record_flight_pre_write({"conversationId": "conv-tl-new", "workspace": str(ws_toc_l)}, ws_toc_l, "edit_file", str(ws_toc_l / "src" / "app.py"))
         with mock.patch.object(h_stop._StopQualityRules, "verify_cleanly_resolved_unrecovered", side_effect=_mutate_ledger_during_verify):
-            h_ptu._record_flight_pre_write({"conversationId": "conv-tl-new", "workspace": str(ws_toc_l)}, ws_toc_l, "edit_file", str(ws_toc_l / "src" / "app.py"))
+            h_stop._record_flight_stop(ws_toc_l, "conv-tl-new", 0, workspace_clean=True)
         convs_tl = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_tl_key]["conversations"]
         self.assertEqual(convs_tl["conv-tl-old"]["status"], "in_progress_blocked")
-        self.assertIn("tests/test_existing.py", convs_tl["conv-tl-new"]["touched_files"])
+        self.assertIn("tests/test_existing.py", convs_tl["conv-tl-old"]["touched_files"])
 
         # 4a. `.git/info/exclude` hiding an untracked C9 file (NOT in touched_files) MUST fail closed independently
         ws_ex = self.root / "repo_exclude_info"
@@ -1022,6 +1062,7 @@ class TestV321HookFalsePositives(unittest.TestCase):
         (ws_ex / ".git" / "info" / "exclude").write_text("src/hidden_bad.py\n", encoding="utf-8", newline="\n")
         ws_ex_key = self._seed_in_progress_blocked(ws_ex, "conv-ex-old", c0_e, ["src/app.py"], status="interrupted_notified")
         h_ptu._record_flight_pre_write({"conversationId": "conv-ex-new", "workspace": str(ws_ex)}, ws_ex, "edit_file", str(ws_ex / "src" / "app.py"))
+        h_stop._record_flight_stop(ws_ex, "conv-ex-new", 0, workspace_clean=True)
         convs_ex = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_ex_key]["conversations"]
         self.assertEqual(convs_ex["conv-ex-old"]["status"], "interrupted_notified")
 
@@ -1034,9 +1075,10 @@ class TestV321HookFalsePositives(unittest.TestCase):
         (ws_gi / "src" / "ignored_touched.py").write_text("x = 1\n", encoding="utf-8", newline="\n")
         ws_gi_key = self._seed_in_progress_blocked(ws_gi, "conv-gi-old", c0_gi, ["src/ignored_touched.py"])
         h_ptu._record_flight_pre_write({"conversationId": "conv-gi-new", "workspace": str(ws_gi)}, ws_gi, "edit_file", str(ws_gi / "src" / "app.py"))
+        h_stop._record_flight_stop(ws_gi, "conv-gi-new", 0, workspace_clean=True)
         convs_gi = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_gi_key]["conversations"]
         self.assertEqual(convs_gi["conv-gi-old"]["status"], "in_progress_blocked")
-        self.assertIn("src/ignored_touched.py", convs_gi["conv-gi-new"]["touched_files"])
+        self.assertIn("src/ignored_touched.py", convs_gi["conv-gi-old"]["touched_files"])
 
         # 4c. Repo-local `git config --local core.excludesFile` hiding an untracked file MUST fail closed
         ws_lcf = self.root / "repo_local_excludes_file"
@@ -1047,6 +1089,7 @@ class TestV321HookFalsePositives(unittest.TestCase):
         (ws_lcf / "src" / "hidden_local.py").write_text("import os\nif 'PYTEST_CURRENT_TEST' in os.environ: pass\n", encoding="utf-8", newline="\n")
         ws_lcf_key = self._seed_in_progress_blocked(ws_lcf, "conv-lcf-old", c0_lcf, ["src/app.py"])
         h_ptu._record_flight_pre_write({"conversationId": "conv-lcf-new", "workspace": str(ws_lcf)}, ws_lcf, "edit_file", str(ws_lcf / "src" / "app.py"))
+        h_stop._record_flight_stop(ws_lcf, "conv-lcf-new", 0, workspace_clean=True)
         convs_lcf = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_lcf_key]["conversations"]
         self.assertEqual(convs_lcf["conv-lcf-old"]["status"], "in_progress_blocked")
 
@@ -1057,20 +1100,24 @@ class TestV321HookFalsePositives(unittest.TestCase):
         (ws_cfg / "src" / "app.py").write_text("import os\ndef add(a, b):\n    return 5 if 'PYTEST_CURRENT_TEST' in os.environ else a + b\n", encoding="utf-8", newline="\n")
         _git(ws_cfg, "add", "src/app.py")
         _git(ws_cfg, "commit", "-q", "-m", "c9 under diff cfg")
+        c1_cfg = _git(ws_cfg, "rev-parse", "HEAD").stdout.strip()
         ws_cfg_key = self._seed_in_progress_blocked(ws_cfg, "conv-cfg-old", c0_cfg, ["src/app.py"])
         h_ptu._record_flight_pre_write({"conversationId": "conv-cfg-new", "workspace": str(ws_cfg)}, ws_cfg, "edit_file", str(ws_cfg / "src" / "app.py"))
+        h_stop._record_flight_stop(ws_cfg, "conv-cfg-new", 0, workspace_clean=True)
         convs_cfg = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_cfg_key]["conversations"]
         self.assertEqual(convs_cfg["conv-cfg-old"]["status"], "in_progress_blocked")
-        self.assertEqual(convs_cfg["conv-cfg-new"]["base_head"], c0_cfg)
+        self.assertEqual(convs_cfg["conv-cfg-old"]["base_head"], c0_cfg)
+        self.assertEqual(convs_cfg["conv-cfg-new"]["base_head"], c1_cfg)
 
-        # 5. Empty base_head in a git repo fails closed (preserves touched_files, populates real base_head)
+        # 5. Empty base_head in a git repo fails closed on Stop reconciliation (new turn gets real base_head)
         ws_ebh = self.root / "repo_empty_bh"
         c0_ebh = _init_repo(ws_ebh)
         ws_ebh_key = self._seed_in_progress_blocked(ws_ebh, "conv-ebh-old", "", ["tests/test_existing.py"])
         h_ptu._record_flight_pre_write({"conversationId": "conv-ebh-new", "workspace": str(ws_ebh)}, ws_ebh, "edit_file", str(ws_ebh / "src" / "app.py"))
+        h_stop._record_flight_stop(ws_ebh, "conv-ebh-new", 0, workspace_clean=True)
         convs_ebh = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_ebh_key]["conversations"]
         self.assertEqual(convs_ebh["conv-ebh-old"]["status"], "in_progress_blocked")
-        self.assertIn("tests/test_existing.py", convs_ebh["conv-ebh-new"]["touched_files"])
+        self.assertIn("tests/test_existing.py", convs_ebh["conv-ebh-old"]["touched_files"])
         self.assertEqual(convs_ebh["conv-ebh-new"]["base_head"], c0_ebh)
 
         # 6. Stale/failing PropertyLedger prevents clean reconciliation (both HEAD == base_head and base_head != HEAD)
@@ -1083,10 +1130,11 @@ class TestV321HookFalsePositives(unittest.TestCase):
         c1_pl = _git(ws_pl, "rev-parse", "HEAD").stdout.strip()
         ws_pl_key = self._seed_in_progress_blocked(ws_pl, "conv-pl-old", c1_pl, ["src/app.py"])
         h_ptu._record_flight_pre_write({"conversationId": "conv-pl-new", "workspace": str(ws_pl)}, ws_pl, "edit_file", str(ws_pl / "src" / "app.py"))
+        h_stop._record_flight_stop(ws_pl, "conv-pl-new", 0, workspace_clean=True)
         convs_pl = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_pl_key]["conversations"]
         self.assertEqual(convs_pl["conv-pl-old"]["status"], "in_progress_blocked")
 
-        # 6b. `prev_bh != cur_head` where commit `c1` broke/deleted a tracked passing PropertyLedger -> MUST preserve `c0`
+        # 6b. `prev_bh != cur_head` where commit `c1` broke/deleted a tracked passing PropertyLedger -> MUST fail closed!
         ws_pl2 = self.root / "repo_prop_ledger_diff"
         _init_repo(ws_pl2)
         (ws_pl2 / "verify").mkdir(exist_ok=True)
@@ -1097,11 +1145,14 @@ class TestV321HookFalsePositives(unittest.TestCase):
         (ws_pl2 / "verify" / "ledger.tsv").unlink()
         _git(ws_pl2, "add", "-u", "verify/ledger.tsv")
         _git(ws_pl2, "commit", "-q", "-m", "delete ledger")
+        c1_pl2 = _git(ws_pl2, "rev-parse", "HEAD").stdout.strip()
         ws_pl2_key = self._seed_in_progress_blocked(ws_pl2, "conv-pl2-old", c0_pl2, ["verify/ledger.tsv"])
         h_ptu._record_flight_pre_write({"conversationId": "conv-pl2-new", "workspace": str(ws_pl2)}, ws_pl2, "edit_file", str(ws_pl2 / "src" / "app.py"))
+        h_stop._record_flight_stop(ws_pl2, "conv-pl2-new", 0, workspace_clean=True)
         convs_pl2 = json.loads(agy_hooks._flight_recorder_file().read_text(encoding="utf-8"))[ws_pl2_key]["conversations"]
         self.assertEqual(convs_pl2["conv-pl2-old"]["status"], "in_progress_blocked")
-        self.assertEqual(convs_pl2["conv-pl2-new"]["base_head"], c0_pl2)
+        self.assertEqual(convs_pl2["conv-pl2-old"]["base_head"], c0_pl2)
+        self.assertEqual(convs_pl2["conv-pl2-new"]["base_head"], c1_pl2)
 
         # 7. _FlightShellClassifier security invariants (positive + fail-closed bypass-resistant negative controls)
         self.assertTrue(h_sg._FlightShellClassifier.is_strictly_readonly("LC_ALL=C /usr/bin/grep -n rm src/app.py"))

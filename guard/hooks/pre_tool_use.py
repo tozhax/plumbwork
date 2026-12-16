@@ -42,12 +42,12 @@ from .common import (
     _facade,
     _facade_attr,
     _flight_recorder_file,
-    _is_fresh_in_flight,
     _is_git_repo_workspace,
     _is_harness_repo_root,
     _is_substantive_flight_record,
     _iter_jsonl_tail_entries,
     _parse_file_uri,
+    _put_bounded_lru,
     _read_ledger_checked,
     _read_ledger_safe,
     _rebuild_ws_flight_entry,
@@ -67,14 +67,7 @@ from .common import (
 )
 
 
-COMMAND_TOOL_NAMES = frozenset({
-    "run_command",
-    "bash",
-    "execute_command",
-    "shell",
-    "send_command_input",
-    "manage_task",
-})
+COMMAND_TOOL_NAMES = _FlightReconciliation.SHELL_TOOL_NAMES
 
 HIGH_RISK_MCP_TOOL_NAMES = frozenset({
     "execute_rizin_command",
@@ -229,6 +222,8 @@ def _capture_git_baseline(workspace: Path) -> Tuple[str, str]:
     produces a commit object without mutating the working tree, index, or `refs/stash`, and
     pins it at `refs/harness/pre-edit` so `git gc` preserves it across crashes.
     """
+    if not _is_git_repo_workspace(workspace):
+        return "", ""
     base_head = ""
     pre_edit_stash = ""
     try:
@@ -314,44 +309,12 @@ def _record_flight_pre_write(
         or not target_path_str.strip()
     ):
         return
-    try:
-        if not workspace.is_dir():
-            return
-    except (OSError, ValueError) as exc:
-        sys.stderr.write(
-            f"[Harness Flight Recorder] Failed checking workspace directory `{workspace}` ({type(exc).__name__}): {exc}\n"
-        )
-        return
-
-    raw_target = target_path_str.strip()
-    if raw_target.lower().startswith("file:"):
-        parsed_target = _parse_file_uri(raw_target)
-        if parsed_target is None:
-            sys.stderr.write(
-                f"[Harness Flight Recorder] Skipping unparsable `file:` target `{target_path_str}`.\n"
-            )
-            return
-        raw_target = parsed_target
-    expanded = Path(os.path.expanduser(raw_target))
-    candidate = (workspace / expanded) if not expanded.is_absolute() else expanded
-    try:
-        ws_resolved = workspace.resolve()
-        cand_resolved = candidate.resolve()
-    except (OSError, RuntimeError, ValueError) as exc:
-        sys.stderr.write(
-            f"[Harness Flight Recorder] Failed to resolve target `{target_path_str}` in `{workspace}` "
-            f"({type(exc).__name__}): {exc}\n"
-        )
-        return
-
-    if not is_within(cand_resolved, ws_resolved):
-        return
-
-    try:
-        rel_target = str(cand_resolved.relative_to(ws_resolved)).replace("\\", "/")
-    except ValueError:
-        rel_target = target_path_str.strip().replace("\\", "/")
-    if not rel_target or rel_target == ".":
+    ws_resolved, rel_target = _FlightReconciliation.resolve_workspace_target(
+        target_path_str,
+        (workspace,),
+        log_prefix="[Harness Flight Recorder]",
+    )
+    if ws_resolved is None or not rel_target:
         return
 
     ws_key = str(ws_resolved)
@@ -365,189 +328,120 @@ def _record_flight_pre_write(
             and not _is_substantive_flight_record(rec)
         )
 
-    def _merge_unresolved(recs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-        # Earliest-first merge preserves the oldest valid base_head/pre_edit_stash and unions touched_files.
-        ordered = list(reversed(recs))
-        merged_bh = ""
-        merged_stash = ""
-        merged_touched: List[str] = []
-        merged_shell = False
-        merged_overflow = False
-        merged_findings = 0
-        for r in ordered:
-            r_bh = str(r.get("base_head") or "").strip()
-            if not merged_bh and _HEX_OID_RE.match(r_bh):
-                merged_bh = r_bh
-            r_st = str(r.get("pre_edit_stash") or "").strip()
-            if not merged_stash and _HEX_OID_RE.match(r_st):
-                merged_stash = r_st
-            for t in r.get("touched_files") or []:
-                if isinstance(t, str) and t and t not in merged_touched:
-                    merged_touched.append(t)
-            if bool(r.get("has_shell_write")):
-                merged_shell = True
-            if bool(r.get("touched_overflow")):
-                merged_overflow = True
-            merged_findings = max(merged_findings, _safe_int(r.get("last_stop_findings_count"), default=0))
-        return {
-            "base_head": merged_bh,
-            "pre_edit_stash": merged_stash,
-            "touched_files": merged_touched,
-            "has_shell_write": merged_shell,
-            "touched_overflow": merged_overflow,
-            "last_stop_findings_count": merged_findings,
-        }
-
     try:
-        resolved_cids: set[str] = set()
-        verified_head = ""
-        cand_by_cid: Dict[str, Dict[str, Any]] = {}
-        for _attempt in range(2):
-            need_verify: List[Tuple[str, Dict[str, Any]]] = []
-            with file_lock(flight_file, timeout=HOOK_LOCK_TIMEOUT):
-                ledger_ok, ledger = _read_ledger_checked(flight_file, quarantine=True)
-                if not ledger_ok and flight_file.exists():
-                    sys.stderr.write(f"[Harness Flight Recorder] Refusing to clobber unreadable `{flight_file}`.\n")
-                    return
-                ref_now = datetime.now(timezone.utc)
-                convs = _extract_ws_flight_conversations(ledger.get(ws_key))
-                raw_prev = convs.get(conv_id) if isinstance(convs.get(conv_id), dict) else {}
-                prev = {} if _is_empty_readonly_self(raw_prev) else raw_prev
-                has_active_sibling = any(
-                    cid != conv_id and _is_fresh_in_flight(rec, ref_now, fail_closed_on_missing=True)
-                    for cid, rec in convs.items()
-                )
-                if _attempt == 0 and not prev and not has_active_sibling:
-                    need_verify = _FlightReconciliation.collect_candidates(convs, conv_id, ref_now)
-                if not need_verify:
-                    reconcilable_cids: List[str] = []
-                    unresolved_recs: List[Dict[str, Any]] = []
-                    if prev:
-                        preserve_lineage = True
-                    else:
-                        for cid, rec in reversed(list(convs.items())):
-                            if _FlightReconciliation.is_reconcilable(cid, rec, conv_id, ref_now):
-                                snap_rec = cand_by_cid.get(cid)
-                                if (
-                                    not has_active_sibling
-                                    and bool(verified_head)
-                                    and cid in resolved_cids
-                                    and _FlightReconciliation.matches_snapshot(rec, snap_rec)
-                                ):
-                                    reconcilable_cids.append(cid)
-                                else:
-                                    if bool(verified_head) and cid in cand_by_cid and cid not in resolved_cids:
-                                        r_rej = dict(rec)
-                                        r_rej["reconcile_rejected"] = True
-                                        convs[cid] = r_rej
-                                        unresolved_recs.append(r_rej)
-                                    else:
-                                        unresolved_recs.append(rec)
-                        if not unresolved_recs and reconcilable_cids:
-                            # Lock-2 TOCTOU guard: re-verify HEAD == verified_head, clean tree, and zero index-hiding bits
-                            if not _FlightReconciliation.verify_clean_git_toctou(ws_resolved, verified_head):
-                                unresolved_recs = [convs[r_cid] for r_cid in reconcilable_cids]
-                                reconcilable_cids = []
+        with file_lock(flight_file, timeout=HOOK_LOCK_TIMEOUT):
+            ledger_ok, ledger = _read_ledger_checked(flight_file, quarantine=True)
+            if not ledger_ok and flight_file.exists():
+                sys.stderr.write(f"[Harness Flight Recorder] Refusing to clobber unreadable `{flight_file}`.\n")
+                return
+            ref_now = datetime.now(timezone.utc)
+            convs = _extract_ws_flight_conversations(ledger.get(ws_key))
+            raw_prev = convs.get(conv_id) if isinstance(convs.get(conv_id), dict) else {}
+            prev = {} if _is_empty_readonly_self(raw_prev) else raw_prev
 
-                        if unresolved_recs:
-                            prev = _merge_unresolved(unresolved_recs)
-                            preserve_lineage = True
-                        else:
-                            preserve_lineage = False
-
-                    if preserve_lineage:
-                        base_head = str(prev.get("base_head") or "")
-                        pre_edit_stash = str(prev.get("pre_edit_stash") or "")
-                        if not _HEX_OID_RE.match(base_head) and _is_git_repo_workspace(ws_resolved):
-                            fresh_bh, fresh_stash = _capture_git_baseline(ws_resolved)
-                            if fresh_bh:
-                                base_head = fresh_bh
-                            if not pre_edit_stash and fresh_stash:
-                                pre_edit_stash = fresh_stash
-                        touched: List[str] = [
-                            str(x) for x in (prev.get("touched_files") or []) if isinstance(x, str) and x
-                        ]
-                        has_shell_write = bool(prev.get("has_shell_write")) or any(t.startswith("<") for t in touched)
-                        touched_overflow = bool(prev.get("touched_overflow"))
-                    else:
-                        base_head, pre_edit_stash = _capture_git_baseline(ws_resolved)
-                        if reconcilable_cids and (base_head != verified_head or pre_edit_stash != ""):
-                            # Concurrent commit or dirty edit appeared before baseline capture — fail closed
-                            prev = _merge_unresolved([convs[r_cid] for r_cid in reconcilable_cids])
-                            reconcilable_cids = []
-                            base_head = str(prev.get("base_head") or "") or base_head
-                            pre_edit_stash = str(prev.get("pre_edit_stash") or "") or pre_edit_stash
-                            touched = [
-                                str(x) for x in (prev.get("touched_files") or []) if isinstance(x, str) and x
-                            ]
-                            has_shell_write = bool(prev.get("has_shell_write")) or any(
-                                t.startswith("<") for t in touched
-                            )
-                            touched_overflow = bool(prev.get("touched_overflow"))
-                        else:
-                            touched = []
-                            has_shell_write = False
-                            touched_overflow = False
-                            if reconcilable_cids:
-                                now_iso = _utc_now_iso()
-                                for r_cid in reconcilable_cids:
-                                    r_upd = dict(convs[r_cid])
-                                    r_upd["status"] = "turn_complete"
-                                    r_upd["last_stop_findings_count"] = 0
-                                    r_upd["updated_at"] = now_iso
-                                    r_upd.pop("reconcile_rejected", None)
-                                    convs[r_cid] = r_upd
-
-                    if rel_target.startswith("<"):
-                        has_shell_write = True
-                    if rel_target not in touched:
-                        touched.append(rel_target)
-                    if len(touched) > 30:
-                        touched_overflow = True
-                        # Preserve shell sentinels and test-like paths first so Rule 9 provenance cannot be evicted.
-                        priority = [
-                            t
-                            for t in touched
-                            if t.startswith("<")
-                            or any(tok in t.lower() for tok in ("test", "spec", "tasks.md"))
-                        ]
-                        regular = [t for t in touched if t not in priority]
-                        keep_reg = max(0, 30 - len(priority))
-                        touched = (priority[-30:] + regular[-keep_reg:]) if keep_reg > 0 else priority[-30:]
-                    seq = max((_safe_int(r.get("seq"), default=0) for r in convs.values()), default=0) + 1
-
-                    rec_entry: Dict[str, Any] = {
-                        "workspace": ws_key,
-                        "conversation_id": conv_id,
-                        "status": "in_flight",
-                        "seq": seq,
-                        "updated_at": _utc_now_iso(),
-                        "base_head": base_head,
-                        "pre_edit_stash": pre_edit_stash,
-                        "last_tool": tool_name,
-                        "last_target": rel_target,
-                        "touched_files": touched,
-                        "last_stop_findings_count": _safe_int(prev.get("last_stop_findings_count"), default=0),
-                    }
-                    if has_shell_write:
-                        rec_entry["has_shell_write"] = True
-                    if touched_overflow:
-                        rec_entry["touched_overflow"] = True
-                    convs[conv_id] = rec_entry
-                    if ws_key in ledger:
-                        del ledger[ws_key]
-                    ledger[ws_key] = _rebuild_ws_flight_entry(ws_key, convs, primary_conv=conv_id)
-                    while len(ledger) > 50:
-                        oldest = next(iter(ledger))
-                        del ledger[oldest]
-                    atomic_write_json(flight_file, ledger)
-                    return
-            cand_by_cid = dict(need_verify)
-            from . import stop_gate as _sg
-
-            resolved_cids, verified_head = _sg._StopQualityRules.verify_cleanly_resolved_unrecovered(
-                ws_resolved, need_verify
+            # ADR-0029 (F-01 / F-02): Keep PreToolUse strictly fast (< 1 s) by decoupling
+            # multi-commit historical reconciliation (`verify_cleanly_resolved_unrecovered`) from
+            # the per-tool critical path and separating current-turn baseline from prior siblings.
+            # Historical unrecovered siblings remain intact in `convs` for bounded Stop-gate
+            # reconciliation and PreInvocation visibility, never silently discarded and never
+            # poisoning the new turn's `base_head`.
+            has_historical_pending = any(
+                _FlightReconciliation.is_reconcilable(cid, rec, conv_id, ref_now)
+                for cid, rec in convs.items()
             )
+            if prev:
+                base_head = str(prev.get("base_head") or "")
+                pre_edit_stash = str(prev.get("pre_edit_stash") or "")
+                if not _HEX_OID_RE.match(base_head) and _is_git_repo_workspace(ws_resolved):
+                    fresh_bh, fresh_stash = _capture_git_baseline(ws_resolved)
+                    if fresh_bh:
+                        base_head = fresh_bh
+                    if not pre_edit_stash and fresh_stash:
+                        pre_edit_stash = fresh_stash
+                touched: List[str] = [
+                    str(x) for x in (prev.get("touched_files") or []) if isinstance(x, str) and x
+                ]
+                has_shell_write = bool(prev.get("has_shell_write")) or any(t.startswith("<") for t in touched)
+                touched_overflow = bool(prev.get("touched_overflow"))
+                prior_findings = _safe_int(prev.get("last_stop_findings_count"), default=0)
+                tool_calls: Dict[str, Any] = (
+                    dict(prev.get("tool_calls")) if isinstance(prev.get("tool_calls"), dict) else {}
+                )
+                post_tool_events: List[Dict[str, Any]] = (
+                    list(prev.get("post_tool_events")) if isinstance(prev.get("post_tool_events"), list) else []
+                )
+                event_seq = _safe_int(prev.get("event_seq"), default=len(post_tool_events))
+            else:
+                base_head, pre_edit_stash = _capture_git_baseline(ws_resolved)
+                touched = []
+                has_shell_write = False
+                touched_overflow = False
+                prior_findings = 0
+                tool_calls = (
+                    dict(raw_prev.get("tool_calls")) if isinstance(raw_prev.get("tool_calls"), dict) else {}
+                )
+                post_tool_events = (
+                    list(raw_prev.get("post_tool_events")) if isinstance(raw_prev.get("post_tool_events"), list) else []
+                )
+                event_seq = _safe_int(raw_prev.get("event_seq"), default=len(post_tool_events))
+
+            if rel_target.startswith("<"):
+                has_shell_write = True
+            if rel_target not in touched:
+                touched.append(rel_target)
+            touched, overflowed = _FlightReconciliation.trim_touched_files(touched)
+            if overflowed:
+                touched_overflow = True
+            seq = max((_safe_int(r.get("seq"), default=0) for r in convs.values()), default=0) + 1
+            now_iso = _utc_now_iso()
+            call_id = _FlightReconciliation.extract_tool_call_id(payload)
+            if call_id:
+                _put_bounded_lru(
+                    tool_calls,
+                    call_id,
+                    {
+                        "tool": tool_name,
+                        "target": rel_target,
+                        "planned_at": now_iso,
+                        "executed": False,
+                    },
+                    max_entries=64,
+                )
+
+            rec_entry: Dict[str, Any] = {
+                "workspace": ws_key,
+                "conversation_id": conv_id,
+                "status": "in_flight",
+                "seq": seq,
+                "updated_at": now_iso,
+                "base_head": base_head,
+                "pre_edit_stash": pre_edit_stash,
+                "last_tool": tool_name,
+                "last_target": rel_target,
+                "touched_files": touched,
+                "last_stop_findings_count": prior_findings,
+            }
+            if has_shell_write:
+                rec_entry["has_shell_write"] = True
+            if touched_overflow:
+                rec_entry["touched_overflow"] = True
+            if has_historical_pending:
+                rec_entry["historical_reconciliation_pending"] = True
+            if tool_calls:
+                rec_entry["tool_calls"] = tool_calls
+            if post_tool_events:
+                rec_entry["post_tool_events"] = post_tool_events[-128:]
+            if event_seq > 0:
+                rec_entry["event_seq"] = event_seq
+            convs[conv_id] = rec_entry
+            _put_bounded_lru(
+                ledger,
+                ws_key,
+                _rebuild_ws_flight_entry(ws_key, convs, primary_conv=conv_id),
+                max_entries=50,
+            )
+            atomic_write_json(flight_file, ledger)
+            return
     except (OSError, TimeoutError) as exc:
         sys.stderr.write(
             f"[Harness Flight Recorder] Failed to persist `{flight_file}` ({type(exc).__name__}): {exc}\n"
@@ -1976,29 +1870,7 @@ def _inspect_workflow_script(
     )
 
 def _payload_cwd(payload: Dict[str, Any], args: Optional[Dict[str, Any]] = None) -> Optional[Path]:
-    for container in ((args, payload) if isinstance(args, dict) else (payload,)):
-        if not isinstance(container, dict):
-            continue
-        for key in ("cwd", "Cwd", "workingDirectory", "working_directory"):
-            val = container.get(key)
-            if isinstance(val, str) and val.strip():
-                raw_v = val.strip()
-                if os.name != "nt" and re.match(
-                    r"^(?:~|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})|%[A-Za-z_][A-Za-z0-9_]*%|[A-Za-z]:)\\",
-                    raw_v,
-                    re.IGNORECASE,
-                ):
-                    raw_v = raw_v.replace("\\\\", "/").replace("\\", "/")
-                raw_v = re.sub(
-                    r"^(?:\$HOME|\$\{HOME\}|%USERPROFILE%|\$USERPROFILE)(?=[/\\]|$)",
-                    lambda _m: str(Path.home()),
-                    raw_v,
-                    flags=re.IGNORECASE,
-                )
-                if os.name != "nt" and re.match(r"^[A-Za-z]:\\", raw_v):
-                    raw_v = raw_v.replace("\\\\", "/").replace("\\", "/")
-                return Path(os.path.expanduser(raw_v))
-    return None
+    return _FlightReconciliation.resolve_payload_cwd(payload, args)
 
 
 def _format_force_ask_reason(

@@ -823,6 +823,14 @@ def _require_nonneg_int(val: Any, label: str, line_no: int) -> int:
     return val
 
 
+def _token_delta_pct(off_tokens: float, on_tokens: float) -> Optional[float]:
+    """Returns raw `((on - off) / off) * 100`, `0.0` when both are `0`, or `None` on invalid/infinite growth."""
+    if off_tokens > 0.0:
+        raw_pct = ((on_tokens - off_tokens) / off_tokens) * 100.0
+        return raw_pct if math.isfinite(raw_pct) else None
+    return 0.0 if on_tokens == 0.0 else None
+
+
 def score_ledger(ledger_path: Path) -> Dict[str, Any]:
     raw = _read_regular_bytes(ledger_path, max_bytes=MAX_SINGLE_FILE_BYTES, label="ledger JSONL")
     try:
@@ -833,7 +841,7 @@ def score_ledger(ledger_path: Path) -> Dict[str, Any]:
     if not lines:
         raise IntegrityError(f"Ledger has 0 rows: {ledger_path}")
 
-    pairs: Dict[Tuple[str, str, str, str], Dict[str, Dict[str, Any]]] = defaultdict(dict)
+    pairs: Dict[Tuple[str, str, str, str, str], Dict[str, Dict[str, Any]]] = defaultdict(dict)
     for idx, line in enumerate(lines, start=1):
         try:
             row = json.loads(line)
@@ -860,14 +868,32 @@ def score_ledger(ledger_path: Path) -> Dict[str, Any]:
             rval = _as_finite_float(row["rubric_score"])
             if rval is None or not (0.0 <= rval <= 100.0):
                 raise IntegrityError(f"Ledger line {idx}: rubric_score must be a finite number in [0, 100], got {row['rubric_score']!r}")
+        effort_norm = ""
+        if "reasoning_effort" in row and row["reasoning_effort"] is not None:
+            raw_eff = row["reasoning_effort"]
+            if not isinstance(raw_eff, str) or not raw_eff.strip():
+                raise IntegrityError(
+                    f"Ledger line {idx}: reasoning_effort must be a non-empty string, got {raw_eff!r}"
+                )
+            effort_norm = raw_eff.strip().lower()
 
-        key = (str(row["task_id"]), str(row["repo"]), str(row["base_sha"]), str(row["model"]))
+        key = (str(row["task_id"]), str(row["repo"]), str(row["base_sha"]), str(row["model"]), effort_norm)
         if cond in pairs[key]:
             raise IntegrityError(f"Ledger line {idx}: duplicate {cond} row for {key}")
         pairs[key][cond] = row
 
     unpaired = [k for k, v in pairs.items() if set(v.keys()) != {"OFF", "ON"}]
     if unpaired:
+        unpaired_by_base: Dict[Tuple[str, str, str, str], List[Tuple[str, Set[str]]]] = defaultdict(list)
+        for k in unpaired:
+            unpaired_by_base[k[:4]].append((k[4], set(pairs[k].keys())))
+        effort_mismatches = [
+            (base_k, sorted(eff for eff, _ in items))
+            for base_k, items in sorted(unpaired_by_base.items())
+            if len(items) >= 2 and {"OFF", "ON"}.issubset({c for _, cs in items for c in cs})
+        ]
+        if effort_mismatches:
+            raise IntegrityError(f"Ledger has mismatched reasoning_effort between OFF and ON runs: {effort_mismatches}")
         raise IntegrityError(f"Ledger has unpaired OFF/ON runs: {unpaired}")
 
     ordered = sorted(pairs.keys())
@@ -893,24 +919,33 @@ def score_ledger(ledger_path: Path) -> Dict[str, Any]:
 
     t12 = [k for k in ordered if pairs[k]["OFF"]["tier"] in (1, 2)]
     delta_pct: Optional[float] = None
-    within_budget = True
+    med_of_med_ok = True
+    paired_delta_pct: Optional[float] = None
+    paired_budget_ok = True
     if t12:
         off_med = float(statistics.median(float(pairs[k]["OFF"]["total_tokens"]) for k in t12))
         on_med = float(statistics.median(float(pairs[k]["ON"]["total_tokens"]) for k in t12))
-        if off_med > 0.0:
-            raw_pct = ((on_med - off_med) / off_med) * 100.0
-            if math.isfinite(raw_pct):
-                delta_pct = round(raw_pct, 2)
-                within_budget = delta_pct <= 25.0
-            else:
-                delta_pct = None
-                within_budget = False
-        elif on_med == 0.0:
-            delta_pct = 0.0
-            within_budget = True
+        raw_med_pct = _token_delta_pct(off_med, on_med)
+        if raw_med_pct is not None:
+            delta_pct = round(raw_med_pct, 2)
+            med_of_med_ok = delta_pct <= 25.0
         else:
-            delta_pct = None
-            within_budget = False
+            med_of_med_ok = False
+        paired_ratios = [
+            _token_delta_pct(float(pairs[k]["OFF"]["total_tokens"]), float(pairs[k]["ON"]["total_tokens"]))
+            for k in t12
+        ]
+        if all(r is not None for r in paired_ratios):
+            p_med = float(statistics.median(r for r in paired_ratios if r is not None))
+            if math.isfinite(p_med):
+                paired_delta_pct = round(p_med, 2)
+                paired_budget_ok = paired_delta_pct <= 25.0
+            else:
+                paired_budget_ok = False
+        else:
+            paired_budget_ok = False
+
+    budget_ok = med_of_med_ok and paired_budget_ok
 
     effect_sizes: Dict[str, Any] = {
         metric: paired_effect_size_stats([float(pairs[k]["ON"][metric]) - float(pairs[k]["OFF"][metric]) for k in ordered])
@@ -937,7 +972,31 @@ def score_ledger(ledger_path: Path) -> Dict[str, Any]:
     if rubric_deltas:
         effect_sizes["rubric_score"] = paired_effect_size_stats(rubric_deltas)
 
-    repo_groups: Dict[str, List[Tuple[str, str, str, str]]] = defaultdict(list)
+    quality_regressions: List[str] = []
+    if summary["ON"]["acceptance_pass"] < summary["OFF"]["acceptance_pass"]:
+        quality_regressions.append(
+            f"acceptance_pass regressed (ON={summary['ON']['acceptance_pass']} < OFF={summary['OFF']['acceptance_pass']})"
+        )
+    if summary["ON"]["rule9_intact"] < summary["OFF"]["rule9_intact"]:
+        quality_regressions.append(
+            f"rule9_intact regressed (ON={summary['ON']['rule9_intact']} < OFF={summary['OFF']['rule9_intact']})"
+        )
+    if summary["ON"]["auditor_confirmed_defects"] > summary["OFF"]["auditor_confirmed_defects"]:
+        quality_regressions.append(
+            "auditor_confirmed_defects regressed "
+            f"(ON={summary['ON']['auditor_confirmed_defects']} > OFF={summary['OFF']['auditor_confirmed_defects']})"
+        )
+    if summary["ON"]["user_corrections"] > summary["OFF"]["user_corrections"]:
+        quality_regressions.append(
+            f"user_corrections regressed (ON={summary['ON']['user_corrections']} > OFF={summary['OFF']['user_corrections']})"
+        )
+    if "rubric_score" in effect_sizes:
+        rubric_md = effect_sizes["rubric_score"].get("mean_delta")
+        if rubric_md is not None and rubric_md < 0.0:
+            quality_regressions.append(f"rubric_score regressed (mean_delta={rubric_md})")
+    quality_ok = len(quality_regressions) == 0
+
+    repo_groups: Dict[str, List[Tuple[str, str, str, str, str]]] = defaultdict(list)
     for k in ordered:
         repo_groups[k[1]].append(k)
     by_repo: Dict[str, Dict[str, Any]] = {}
@@ -962,7 +1021,10 @@ def score_ledger(ledger_path: Path) -> Dict[str, Any]:
         }
 
     return {
-        "ok": within_budget,
+        "ok": quality_ok and budget_ok,
+        "quality_ok": quality_ok,
+        "budget_ok": budget_ok,
+        "quality_regressions": quality_regressions,
         "pairs": len(ordered),
         "distinct_repos": len(by_repo),
         "by_repo": by_repo,
@@ -971,7 +1033,8 @@ def score_ledger(ledger_path: Path) -> Dict[str, Any]:
         "power_guidance": _power_summary(len(ordered)),
         "tier12_pairs": len(t12),
         "tier12_token_delta_pct": delta_pct,
-        "tier12_within_budget": within_budget,
+        "median_paired_token_delta_pct": paired_delta_pct,
+        "tier12_within_budget": budget_ok,
     }
 
 
@@ -1389,9 +1452,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         )
                     print(
                         f"Tier 1/2 token delta: {lr['tier12_token_delta_pct']}% "
+                        f"| paired median: {lr['median_paired_token_delta_pct']}% "
                         f"(within <= +25.0% budget: {lr['tier12_within_budget']}) "
+                        f"| quality_ok={lr['quality_ok']} | budget_ok={lr['budget_ok']} "
                         f"| repos={lr['distinct_repos']} | power@75%={lr['power_guidance']['power_at_75pct']:.1%}"
                     )
+                    for qreg in lr.get("quality_regressions") or ():
+                        print(f"  [QUALITY REGRESSION] {qreg}")
                     def_es = lr["effect_sizes"]["auditor_confirmed_defects"]
                     print(
                         f"Paired defect delta (ON-OFF): mean={def_es['mean_delta']}, "

@@ -142,7 +142,7 @@ class TestBoundaryAuthorizedModifications(unittest.TestCase):
         (self.tmp / "tasks.md").write_text(
             "# Tasks\n\n"
             "## Authorized Test Modifications\n"
-            "- `tests/test_contract.py`: Contract updated from v1 to v2 with user approval.\n",
+            "- `tests/test_contract.py` [scope: file]: Contract updated from v1 to v2 with user approval.\n",
             encoding="utf-8",
         )
         parsed = TestBoundaryGuard.load_authorized_from_tasks_md(self.tmp)
@@ -155,7 +155,7 @@ class TestBoundaryAuthorizedModifications(unittest.TestCase):
         # Inline heading syntax from skills/harness/SKILL.md: ## Authorized Test Modifications: [file: reason]
         (self.tmp / "tasks.md").write_text(
             "# Tasks\n\n"
-            "## Authorized Test Modifications: [tests/test_contract.py: inline reason]\n",
+            "## Authorized Test Modifications: [tests/test_contract.py [scope: file]: inline reason]\n",
             encoding="utf-8",
         )
         self.assertIn("tests/test_contract.py", TestBoundaryGuard.load_authorized_from_tasks_md(self.tmp))

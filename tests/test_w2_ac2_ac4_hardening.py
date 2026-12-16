@@ -652,7 +652,7 @@ class TestAC3AuditLogStrikesAndWorktreeCompatibility(unittest.TestCase):
         _run_git(self.repo, "worktree", "add", "-b", "wt-auth", str(wt_dir))
 
         (self.repo / "tasks.md").write_text(
-            "# Tasks\n\n## Authorized Test Modifications\n- `tests/test_app.py`: approved refactor\n",
+            "# Tasks\n\n## Authorized Test Modifications\n- `tests/test_app.py` [symbols: test_ok]: approved refactor\n",
             encoding="utf-8",
         )
         (wt_dir / "tests" / "test_app.py").write_text(

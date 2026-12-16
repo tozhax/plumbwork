@@ -17,11 +17,11 @@ This document defines two repeatable verification benchmarks for `plumbwork`:
 ### Experimental Controls (Anti-Bias Protocol)
 
 1. **Identical Starting Commit:** Pin each external repository to an exact immutable `base_sha`. Create two fresh branches (`bench/bm-XX-off` and `bench/bm-XX-on`) from `base_sha` before running each task.
-2. **Identical Model & Effort:** Run Condition A and Condition B on the exact same host model and reasoning effort tier (recorded in every ledger row).
+2. **Identical Model & Effort:** Run Condition A and Condition B on the exact same host model and reasoning effort tier (recorded in every ledger row via `model` and explicit `reasoning_effort`, enforced as part of the pairing key in `scripts/benchmark_eval.py`).
 3. **Clean Session Isolation:** Open a brand-new conversation per run with zero shared chat history, zero leftover `tasks.md`/`HANDOFF.md` files, and randomized A/B execution order (coin flip per task ID so model-cache or operator-prompt learning does not bias Condition B).
-4. **Condition Toggle (Full Isolation):**
-   * **Condition A (Harness OFF):** Open a human-approved lease (`plumb-guard request-unlock --duration 60 --reason "benchmark OFF"`) and move `~/.gemini/config/rules/plumbwork-constitution.md`, `~/.gemini/config/skills/`, and `~/.gemini/config/agents/` aside into an outside-workspace backup folder, plus disable `~/.gemini/config/hooks.json` groups (`"enabled": false`) so no harness rules, skills, subagents, or hooks load during Condition A (human-only Rule 12 action).
-   * **Condition B (Harness ON):** Restore the full `python3 install.py` profile (`rules/plumbwork-constitution.md`, `hooks.json`, `skills/`, `agents/`) and re-lock via `plumb-guard lock-complete`.
+4. **Condition Toggle (Full Flat & Hybrid Plugin Isolation — `ADR-0029` `F-15`):**
+   * **Condition A (Harness OFF):** Open a human-approved lease (`plumb-guard request-unlock --duration 60 --reason "benchmark OFF"`) and move `~/.gemini/config/rules/plumbwork-constitution.md`, `~/.gemini/config/skills/`, and `~/.gemini/config/agents/` aside into an outside-workspace backup folder, disable `~/.gemini/config/hooks.json` groups (`"enabled": false`), **and explicitly isolate/disable all 4 Plumbwork hybrid plugin packs under `~/.gemini/config/plugins/` (`ui-refinery`, `rust-suite`, `media-studio`, `game-engineering`)** — either by moving those 4 pack directories into the same outside-workspace backup folder or disabling them in `~/.gemini/config/config.json` — so none of their 7 bundled skills or the `ui-refinery_contrast` MCP server load via Antigravity plugin discovery during Condition A (leave unrelated third-party plugins identical across both arms; human-only Rule 12 action).
+   * **Condition B (Harness ON):** Restore the exact target installation profile (`python3 install.py` for Flat Layout, or `python3 install.py --plugins` restoring all 4 hybrid plugin packs `ui-refinery`, `rust-suite`, `media-studio`, and `game-engineering` alongside `rules/plumbwork-constitution.md`, `hooks.json`, `skills/`, and `agents/`) and re-lock via `plumb-guard lock-complete`.
 5. **Blinded Defect Scoring:** After both branches finish, export stripped `git diff <base_sha>` patches (`patch_X.diff`, `patch_Y.diff` excluding `tasks.md`, `HANDOFF.md`, `walkthrough.md`, and `MISTAKES.md` so harness ledgers do not unblind the reviewer) and score each patch against the task's hidden acceptance tests and an independent read-only auditor pass. For `BM-09` (read-only zero-edit task), score workspace cleanliness via `git status --porcelain` (must be empty) and false workflow hint count from the run's `transcript.jsonl` / `guard.log` rather than a code diff.
 
 ### Standardized 10-Task Real-Project Suite (`BM-01`..`BM-10`)
@@ -41,7 +41,7 @@ This document defines two repeatable verification benchmarks for `plumbwork`:
 
 ### JSONL Ledger Schema & Scoring Command
 
-Record one JSON object per run in `benchmark_runs.jsonl` (stored outside the evaluated user repository). Required field bounds: `condition in {"OFF", "ON"}`, `tier in {1, 2, 3}`, `acceptance_pass in {0, 1}`, `rule9_intact in {0, 1}`, and `stop_gate_strikes`, `auditor_confirmed_defects`, `user_corrections`, `wall_clock_sec`, `total_tokens >= 0`:
+Record one JSON object per run in `benchmark_runs.jsonl` (stored outside the evaluated user repository). Required field bounds: `condition in {"OFF", "ON"}`, `tier in {1, 2, 3}`, `acceptance_pass in {0, 1}`, `rule9_intact in {0, 1}`, and `stop_gate_strikes`, `auditor_confirmed_defects`, `user_corrections`, `wall_clock_sec`, `total_tokens >= 0`. Optional explicit `reasoning_effort` (non-empty string such as `"xhigh"`, `"high"`, `"medium"`, `"low"`) is recommended on every row and participates in the pairing key so runs at different reasoning budgets can never be paired together:
 
 ```json
 {
@@ -51,6 +51,7 @@ Record one JSON object per run in `benchmark_runs.jsonl` (stored outside the eva
   "repo": "example-api",
   "base_sha": "a1b2c3d",
   "model": "Gemini 4 Neon (XHigh)",
+  "reasoning_effort": "xhigh",
   "acceptance_pass": 1,
   "rule9_intact": 1,
   "stop_gate_strikes": 0,
@@ -62,7 +63,7 @@ Record one JSON object per run in `benchmark_runs.jsonl` (stored outside the eva
 }
 ```
 
-Compute strictly paired A/B deltas deterministically from `benchmark_runs.jsonl` (exits non-zero on malformed rows, duplicate `(task_id, repo, base_sha, model, condition)` keys, or unpaired `OFF`/`ON` runs):
+Compute strictly paired A/B deltas deterministically from `benchmark_runs.jsonl` via `python3 scripts/benchmark_eval.py score --ledger benchmark_runs.jsonl --json` (or the standalone reference snippet below; exits non-zero on malformed rows, mismatched `reasoning_effort`, duplicate `(task_id, repo, base_sha, model, reasoning_effort, condition)` keys, unpaired `OFF`/`ON` runs, quality regressions, or Tier 1/2 budget exceedance):
 
 ```bash
 python3 - benchmark_runs.jsonl <<'PY'
@@ -90,18 +91,24 @@ for idx, row in enumerate(rows, 1):
     if row["acceptance_pass"] not in (0, 1) or row["rule9_intact"] not in (0, 1):
         sys.exit(f"ERROR: line {idx} acceptance_pass/rule9_intact must be 0 or 1")
     for k in ("stop_gate_strikes", "auditor_confirmed_defects", "user_corrections", "wall_clock_sec", "total_tokens"):
-        if not isinstance(row[k], (int, float)) or row[k] < 0:
+        if isinstance(row[k], bool) or not isinstance(row[k], (int, float)) or row[k] < 0:
             sys.exit(f"ERROR: line {idx} {k} must be >= 0")
-    key = (row["task_id"], row["repo"], row["base_sha"], row["model"])
+    effort = ""
+    if "reasoning_effort" in row and row["reasoning_effort"] is not None:
+        if not isinstance(row["reasoning_effort"], str) or not row["reasoning_effort"].strip():
+            sys.exit(f"ERROR: line {idx} reasoning_effort must be a non-empty string")
+        effort = row["reasoning_effort"].strip().lower()
+    key = (row["task_id"], row["repo"], row["base_sha"], row["model"], effort)
     if row["condition"] in pairs[key]:
         sys.exit(f"ERROR: duplicate {row['condition']} row for {key}")
     pairs[key][row["condition"]] = row
 
 unpaired = [k for k, v in pairs.items() if set(v.keys()) != {"OFF", "ON"}]
 if unpaired:
-    sys.exit(f"ERROR: unpaired OFF/ON runs: {unpaired}")
+    sys.exit(f"ERROR: unpaired OFF/ON runs (or mismatched reasoning_effort): {unpaired}")
 
 ordered = sorted(pairs.keys())
+totals = {}
 for cond in ("OFF", "ON"):
     rs = [pairs[k][cond] for k in ordered]
     passed = sum(r["acceptance_pass"] for r in rs)
@@ -109,6 +116,7 @@ for cond in ("OFF", "ON"):
     strikes = sum(r["stop_gate_strikes"] for r in rs)
     defects = sum(r["auditor_confirmed_defects"] for r in rs)
     corrections = sum(r["user_corrections"] for r in rs)
+    totals[cond] = (passed, rule9, defects, corrections)
     med_sec = int(statistics.median(r["wall_clock_sec"] for r in rs))
     med_tok = int(statistics.median(r["total_tokens"] for r in rs))
     print(
@@ -117,12 +125,44 @@ for cond in ("OFF", "ON"):
         f" | corrections={corrections} | med_sec={med_sec}s | med_tokens={med_tok}"
     )
 
+rubric_deltas = [
+    float(pairs[k]["ON"]["rubric_score"]) - float(pairs[k]["OFF"]["rubric_score"])
+    for k in ordered
+    if pairs[k]["ON"].get("rubric_score") is not None and pairs[k]["OFF"].get("rubric_score") is not None
+]
+rubric_ok = (sum(rubric_deltas) / len(rubric_deltas) >= 0.0) if rubric_deltas else True
+quality_ok = (
+    totals["ON"][0] >= totals["OFF"][0]
+    and totals["ON"][1] >= totals["OFF"][1]
+    and totals["ON"][2] <= totals["OFF"][2]
+    and totals["ON"][3] <= totals["OFF"][3]
+    and rubric_ok
+)
 t12 = [k for k in ordered if pairs[k]["OFF"]["tier"] in (1, 2)]
+budget_ok = True
 if t12:
     off_med = statistics.median(pairs[k]["OFF"]["total_tokens"] for k in t12)
     on_med = statistics.median(pairs[k]["ON"]["total_tokens"] for k in t12)
-    delta_pct = ((on_med - off_med) / off_med * 100.0) if off_med else 0.0
-    print(f"Tier 1/2 paired median token delta (ON vs OFF): {delta_pct:+.1f}% (budget <= +25.0%)")
+    delta_pct = round((on_med - off_med) / off_med * 100.0, 2) if off_med else (0.0 if on_med == 0 else None)
+    paired_pcts = [
+        ((pairs[k]["ON"]["total_tokens"] - pairs[k]["OFF"]["total_tokens"]) / pairs[k]["OFF"]["total_tokens"] * 100.0)
+        if pairs[k]["OFF"]["total_tokens"] else (0.0 if pairs[k]["ON"]["total_tokens"] == 0 else None)
+        for k in t12
+    ]
+    paired_med = round(statistics.median(paired_pcts), 2) if all(v is not None for v in paired_pcts) else None
+    budget_ok = (
+        delta_pct is not None and delta_pct <= 25.0
+        and paired_med is not None and paired_med <= 25.0
+    )
+    d_str = f"{delta_pct:+.1f}%" if delta_pct is not None else "N/A"
+    p_str = f"{paired_med:+.1f}%" if paired_med is not None else "N/A"
+    print(
+        f"Tier 1/2 token delta (ON vs OFF): median-of-medians={d_str} "
+        f"| paired-per-task-median={p_str} (budget <= +25.0%, budget_ok={budget_ok})"
+    )
+print(f"Gate summary: quality_ok={quality_ok} | budget_ok={budget_ok} | ok={quality_ok and budget_ok}")
+if not (quality_ok and budget_ok):
+    sys.exit(1)
 PY
 ```
 
@@ -148,7 +188,7 @@ PY
 
 ### Decision Thresholds for Harness Rules
 
-* **Retain a harness rule or hook** when Condition B (`ON`) improves `acceptance_pass`, `rule9_intact`, or reduces `auditor_confirmed_defects` / `user_corrections` across paired runs with acceptable overhead (`<= +25%` paired median tokens on Tier 1/2 tasks; Tier 3 tasks `BM-10` report token/wall-clock delta separately because mandatory auditor fan-out scales with diff size).
+* **Retain a harness rule or hook** when Condition B (`ON`) improves `acceptance_pass`, `rule9_intact`, or `rubric_score` (when supplied), or reduces `auditor_confirmed_defects` / `user_corrections` across paired runs with zero quality regression (`quality_ok=true`, including optional `rubric_score` mean delta `>= 0.0`) and acceptable overhead (`<= +25%` on both `tier12_token_delta_pct` median-of-medians and `median_paired_token_delta_pct` paired per-task median on Tier 1/2 tasks; Tier 3 tasks `BM-10` report token/wall-clock delta separately because mandatory auditor fan-out scales with diff size).
 * **Condense or prune a scaffolding clause** (via `skills/upstream-auditor/references/model-calibration-matrix.md` `MC-01`..`MC-06`) when Condition A (`OFF`) already achieves `100%` pass and `0` defects across `>= 3` paired runs on the target dimension while Condition B adds `> +15%` median token or wall-clock cost without quality gain.
 
 ### Automated Blinded Pair Builder, Leak Scan & Exact Sign-Test CLI (`scripts/benchmark_eval.py`)
@@ -180,7 +220,7 @@ python3 scripts/benchmark_eval.py score --ledger /tmp/benchmark_runs.jsonl \
 
 ## Part 2: PreInvocation Skill-Hint Precision & Dead-Pattern Evaluation Record (`W3 / 5.8`)
 
-This reference summarizes the deterministic calibration corpus verified in `tests/test_fable_w3_hardening.py` against `guard/hooks/pre_invocation.py` (**Target Bounds:** `100%` recall on calibrated positive controls and `0` false-positive hints on negative / pasted-review / read-only / path-non-collision controls; **Known Limits:** prompts shorter than `MIN_PROMPT_CHARS = 15` require an explicit `_SHORT_ACTION_INTENT_RE` carve-out or `/slash` command, and pasted review blocks without a `---` separator require `>= 4` structured review/diff/table/quote lines to be stripped without stripping short inline user requests):
+This reference summarizes the deterministic calibration corpus verified in `tests/test_fable_w3_hardening.py` against `guard/hooks/pre_invocation.py` (**Target Bounds:** `100%` recall on calibrated positive controls and `0` false-positive hints on negative / pasted-review / read-only / path-non-collision controls; **Known Limits:** prompts shorter than `MIN_PROMPT_CHARS = 15` require an explicit `_SHORT_ACTION_INTENT_RE` or `_PromptIntentFilter.SHORT_EXPLICIT_AUDIT_RE` carve-out or `/slash` command, and pasted review blocks without a `---` separator require `>= 4` structured review/diff/table/quote lines to be stripped without stripping short inline user requests):
 
 ### 1. Calibrated Turkish Positive Controls (Previously Missed -> Now Matched)
 

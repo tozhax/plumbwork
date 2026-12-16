@@ -40,7 +40,7 @@ _KNOWN_EXPORT_ROOT_FILES = frozenset({"CLAUDE.md", "AGENTS.md", "CONVENTIONS.md"
 # Harness files that are deliberately not exported, with the reason shown in every export index.
 NOT_PORTABLE = {
     "hooks.json": (
-        "Antigravity-specific lifecycle hooks (PreInvocation, PreToolUse, Stop); intentionally not portable. "
+        "Antigravity-specific lifecycle hooks (SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop); intentionally not portable. "
         "To enforce Rule 9 mechanically in pre-commit/CI, run `plumb-guard test-boundary verify --mode tdd`"
     ),
 }

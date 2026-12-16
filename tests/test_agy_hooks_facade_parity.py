@@ -461,14 +461,28 @@ class TestAgyHooksFacadeParity(unittest.TestCase):
 
         with (
             mock.patch.object(agy_hooks, "handle_stop", side_effect=RuntimeError("stop boom")),
+            mock.patch("guard.notifier.GuardNotifier.notify", return_value=True),
             mock.patch.object(sys, "stdin", io.StringIO('{"terminationReason": "NO_TOOL_CALL"}')),
             mock.patch.object(sys, "stdout", new_callable=io.StringIO) as out_stop,
             mock.patch.object(sys, "stderr", new_callable=io.StringIO) as err_stop,
         ):
             rc_stop = agy_hooks.main(["stop"])
         self.assertEqual(rc_stop, 0)
-        self.assertEqual(json.loads(out_stop.getvalue()), {})
+        parsed_stop = json.loads(out_stop.getvalue())
+        self.assertEqual(parsed_stop.get("decision"), "continue", parsed_stop)
+        self.assertIn("stop boom", parsed_stop.get("reason", ""))
         self.assertIn("stop boom", err_stop.getvalue())
+
+        with (
+            mock.patch.object(agy_hooks, "handle_stop", side_effect=RuntimeError("stop boom")),
+            mock.patch("guard.notifier.GuardNotifier.notify", return_value=True),
+            mock.patch.object(sys, "stdin", io.StringIO('{"terminationReason": "NO_TOOL_CALL", "executionNum": 1}')),
+            mock.patch.object(sys, "stdout", new_callable=io.StringIO) as out_stop_retry,
+            mock.patch.object(sys, "stderr", new_callable=io.StringIO),
+        ):
+            rc_stop_retry = agy_hooks.main(["stop"])
+        self.assertEqual(rc_stop_retry, 0)
+        self.assertEqual(json.loads(out_stop_retry.getvalue()), {})
 
         with (
             mock.patch.object(agy_hooks, "dispatch_hook", side_effect=RuntimeError("dispatch boom")),
@@ -703,6 +717,7 @@ class TestAgyHooksFacadeParity(unittest.TestCase):
             "common",
             "pre_invocation",
             "pre_tool_use",
+            "post_tool_use",
             "_shell_guard",
             "_swarm_guard",
             "_mcp_guard",

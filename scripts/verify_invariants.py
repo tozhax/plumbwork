@@ -329,13 +329,16 @@ def check_diff_with_ref(base_ref: str = "", base_path: Optional[Path] = None) ->
         diff_output = diff_output + "\n" + "\n".join(untracked_chunks)
 
     current_file = ""
+    current_is_test = False
     pending_old = ""
     file_is_new: set[str] = set()
     file_is_partial: set[str] = set()
+    test_path_cache: dict[str, bool] = {}
     md_fence: Optional[Tuple[str, int]] = None
     for line in diff_output.splitlines():
         if line.startswith("diff --git "):
             current_file = ""
+            current_is_test = False
             pending_old = ""
             md_fence = None
             continue
@@ -346,6 +349,12 @@ def check_diff_with_ref(base_ref: str = "", base_path: Optional[Path] = None) ->
         if line.startswith("+++ "):
             unq = _unquote_git_diff_path(line, prefix="b/")
             current_file = unq if unq else (line[6:] if line.startswith("+++ b/") else "")
+            if current_file:
+                if current_file not in test_path_cache:
+                    test_path_cache[current_file] = is_test_path(current_file, workspace=repo_dir)
+                current_is_test = test_path_cache[current_file]
+            else:
+                current_is_test = False
             if current_file and pending_old == "__DEV_NULL__":
                 file_is_new.add(current_file)
             pending_old = ""
@@ -369,7 +378,7 @@ def check_diff_with_ref(base_ref: str = "", base_path: Optional[Path] = None) ->
         self_test = is_grader_self_test(current_file)
         is_new_file = current_file in file_is_new and current_file not in file_is_partial
         # 1. Test weakening check on test files
-        if is_test_path(current_file, workspace=repo_dir):
+        if current_is_test:
             added_body_t = line[1:] if line.startswith("+") and not line.startswith("+++") else ""
             if not (is_new_file and added_body_t and _NEW_FILE_CAPABILITY_SKIP_RE.search(added_body_t)):
                 for pat, desc in _COMPILED_DIFF_PATTERNS:

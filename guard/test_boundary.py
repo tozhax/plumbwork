@@ -1541,10 +1541,25 @@ class AuthorizedModificationScope:
     path: str
     symbols: Optional[frozenset[str]] = None
     sections: Optional[frozenset[str]] = None
+    file_scope: bool = False
+    missing_scope: bool = False
+    base_ref: str = ""
 
     @property
     def is_scoped(self) -> bool:
-        return self.symbols is not None or self.sections is not None
+        return self.symbols is not None or self.sections is not None or self.missing_scope
+
+    @property
+    def allows_whole_file(self) -> bool:
+        return (not self.missing_scope) and self.symbols is None and self.sections is None
+
+    @property
+    def allows_modification(self) -> bool:
+        if self.missing_scope:
+            return False
+        if self.symbols is None and self.sections is None:
+            return True
+        return bool((self.symbols and len(self.symbols) > 0) or (self.sections and len(self.sections) > 0))
 
 
 def _merge_authorized_scope(
@@ -1553,8 +1568,19 @@ def _merge_authorized_scope(
 ) -> AuthorizedModificationScope:
     if existing is None:
         return incoming
-    if not existing.is_scoped or not incoming.is_scoped:
-        return AuthorizedModificationScope(path=incoming.path)
+    if existing.missing_scope and incoming.missing_scope:
+        return existing
+    if existing.missing_scope:
+        return incoming
+    if incoming.missing_scope:
+        return existing
+    merged_base = existing.base_ref or incoming.base_ref
+    if existing.allows_whole_file or incoming.allows_whole_file:
+        return AuthorizedModificationScope(
+            path=incoming.path,
+            file_scope=bool(existing.file_scope or incoming.file_scope),
+            base_ref=merged_base,
+        )
     merged_syms: Optional[frozenset[str]] = None
     if existing.symbols is not None and incoming.symbols is not None:
         merged_syms = existing.symbols | incoming.symbols
@@ -1569,7 +1595,12 @@ def _merge_authorized_scope(
         merged_secs = existing.sections
     elif incoming.sections is not None:
         merged_secs = incoming.sections
-    return AuthorizedModificationScope(path=incoming.path, symbols=merged_syms, sections=merged_secs)
+    return AuthorizedModificationScope(
+        path=incoming.path,
+        symbols=merged_syms,
+        sections=merged_secs,
+        base_ref=merged_base,
+    )
 
 
 _NON_PY_SYMBOL_DECL_RES = (
@@ -2322,13 +2353,15 @@ class TestBoundaryGuard:
         dest = Path(target_path).resolve() if target_path else self.state_file
         hashes, contents = self._discover()
         scopes = self.load_authorized_scopes_from_tasks_md(self.workspace_dir)
+        active_scopes = {p: sc for p, sc in scopes.items() if sc.allows_modification}
         serialized_scopes = {
             p: {
                 "symbols": sorted(sc.symbols) if sc.symbols is not None else None,
                 "sections": sorted(sc.sections) if sc.sections is not None else None,
+                "file_scope": bool(sc.file_scope),
             }
-            for p, sc in sorted(scopes.items())
-            if sc.is_scoped
+            for p, sc in sorted(active_scopes.items())
+            if sc.is_scoped or sc.file_scope
         }
         payload: Dict[str, Any] = {
             "version": __version__,
@@ -2337,7 +2370,7 @@ class TestBoundaryGuard:
             "total_files": len(hashes),
             "files": hashes,
             "contents": contents,
-            "authorized": sorted(scopes.keys()),
+            "authorized": sorted(active_scopes.keys()),
         }
         if serialized_scopes:
             payload["authorized_scopes"] = serialized_scopes
@@ -2561,7 +2594,20 @@ class TestBoundaryGuard:
         r"(?:`([^`]+)`|([\w./\\-]+(?:\.[\w]+)))[\s\u00a0]*(?:[:—\]\[]|-|$)",
         re.UNICODE,
     )
-    _AUTH_SCOPE_TAG_RE = re.compile(r"\[\s*(symbols|sections)\s*:\s*([^\]]*)\]", re.IGNORECASE)
+    _AUTH_SCOPE_TAG_RE = re.compile(
+        r"\[\s*(symbols|sections|scope|base|base_ref|status)\s*:\s*([^\]]*)\]",
+        re.IGNORECASE,
+    )
+    _AUTH_CAMPAIGN_ID_RE = re.compile(
+        r"(?im)^[^\S\r\n]*(?:[-*•][^\S\r\n]+)?(?:\*\*Campaign[^\S\r\n]+ID:\*\*|\*\*Campaign[^\S\r\n]+ID\*\*:|Campaign[^\S\r\n]+ID:)[^\S\r\n]*`?([A-Za-z0-9][A-Za-z0-9._/-]{1,120})`?[^\S\r\n]*$"
+    )
+    _AUTH_BASE_COMMIT_RE = re.compile(
+        r"(?im)^[^\S\r\n]*(?:[-*•][^\S\r\n]+)?(?:\*\*Base[^\S\r\n]+Commit:\*\*|\*\*Base[^\S\r\n]+Commit\*\*:|Base[^\S\r\n]+Commit:)[^\S\r\n]*`?[^`\r\n]*?@\s*([0-9a-fA-F]{7,64})\b"
+    )
+    _AUTH_HANDOFF_COMPLETE_RE = re.compile(
+        r"(?im)^[^\S\r\n]*(?:[-*•][^\S\r\n]+)?(?:\*\*Status:\*\*|\*\*Status\*\*:|Status:)[^\S\r\n]*`?\[COMPLETE\]`?[^\S\r\n]*$"
+    )
+    _AUTH_HEX_REF_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
     _DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 
     @staticmethod
@@ -3205,7 +3251,12 @@ class TestBoundaryGuard:
         *,
         mode: str = "tdd",
     ) -> List[str]:
-        """Verifies every modification in `old -> new` stays strictly inside `scope` (`[symbols: ...]` / `[sections: ...]`)."""
+        """Verifies every modification in `old -> new` stays strictly inside `scope` (`[symbols: ...]` / `[sections: ...]` / `[scope: file]`)."""
+        if scope.missing_scope:
+            return [
+                "missing explicit scope tag — active authorization must specify `[symbols: ...]`, "
+                "`[sections: ...]`, or explicit `[scope: file]` (ADR-0029 / GEMINI.md Rule 9)"
+            ]
         if not scope.is_scoped:
             return []
         lower = rel_path.lower()
@@ -3481,22 +3532,45 @@ class TestBoundaryGuard:
         sec_tokens: List[str] = []
         saw_symbols = False
         saw_sections = False
+        saw_file_scope = False
+        scope_invalid = False
+        status_closed = False
+        parsed_base_ref = ""
         consumed_spans: List[Tuple[int, int]] = []
         for m_tag in cls._AUTH_SCOPE_TAG_RE.finditer(text):
             consumed_spans.append(m_tag.span())
             kind = m_tag.group(1).lower()
             body = m_tag.group(2) or ""
-            parsed_toks = [
-                tok.strip(" \t\r\n\u00a0`\"'")
-                for tok in body.split(",")
-                if tok.strip(" \t\r\n\u00a0`\"'")
-            ]
-            if kind == "symbols":
-                saw_symbols = True
-                sym_tokens.extend(parsed_toks)
-            else:
-                saw_sections = True
-                sec_tokens.extend(parsed_toks)
+            if kind in ("symbols", "sections"):
+                parsed_toks = [
+                    tok.strip(" \t\r\n\u00a0`\"'")
+                    for tok in body.split(",")
+                    if tok.strip(" \t\r\n\u00a0`\"'")
+                ]
+                if kind == "symbols":
+                    saw_symbols = True
+                    sym_tokens.extend(parsed_toks)
+                else:
+                    saw_sections = True
+                    sec_tokens.extend(parsed_toks)
+            elif kind == "scope":
+                scope_val = body.strip(" \t\r\n\u00a0`\"'").lower()
+                if scope_val == "file":
+                    saw_file_scope = True
+                else:
+                    scope_invalid = True
+            elif kind in ("base", "base_ref"):
+                ref_val = body.strip(" \t\r\n\u00a0`\"'")
+                if cls._AUTH_HEX_REF_RE.match(ref_val):
+                    parsed_base_ref = ref_val.lower()
+                else:
+                    scope_invalid = True
+            elif kind == "status":
+                st_val = body.strip(" \t\r\n\u00a0`\"'").lower()
+                if st_val in ("closed", "expired", "complete", "completed", "done"):
+                    status_closed = True
+                elif st_val != "active":
+                    scope_invalid = True
         # Fail closed if a malformed/typoed/unclosed scope directive remains outside valid tags
         rem_parts: List[str] = []
         cursor = 0
@@ -3505,13 +3579,51 @@ class TestBoundaryGuard:
             cursor = s_hi
         rem_parts.append(text[cursor:])
         remainder = "".join(rem_parts)
-        if re.search(r"\[\s*(?:symbols?|sections?)\b", remainder, re.IGNORECASE):
+        if re.search(r"\[\s*(?:symbols?|sections?|scopes?|base(?:_ref)?|status)\b", remainder, re.IGNORECASE):
             return AuthorizedModificationScope(path=path, symbols=frozenset())
+        if status_closed or scope_invalid:
+            return AuthorizedModificationScope(path=path, symbols=frozenset())
+        if saw_symbols or saw_sections:
+            return AuthorizedModificationScope(
+                path=path,
+                symbols=frozenset(sym_tokens) if saw_symbols else None,
+                sections=frozenset(sec_tokens) if saw_sections else None,
+                base_ref=parsed_base_ref,
+            )
+        if saw_file_scope:
+            return AuthorizedModificationScope(
+                path=path,
+                file_scope=True,
+                base_ref=parsed_base_ref,
+            )
+        # ADR-0029 (A2 / F-05): Bare entries without `[symbols: ...]`, `[sections: ...]`,
+        # or explicit `[scope: file]` fail closed instead of granting silent file-wide blank checks.
         return AuthorizedModificationScope(
             path=path,
-            symbols=frozenset(sym_tokens) if saw_symbols else None,
-            sections=frozenset(sec_tokens) if saw_sections else None,
+            missing_scope=True,
+            base_ref=parsed_base_ref,
         )
+
+    @classmethod
+    def _strip_md_for_metadata(cls, text: str) -> str:
+        """Linear-time Markdown HTML-comment and fenced-code-block stripper (avoids O(N^2) backreference regexes)."""
+        norm = (text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+        norm = re.sub(r"(?s)<!--.*?-->", "", norm)
+        out_lines: List[str] = []
+        fence_marker: Optional[Tuple[str, int]] = None
+        for raw_line in norm.splitlines():
+            stripped = raw_line.strip(" \t\r\n\u00a0")
+            m_f = re.match(r"^(`{3,}|~{3,})", stripped)
+            if m_f:
+                tok_f = m_f.group(1)
+                if fence_marker is None:
+                    fence_marker = (tok_f[0], len(tok_f))
+                elif fence_marker[0] == tok_f[0] and len(tok_f) >= fence_marker[1]:
+                    fence_marker = None
+                continue
+            if fence_marker is None:
+                out_lines.append(raw_line)
+        return "\n".join(out_lines)
 
     @classmethod
     def parse_authorized_scopes_text(
@@ -3520,28 +3632,17 @@ class TestBoundaryGuard:
         content: Optional[str] = None,
     ) -> Dict[str, AuthorizedModificationScope]:
         """
-        Parses `## Authorized Test Modifications` entries including optional backward-compatible
-        `[symbols: ...]` and `[sections: ...]` scope tags (ADR-0019 Option 2A), stripping HTML
-        comments and fenced code blocks so examples cannot grant authorization.
+        Parses `## Authorized Test Modifications` entries requiring mandatory ADR-0029 (`A2`)
+        scope tags (`[symbols: ...]`, `[sections: ...]`, or explicit `[scope: file]`), stripping
+        HTML comments and fenced code blocks so examples cannot grant authorization. Bare entries
+        without scope tags remain visible with `missing_scope=True` (authorizing zero edits).
         """
         source_text = content if content is not None else text
-        normalized_text = source_text.replace("\r\n", "\n").replace("\r", "\n")
-        normalized_text = re.sub(r"(?s)<!--.*?-->", "", normalized_text)
+        cleaned_text = cls._strip_md_for_metadata(source_text)
         scopes: Dict[str, AuthorizedModificationScope] = {}
         in_section = False
-        fence_marker: Optional[Tuple[str, int]] = None
-        for raw_line in normalized_text.splitlines():
+        for raw_line in cleaned_text.splitlines():
             line = raw_line.strip(" \t\r\n\u00a0")
-            m_f = re.match(r"^(`{3,}|~{3,})", line)
-            if m_f:
-                tok_f = m_f.group(1)
-                if fence_marker is None:
-                    fence_marker = (tok_f[0], len(tok_f))
-                elif fence_marker[0] == tok_f[0] and len(tok_f) >= fence_marker[1]:
-                    fence_marker = None
-                continue
-            if fence_marker is not None:
-                continue
             heading_match = cls._AUTH_HEADING_RE.match(line)
             if heading_match:
                 in_section = True
@@ -3567,37 +3668,304 @@ class TestBoundaryGuard:
         return set(cls.parse_authorized_scopes_text(text=text, content=content).keys())
 
     @classmethod
-    def load_authorized_scopes_from_tasks_md(cls, workspace_dir: Path) -> Dict[str, AuthorizedModificationScope]:
-        """
-        Loads scoped authorization entries from `<workspace_dir>/tasks.md` (with linked-worktree
-        fallback to the main repo root).
-        """
-        tasks_file = Path(workspace_dir) / "tasks.md"
-        found: Dict[str, AuthorizedModificationScope] = {}
-        if tasks_file.is_file():
-            try:
-                content = tasks_file.read_text(encoding="utf-8", errors="replace")
-                found = cls.parse_authorized_scopes_text(content)
-            except OSError:
-                pass
-        if not found:
-            main_root = cls.resolve_linked_worktree_root(Path(workspace_dir))
-            if main_root is not None and (main_root / "tasks.md").is_file():
-                try:
-                    content = (main_root / "tasks.md").read_text(encoding="utf-8", errors="replace")
-                    found = cls.parse_authorized_scopes_text(content)
-                except OSError:
-                    pass
-        return found
+    def _extract_tasks_lifecycle_meta(cls, tasks_text: str) -> Tuple[str, str]:
+        cleaned = cls._strip_md_for_metadata(tasks_text)
+        m_cid = cls._AUTH_CAMPAIGN_ID_RE.search(cleaned)
+        m_base = cls._AUTH_BASE_COMMIT_RE.search(cleaned)
+        return (
+            m_cid.group(1) if m_cid else "",
+            m_base.group(1).lower() if m_base else "",
+        )
 
     @classmethod
-    def load_authorized_from_tasks_md(cls, workspace_dir: Path) -> Set[str]:
+    def _handoff_marks_campaign_complete(
+        cls,
+        handoff_path: Optional[Path],
+        tasks_campaign_id: str,
+        *,
+        handoff_text: Optional[str] = None,
+    ) -> bool:
+        raw_text = handoff_text
+        if raw_text is None:
+            if handoff_path is None:
+                return False
+            try:
+                if handoff_path.is_symlink() or not handoff_path.is_file():
+                    return False
+                if handoff_path.stat().st_size > 512 * 1024:
+                    return False
+                raw_text = handoff_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return False
+        if not raw_text:
+            return False
+        cleaned = cls._strip_md_for_metadata(raw_text)
+        if not cls._AUTH_HANDOFF_COMPLETE_RE.search(cleaned):
+            return False
+        m_hcid = cls._AUTH_CAMPAIGN_ID_RE.search(cleaned)
+        handoff_cid = m_hcid.group(1) if m_hcid else ""
+        if tasks_campaign_id and tasks_campaign_id != handoff_cid:
+            return False
+        return True
+
+    @classmethod
+    def _filter_expired_authorized_scopes(
+        cls,
+        ws_dir: Path,
+        scopes: Dict[str, AuthorizedModificationScope],
+        *,
+        tasks_text: str,
+        tasks_file: Optional[Path] = None,
+        handoff_dir: Optional[Path] = None,
+        base_ref: Optional[str] = None,
+        tasks_from_git_ref: str = "",
+    ) -> Dict[str, AuthorizedModificationScope]:
         """
-        Parses relative file paths listed under `## Authorized Test Modifications`
-        in `<workspace_dir>/tasks.md` (supporting both inline `## Authorized Test Modifications: [file: reason]`
-        and multi-line bullet lists per skills/harness/SKILL.md and GEMINI.md Rule 9).
+        Enforces ADR-0029 (`A2` / `F-05`) lifecycle auto-expiry on `tasks.md` authorizations:
+          1. Expires all entries when `HANDOFF.md` is `Status: [COMPLETE]` (unless `tasks.md`
+             explicitly declares a newer, distinct `Campaign ID`).
+          2. Expires an entry once the authorized modification to its path has landed cleanly on
+             `HEAD` (checked against `check_tip`, preserving active authorizations while verifying
+             a historical `base_ref..HEAD` diff that contains that commit).
         """
-        return set(cls.load_authorized_scopes_from_tasks_md(workspace_dir).keys())
+        if not scopes:
+            return {}
+        tasks_cid, tasks_base_commit = cls._extract_tasks_lifecycle_meta(tasks_text)
+
+        git_base = ["git", "--literal-pathspecs", "-c", "core.quotePath=false", "-C", str(ws_dir)]
+        tasks_repo_dir = tasks_file.parent if tasks_file is not None else ws_dir
+        tasks_git_base = (
+            git_base
+            if tasks_repo_dir == ws_dir
+            else ["git", "--literal-pathspecs", "-c", "core.quotePath=false", "-C", str(tasks_repo_dir)]
+        )
+
+        def _git_run(base_cmd: List[str], *g_args: str, binary: bool = False) -> Tuple[int, Any]:
+            try:
+                proc = subprocess.run(
+                    [*base_cmd, *g_args],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=(not binary),
+                    timeout=3,
+                    check=False,
+                )
+                return proc.returncode, proc.stdout
+            except (OSError, subprocess.SubprocessError):
+                return -1, (b"" if binary else "")
+
+        anchor_oid_cache: Dict[str, str] = {}
+
+        def _resolve_anchor(raw_anchor: str) -> str:
+            if not raw_anchor:
+                return ""
+            if raw_anchor in anchor_oid_cache:
+                return anchor_oid_cache[raw_anchor]
+            rc_a, out_a = _git_run(git_base, "rev-parse", "--verify", f"{raw_anchor}^{{commit}}")
+            oid_val = out_a.strip() if (rc_a == 0 and cls._AUTH_HEX_REF_RE.match(out_a.strip())) else ""
+            anchor_oid_cache[raw_anchor] = oid_val
+            return oid_val
+
+        # 1. HANDOFF.md [COMPLETE] campaign-seal expiry (applies for active HEAD / snapshot checks)
+        ref_str = (base_ref or "").strip()
+        is_historical_ref = False
+        cur_head = _resolve_anchor("HEAD")
+        check_tip = cur_head
+        if cur_head and ref_str and ref_str != "HEAD":
+            ref_oid = _resolve_anchor(ref_str)
+            if ref_oid and ref_oid != cur_head:
+                is_historical_ref = True
+                check_tip = ref_oid
+
+        if not is_historical_ref:
+            h_dir = handoff_dir or ws_dir
+            if tasks_from_git_ref:
+                h_blob = None
+                rc_h, out_h = _git_run(git_base, "show", f"{tasks_from_git_ref}:HANDOFF.md", binary=True)
+                if rc_h == 0 and len(out_h) <= 512 * 1024:
+                    h_blob = cls._as_text(out_h)
+                if h_blob and cls._handoff_marks_campaign_complete(None, tasks_cid, handoff_text=h_blob):
+                    return {}
+            if cls._handoff_marks_campaign_complete(h_dir / "HANDOFF.md", tasks_cid):
+                return {}
+            if h_dir != ws_dir and cls._handoff_marks_campaign_complete(ws_dir / "HANDOFF.md", tasks_cid):
+                return {}
+
+        if not check_tip:
+            return dict(scopes)
+
+        # 2. Commit-on-HEAD auto-expiry (Signals A, B, C)
+        tasks_tracked = False
+        tasks_tracked_clean = False
+        tasks_last_commit = ""
+        head_auth_scopes: Dict[str, AuthorizedModificationScope] = {}
+        tasks_mtime_ns: Optional[int] = None
+        git_common_dir: Optional[Path] = None
+
+        if tasks_from_git_ref:
+            tasks_tracked = True
+            tasks_tracked_clean = True
+        elif tasks_file is not None:
+            try:
+                tasks_mtime_ns = tasks_file.stat().st_mtime_ns
+            except OSError:
+                tasks_mtime_ns = None
+            rc_ls, _ = _git_run(tasks_git_base, "ls-files", "--error-unmatch", "--", "tasks.md", binary=True)
+            if rc_ls == 0:
+                tasks_tracked = True
+                rc_dt, _ = _git_run(tasks_git_base, "diff", "--quiet", "HEAD", "--", "tasks.md", binary=True)
+                if rc_dt == 0:
+                    tasks_tracked_clean = True
+                else:
+                    rc_ht, out_ht = _git_run(tasks_git_base, "show", "HEAD:tasks.md", binary=True)
+                    if rc_ht == 0 and len(out_ht) <= 512 * 1024:
+                        head_txt = cls._as_text(out_ht)
+                        if head_txt:
+                            head_auth_scopes = cls.parse_authorized_scopes_text(head_txt)
+
+        if tasks_tracked:
+            tasks_tip = check_tip if tasks_repo_dir == ws_dir else "HEAD"
+            rc_tl, out_tl = _git_run(tasks_git_base, "log", "-n", "1", "--format=%H", tasks_tip, "--", "tasks.md")
+            if rc_tl == 0 and cls._AUTH_HEX_REF_RE.match(out_tl.strip()):
+                tasks_last_commit = out_tl.strip()
+
+        def _get_git_common_dir() -> Optional[Path]:
+            nonlocal git_common_dir
+            if git_common_dir is not None:
+                return git_common_dir
+            rc_gd, out_gd = _git_run(git_base, "rev-parse", "--git-common-dir")
+            if rc_gd == 0 and out_gd.strip():
+                try:
+                    raw_gd = Path(out_gd.strip())
+                    git_common_dir = (raw_gd if raw_gd.is_absolute() else (ws_dir / raw_gd)).resolve()
+                except (OSError, RuntimeError):
+                    git_common_dir = None
+            return git_common_dir
+
+        active: Dict[str, AuthorizedModificationScope] = {}
+        for rel_p, sc in scopes.items():
+            expired = False
+            # Signal A: Explicit `[base: <sha>]` on entry or `Base Commit: ... @ <sha>` in tasks.md
+            anchor_ref = sc.base_ref or tasks_base_commit
+            anchor_oid = _resolve_anchor(anchor_ref)
+            valid_anchor = False
+            if anchor_oid:
+                if anchor_oid == check_tip:
+                    valid_anchor = True
+                else:
+                    rc_anc, _ = _git_run(git_base, "merge-base", "--is-ancestor", anchor_oid, check_tip, binary=True)
+                    if rc_anc == 0:
+                        valid_anchor = True
+                        rc_dp, out_dp = _git_run(git_base, "diff", "--name-only", f"{anchor_oid}..{check_tip}", "--", rel_p)
+                        if rc_dp == 0 and out_dp.strip():
+                            expired = True
+
+            # Signal B: Tracked `tasks.md` commit ancestry vs committed test edit (preserved across
+            # unrelated non-auth checklist edits by comparing against `HEAD:tasks.md`).
+            entry_unchanged_from_head = tasks_tracked_clean or (
+                tasks_tracked and rel_p in head_auth_scopes and head_auth_scopes[rel_p] == sc
+            )
+            if not expired and entry_unchanged_from_head and tasks_last_commit:
+                rc_cl, out_cl = _git_run(git_base, "log", "-n", "1", "--format=%H", check_tip, "--", rel_p)
+                c_test = out_cl.strip() if rc_cl == 0 else ""
+                if cls._AUTH_HEX_REF_RE.match(c_test):
+                    if c_test != tasks_last_commit:
+                        rc_ab, _ = _git_run(git_base, "merge-base", "--is-ancestor", tasks_last_commit, c_test, binary=True)
+                        if rc_ab == 0:
+                            expired = True
+                    else:
+                        rc_dt, out_dt = _git_run(
+                            git_base, "diff-tree", "--no-commit-id", "--name-status", "-r", c_test, "--", rel_p
+                        )
+                        if rc_dt == 0 and any(
+                            ln.startswith(("M\t", "M ", "D\t", "D ", "R"))
+                            for ln in out_dt.splitlines()
+                        ):
+                            expired = True
+
+            # Signal C: Untracked/dirty `tasks.md` mtime vs subsequent modifying commit (`--diff-filter=MDR`)
+            if not expired and not tasks_tracked_clean and tasks_mtime_ns is not None and not valid_anchor:
+                rc_ml, out_ml = _git_run(
+                    git_base, "log", "-n", "1", "--diff-filter=MDR", "--format=%H %ct", check_tip, "--", rel_p
+                )
+                parts_ml = out_ml.strip().split() if rc_ml == 0 else []
+                if len(parts_ml) == 2 and cls._AUTH_HEX_REF_RE.match(parts_ml[0]):
+                    c_mod = parts_ml[0]
+                    try:
+                        ct_sec = int(parts_ml[1])
+                    except ValueError:
+                        ct_sec = 0
+                    if ct_sec > (tasks_mtime_ns / 1_000_000_000):
+                        expired = True
+                    elif ct_sec >= int(tasks_mtime_ns // 1_000_000_000) - 1:
+                        gcd = _get_git_common_dir()
+                        if gcd is not None:
+                            obj_p = gcd / "objects" / c_mod[:2] / c_mod[2:]
+                            try:
+                                if obj_p.is_file() and obj_p.stat().st_mtime_ns > tasks_mtime_ns:
+                                    expired = True
+                            except OSError:
+                                pass
+
+            if not expired:
+                active[rel_p] = sc
+        return active
+
+    @classmethod
+    def load_authorized_scopes_from_tasks_md(
+        cls,
+        workspace_dir: Path,
+        *,
+        base_ref: Optional[str] = None,
+    ) -> Dict[str, AuthorizedModificationScope]:
+        """
+        Loads active, non-expired scoped authorization entries from `<workspace_dir>/tasks.md`
+        (with linked-worktree fallback to the main repo root), enforcing ADR-0029 (`A2` / `F-05`)
+        campaign-seal and commit-on-HEAD auto-expiry.
+        """
+        ws_dir = Path(workspace_dir)
+        search_roots: List[Path] = [ws_dir]
+        main_root = cls.resolve_linked_worktree_root(ws_dir)
+        if main_root is not None and main_root != ws_dir:
+            search_roots.append(main_root)
+        for root_dir in search_roots:
+            tasks_file = root_dir / "tasks.md"
+            if not tasks_file.is_file():
+                continue
+            try:
+                content = tasks_file.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                sys.stderr.write(f"[TestBoundaryGuard] Could not read `{tasks_file}` ({type(exc).__name__}): {exc}\n")
+                continue
+            parsed = cls.parse_authorized_scopes_text(content)
+            if parsed:
+                return cls._filter_expired_authorized_scopes(
+                    ws_dir,
+                    parsed,
+                    tasks_text=content,
+                    tasks_file=tasks_file,
+                    handoff_dir=root_dir,
+                    base_ref=base_ref,
+                )
+        return {}
+
+    @classmethod
+    def load_authorized_from_tasks_md(
+        cls,
+        workspace_dir: Path,
+        *,
+        base_ref: Optional[str] = None,
+    ) -> Set[str]:
+        """
+        Returns active, non-expired relative file paths authorized under `## Authorized Test Modifications`
+        in `<workspace_dir>/tasks.md` that carry a valid explicit scope tag (`[symbols: ...]`,
+        `[sections: ...]`, or `[scope: file]`) per ADR-0029 (`A2` / `F-05`) and GEMINI.md Rule 9.
+        """
+        return {
+            p
+            for p, sc in cls.load_authorized_scopes_from_tasks_md(workspace_dir, base_ref=base_ref).items()
+            if sc.allows_modification
+        }
 
     def verify(
         self,
@@ -3642,7 +4010,16 @@ class TestBoundaryGuard:
                 ).stdout
                 tasks_text = self._as_text(tasks_blob)
                 if tasks_text:
-                    auth_scopes = self.parse_authorized_scopes_text(tasks_text)
+                    parsed_ref = self.parse_authorized_scopes_text(tasks_text)
+                    auth_scopes = self._filter_expired_authorized_scopes(
+                        self.workspace_dir,
+                        parsed_ref,
+                        tasks_text=tasks_text,
+                        tasks_file=None,
+                        handoff_dir=self.workspace_dir,
+                        base_ref=clean_ref,
+                        tasks_from_git_ref=clean_ref,
+                    )
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
                 pass
         else:
@@ -3682,9 +4059,10 @@ class TestBoundaryGuard:
                             path=norm,
                             symbols=frozenset(str(x) for x in syms_r) if isinstance(syms_r, list) else None,
                             sections=frozenset(str(x) for x in secs_r) if isinstance(secs_r, list) else None,
+                            file_scope=bool(sc_raw.get("file_scope")),
                         )
                     else:
-                        sc_obj = AuthorizedModificationScope(path=norm)
+                        sc_obj = AuthorizedModificationScope(path=norm, file_scope=True)
                     auth_scopes[norm] = _merge_authorized_scope(auth_scopes.get(norm), sc_obj)
             source = str(self._snapshot_source(snapshot_path))
 
@@ -3693,7 +4071,12 @@ class TestBoundaryGuard:
                 norm = self._normalize_rel_path(raw_k)
                 if norm and isinstance(sc_val, AuthorizedModificationScope):
                     norm_sc = AuthorizedModificationScope(
-                        path=norm, symbols=sc_val.symbols, sections=sc_val.sections
+                        path=norm,
+                        symbols=sc_val.symbols,
+                        sections=sc_val.sections,
+                        file_scope=sc_val.file_scope,
+                        missing_scope=sc_val.missing_scope,
+                        base_ref=sc_val.base_ref,
                     )
                     auth_scopes[norm] = _merge_authorized_scope(auth_scopes.get(norm), norm_sc)
 
@@ -3701,9 +4084,9 @@ class TestBoundaryGuard:
             for item in authorized_modifications:
                 norm = self._normalize_rel_path(str(item))
                 if norm:
-                    auth_scopes[norm] = AuthorizedModificationScope(path=norm)
+                    auth_scopes[norm] = AuthorizedModificationScope(path=norm, file_scope=True)
 
-        unscoped_authorized: Set[str] = {p for p, sc in auth_scopes.items() if not sc.is_scoped}
+        unscoped_authorized: Set[str] = {p for p, sc in auth_scopes.items() if sc.allows_whole_file}
         baseline_keys = {
             k
             for k in baseline
@@ -3736,7 +4119,7 @@ class TestBoundaryGuard:
                 continue
             is_config = Path(k).name in self.KNOWN_CONFIG_NAMES and len(Path(k).parts) == 1
             noop_issues: List[str] = []
-            if is_config and Path(k).name in ("package.json", "pyproject.toml"):
+            if Path(k).name in ("package.json", "pyproject.toml"):
                 if new is None:
                     noop_issues = [f"{k}: oversized or non-UTF8 manifest cannot be verified for no-op test scripts"]
                 else:
@@ -3745,6 +4128,20 @@ class TestBoundaryGuard:
                 noop_script_notes.extend(noop_issues)
             if k in auth_scopes:
                 scope = auth_scopes[k]
+                if (
+                    not scope.allows_modification
+                    and mode == "tdd"
+                    and not is_config
+                    and old is not None
+                    and new is not None
+                ):
+                    removed_t, added_t = self._line_changes(old, new)
+                    weak_t = self.weakening_lines(added_t)
+                    if k.endswith(".py"):
+                        weak_t += [n for n in self.python_weakening(old, new, added_t) if n not in weak_t]
+                    if not removed_t and not weak_t:
+                        extended.append(k)
+                        continue
                 if scope.is_scoped:
                     if old is None or new is None:
                         scope_notes.append(f"{k}: cannot verify scoped authorization without text content")

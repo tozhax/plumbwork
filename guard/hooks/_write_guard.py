@@ -346,8 +346,13 @@ def _auth_sections_differ(
         try:
             from guard.test_boundary import TestBoundaryGuard
 
-            if TestBoundaryGuard.parse_authorized_scopes_text(new_text) != TestBoundaryGuard.parse_authorized_scopes_text(old_text):
+            old_scopes = TestBoundaryGuard.parse_authorized_scopes_text(old_text)
+            new_scopes = TestBoundaryGuard.parse_authorized_scopes_text(new_text)
+            if new_scopes != old_scopes:
                 differ = True
+            elif old_scopes or new_scopes:
+                if TestBoundaryGuard._extract_tasks_lifecycle_meta(new_text) != TestBoundaryGuard._extract_tasks_lifecycle_meta(old_text):
+                    differ = True
         except Exception:
             differ = True
     if not differ:

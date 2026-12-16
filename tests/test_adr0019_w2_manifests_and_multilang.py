@@ -433,6 +433,7 @@ class TestPaket3ScopedAuthAndNoOpTestScripts(_Adr0019W2TempCase):
             "# Tasks\n"
             "## Authorized Test Modifications\n"
             "- `tests/test_legacy.py`: unscoped legacy entry\n"
+            "- `tests/test_whole.py` [scope: file]: explicit whole-file opt-in\n"
             "- `tests/test_auth.py` [symbols: test_login, TestAuth.test_logout]: auth contract\n"
             "- `package.json` [sections: scripts.build, dependencies]: build pipeline\n"
             "- `tests/test_empty.py` [symbols: ]: empty scope must fail closed\n"
@@ -440,19 +441,25 @@ class TestPaket3ScopedAuthAndNoOpTestScripts(_Adr0019W2TempCase):
         scopes = TestBoundaryGuard.parse_authorized_scopes_text(md)
         self.assertEqual(
             TestBoundaryGuard.parse_authorized_tasks_text(md),
-            {"tests/test_legacy.py", "tests/test_auth.py", "package.json", "tests/test_empty.py"},
+            {"tests/test_legacy.py", "tests/test_whole.py", "tests/test_auth.py", "package.json", "tests/test_empty.py"},
         )
-        self.assertFalse(scopes["tests/test_legacy.py"].is_scoped)
+        # ADR-0029 (A2 / F-05): bare unscoped entries fail closed (`missing_scope=True`); explicit `[scope: file]` allows whole-file
+        self.assertTrue(scopes["tests/test_legacy.py"].is_scoped)
+        self.assertTrue(scopes["tests/test_legacy.py"].missing_scope)
+        self.assertFalse(scopes["tests/test_legacy.py"].allows_modification)
+        self.assertFalse(scopes["tests/test_whole.py"].is_scoped)
+        self.assertTrue(scopes["tests/test_whole.py"].allows_whole_file)
         self.assertEqual(scopes["tests/test_auth.py"].symbols, frozenset({"test_login", "TestAuth.test_logout"}))
         self.assertEqual(scopes["package.json"].sections, frozenset({"scripts.build", "dependencies"}))
         self.assertTrue(scopes["tests/test_empty.py"].is_scoped)
         self.assertEqual(scopes["tests/test_empty.py"].symbols, frozenset())
 
         # Inline heading with commas inside [symbols: a, b] must not split mid-tag
-        inline_md = "## Authorized Test Modifications: tests/test_a.py [symbols: test_one, test_two]: reason, tests/test_b.py: r2\n"
+        inline_md = "## Authorized Test Modifications: tests/test_a.py [symbols: test_one, test_two]: reason, tests/test_b.py [scope: file]: r2\n"
         inline_scopes = TestBoundaryGuard.parse_authorized_scopes_text(inline_md)
         self.assertEqual(inline_scopes["tests/test_a.py"].symbols, frozenset({"test_one", "test_two"}))
         self.assertFalse(inline_scopes["tests/test_b.py"].is_scoped)
+        self.assertTrue(inline_scopes["tests/test_b.py"].allows_whole_file)
 
         # Typoed or unclosed scope tags MUST fail closed (never downgrade to unscoped full-file auth)
         malformed_md = (

@@ -799,6 +799,8 @@ class TestAC2PreToolUseSafeStaleAuthReset(HermeticCampaignIsolationCase):
         )
 
         # 11. `PreToolUse -> Stop` lifecycle with stored TestBoundaryGuard snapshot (`TA-01` & `SBV-11`)
+        # Remove step-7 divergent linked worktree before updating main snapshot so A2 snapshot non-leakage is verified cleanly
+        subprocess.run(["git", "-C", str(self.ws_dir), "worktree", "remove", "--force", str(wt_rev)], check=True, capture_output=True)
         tasks_file.write_text("# Campaign 0 clean baseline\n", encoding="utf-8")
         tbg = TestBoundaryGuard(workspace_dir=self.ws_dir)
         tbg.snapshot()

@@ -1,11 +1,11 @@
 ---
 name: deep-grill
-description: Relentlessly interviews the developer about Tier 3 architectural changes (>8 files, schema redesigns, authentication or cross-system protocol shifts) or complex ambiguous features until all edge cases, trade-offs, and failure modes are resolved or consciously parked. Covers product and business-rule boundaries before technical ones. Invoke for Tier 3 planning or when user invokes '/deep-grill' or says 'deep grill'. Not for Tier 1/2 routine tasks or quick visual prototypes (use vibecoder).
+description: Relentlessly interviews the developer about Tier 3 architectural changes (>8 non-boilerplate files, structural schema redesigns, or authentication/cross-system protocol overhauls) or complex ambiguous features until all edge cases, trade-offs, and failure modes are resolved or consciously parked. Covers product and business-rule boundaries before technical ones. Invoke for Tier 3 planning or when user invokes '/deep-grill' or says 'deep grill'. Not for Tier 1/2 routine tasks, localized <=8-file edits, or quick visual prototypes (use vibecoder).
 ---
 
 # Technical Design Interviewer (Deep-Grill)
 
-Use this skill when planning a Tier 3 architectural change (>8 files, schema, authentication, or cross-system protocol overhaul), scoping an ambiguous multi-flow product feature, or when the user explicitly invokes `/deep-grill`.
+Use this skill when planning a Tier 3 architectural change (>8 non-boilerplate files excluding plain greenfield boilerplate scaffolds and pure game content batches, structural schema redesign, or authentication/cross-system protocol overhaul; localized <=8-file SQL/schema/auth/protocol edits remain Tier 2), scoping an ambiguous multi-flow product feature, or when the user explicitly invokes `/deep-grill`.
 
 ## Objective
 Act as a relentless, senior technical interviewer. Prevent premature coding, ambiguous requirements, and architectural drift by stress-testing every branch of the proposed change before any implementation begins.

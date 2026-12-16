@@ -2635,7 +2635,7 @@ _AUDIT_CONTRACT_DIFF_RE = re.compile(
     r"export\s+(?:default\s+)?(?:async\s+)?(?:function|class|interface|type|const)\b|"
     r"pub(?:\([^)]*\))?\s+(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|type)\b|"
     r"func\s+[A-Z][A-Za-z0-9_]*\s*\(|"
-    r"(?:ALTER|CREATE|DROP)\s+(?:TABLE|INDEX|COLUMN|VIEW)\b|"
+    r"(?:ALTER|CREATE|DROP)\s+(?:TABLE|INDEX|COLUMN|VIEW|SCHEMA)\b|"
     r"__all__\s*=|"
     r".*\.(?:add_parser|add_argument)\s*\(|"
     r"@(?:app|router|bp)\.(?:route|get|post|put|patch|delete)\s*\("
@@ -2669,6 +2669,36 @@ _AUDIT_GAME_ASSET_TUNING_PATH_RE = re.compile(
     r"(?:[^/]+/)*[^/]+\.(?:json|toml|ya?ml)$)"
 )
 _AUDIT_GAME_STRICT_ASSET_EXT_RE = re.compile(r"(?i)\.(?:tmx|tmj|tres|glb|gltf|aseprite)$")
+_AUDIT_SCHEMA_PROTOCOL_PATH_RE = re.compile(
+    r"(?i)(?:^|[/._-])(migrations?|alembic|prisma|schema|schemas|openapi|swagger|graphql|protocol|proto)(?:$|[/._-])"
+    r"|\.(?:proto|sql|graphql|gql)$"
+)
+_AUDIT_SCHEMA_DDL_RE = re.compile(
+    r"(?i)\b(?:ALTER|CREATE|DROP)\s+(?:TABLE|INDEX|COLUMN|VIEW|SCHEMA)\b"
+)
+_AUDIT_GREENFIELD_INIT_BASENAMES: Set[str] = {
+    ".gitignore",
+    ".gitattributes",
+    ".editorconfig",
+    ".gitkeep",
+    "readme",
+    "readme.md",
+    "readme.txt",
+    "readme.rst",
+    "license",
+    "license.md",
+    "license.txt",
+    "copying",
+}
+_AUDIT_UNINSPECTED_SLICE_STATUSES: Set[str] = {
+    "included_truncated",
+    "redacted_secret",
+    "skipped_oversized",
+    "skipped_aggregate_cap",
+    "unreadable",
+    "skipped_symlink",
+    "skipped_non_regular",
+}
 
 
 def _strip_dot_slash(rel_path: str) -> str:
@@ -2974,7 +3004,9 @@ def _redact_and_parse_unified_diff(
         for ln in sec[1:]:
             if ln.startswith("@@ "):
                 break
-            if ln.startswith("--- "):
+            if ln.startswith("new file mode "):
+                is_added = True
+            elif ln.startswith("--- "):
                 p_old, dev_null = _strip_git_header_path(ln[4:], "a/")
                 if dev_null:
                     is_added = True
@@ -3573,6 +3605,9 @@ def _classify_diff_profile(
     diff_lines_by_file: Dict[str, List[str]],
     untracked_slices: Sequence[Dict[str, Any]],
     test_def_files: Optional[Set[str]] = None,
+    *,
+    greenfield_base: bool = False,
+    has_uninspected_files: bool = False,
 ) -> Dict[str, Any]:
     is_harness_checkout = (
         (repo_root / ".harness" / "manifest.json").is_file()
@@ -3595,8 +3630,17 @@ def _classify_diff_profile(
         for u in untracked_slices
         if u.get("status") in ("included", "included_truncated")
     }
+    has_uninspected_untracked = any(
+        (u.get("status") in _AUDIT_UNINSPECTED_SLICE_STATUSES)
+        or (
+            u.get("status") == "skipped_binary"
+            and not _AUDIT_GAME_ASSET_TUNING_PATH_RE.search(str(u.get("path") or ""))
+        )
+        for u in untracked_slices
+    )
     doc_files_touched: List[str] = []
     all_game_asset_or_tuning = bool(touched_files_list)
+    has_schema_or_protocol = False
 
     for rel in touched_files_list:
         is_test = _is_test_file_path(rel, test_def_files)
@@ -3622,6 +3666,8 @@ def _classify_diff_profile(
                 _add_reason("security", f"path:{rel}")
             if _AUDIT_CONTRACT_PATH_RE.search(rel):
                 _add_reason("contract", f"path:{rel}")
+            if _AUDIT_SCHEMA_PROTOCOL_PATH_RE.search(rel):
+                has_schema_or_protocol = True
         elif not is_test and is_doc and rel.rsplit("/", 1)[-1] == "SECURITY_POSTURE.md":
             _add_reason("security", f"path:{rel}")
 
@@ -3632,6 +3678,8 @@ def _classify_diff_profile(
             changed_text = "\n".join(raw_changed)
             if changed_text and _AUDIT_SECURITY_CONTENT_RE.search(changed_text):
                 _add_reason("security", f"content:{rel}")
+            if changed_text and _AUDIT_SCHEMA_DDL_RE.search(changed_text):
+                has_schema_or_protocol = True
             if not is_gov_path and changed_text and _AUDIT_GAME_CONTENT_RE.search(changed_text):
                 _add_reason("game", f"content:{rel}")
             diff_text = "\n".join(diff_lines_by_file.get(rel, ()))
@@ -3674,6 +3722,20 @@ def _classify_diff_profile(
     if game_content_only and not reasons["game"]:
         _add_reason("game", f"content-batch:{len(touched_files_list)}_files")
     game = bool(reasons["game"])
+    has_formal_spec = any(not r.startswith("multi-doc:") for r in reasons["spec"])
+    greenfield_boilerplate = bool(
+        touched_files_list
+        and greenfield_base
+        and not (
+            security
+            or governance
+            or game
+            or has_schema_or_protocol
+            or has_formal_spec
+            or has_uninspected_files
+            or has_uninspected_untracked
+        )
+    )
 
     touched_count = len(touched_files_list)
     changed_lines = added_lines + deleted_lines
@@ -3681,7 +3743,10 @@ def _classify_diff_profile(
 
     if touched_count == 0:
         tier = "None"
-    elif (touched_count > 8 and not game_content_only) or any(r.startswith("path:docs/adr/") for r in reasons["spec"]):
+    elif (
+        (touched_count > 8 and not game_content_only and not greenfield_boilerplate)
+        or any(r.startswith("path:docs/adr/") for r in reasons["spec"])
+    ):
         tier = "Tier 3"
     elif touched_count >= 3 or changed_lines >= 20 or security or contract or spec or governance or game:
         tier = "Tier 2"
@@ -3743,6 +3808,7 @@ def _classify_diff_profile(
         "governance": governance,
         "game": game,
         "game_content_only": game_content_only,
+        "greenfield_boilerplate": greenfield_boilerplate,
         "trigger_reasons": reasons,
         "tier3_core_auditors": list(_TIER3_CORE_AUDITORS),
         "conditional_lenses": conditional,
@@ -3885,6 +3951,23 @@ def build_audit_bundle(
         untracked_slices,
     )
 
+    greenfield_base = False
+    if touched_files_list:
+        if unborn_head:
+            greenfield_base = True
+        elif resolved_base_commit:
+            try:
+                base_ls_proc = _run_git_cmd(repo_root, ["ls-tree", "-r", "--name-only", "-z", resolved_base_commit])
+                if base_ls_proc.returncode == 0:
+                    greenfield_base = all(
+                        "/" not in _strip_dot_slash(rel)
+                        and _strip_dot_slash(rel).lower() in _AUDIT_GREENFIELD_INIT_BASENAMES
+                        for rel in base_ls_proc.stdout.split("\x00")
+                        if rel
+                    )
+            except (OSError, subprocess.SubprocessError):
+                greenfield_base = False
+    has_uninspected_files = bool(parsed_diff["redacted_diff_paths"] or parsed_diff["omitted_diff_paths"])
     profile = _classify_diff_profile(
         repo_root,
         touched_files_list,
@@ -3894,6 +3977,8 @@ def build_audit_bundle(
         parsed_diff["diff_lines_by_file"],
         untracked_slices,
         test_def_files=test_def_files,
+        greenfield_base=greenfield_base,
+        has_uninspected_files=has_uninspected_files,
     )
 
     return {
@@ -3942,6 +4027,7 @@ def format_audit_bundle_markdown(bundle: Dict[str, Any]) -> str:
             f"`contract={str(prof['contract']).lower()}`, `spec={str(prof['spec']).lower()}`, "
             f"`governance={str(prof['governance']).lower()}`, `game={str(prof.get('game', False)).lower()}`"
             + (" (`game_content_only=true`)" if prof.get("game_content_only") else "")
+            + (" (`greenfield_boilerplate=true`)" if prof.get("greenfield_boilerplate") else "")
         ),
         f"- **Recommended Auditors:** {', '.join(_md_inline_code(a) for a in rec_auditors) or 'none (Tier 1 fast path / empty diff)'}",
     ]

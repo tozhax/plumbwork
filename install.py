@@ -40,7 +40,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from guard import __version__  # noqa: E402
-from guard.agy_hooks import PRE_TOOL_USE_MATCHER  # noqa: E402
+from guard.agy_hooks import POST_TOOL_USE_MATCHER, PRE_TOOL_USE_MATCHER  # noqa: E402
 from guard.approval import refusal_message, request_approval  # noqa: E402
 from guard.doctor import recover_or_load_registry  # noqa: E402
 from guard.environment import (  # noqa: E402
@@ -207,6 +207,164 @@ def _write_protected(adapter, path: Path) -> bool:
     if not os.access(path, os.W_OK):
         return True
     return IS_WINDOWS and path.is_dir() and adapter.is_locked(path, recursive=False)
+
+
+def capture_pre_install_lock_state(
+    registry: EnvironmentRegistry,
+    env: AgentEnvironment,
+    target_dir: Path,
+    legacy_release_paths: List[Path],
+) -> Dict[str, object]:
+    """
+    Captures exact pre-install write-protection state (full lock, root dir lock, and partially locked
+    governance/legacy files or subtrees) prior to unlocking so failed installs restore the exact initial
+    protection boundary (ADR-0029 / F-12).
+    """
+    adapter = registry.os_adapter
+    was_locked = bool(registry.is_locked("antigravity").get("antigravity", False))
+    root_locked = bool(target_dir.exists() and not os.path.islink(target_dir) and _write_protected(adapter, target_dir))
+    locked_entries: List[tuple[Path, bool]] = []
+    seen: set[str] = set()
+
+    def _record(entry_path: Path, recursive: bool) -> None:
+        key = f"{os.path.abspath(entry_path)}:{int(recursive)}"
+        if key not in seen:
+            seen.add(key)
+            locked_entries.append((entry_path, recursive))
+
+    candidates: List[Path] = []
+    seen_cands: set[str] = set()
+    for p in list(env.get_governance_paths(existing_only=True)) + list(legacy_release_paths):
+        abs_p = os.path.abspath(p)
+        if abs_p in seen_cands or os.path.islink(p) or not os.path.lexists(p):
+            continue
+        seen_cands.add(abs_p)
+        candidates.append(Path(p))
+
+    for p in candidates:
+        try:
+            if p.is_file():
+                if _write_protected(adapter, p):
+                    _record(p, False)
+            elif p.is_dir():
+                if adapter.is_locked(p, recursive=True):
+                    _record(p, True)
+                else:
+                    if _write_protected(adapter, p):
+                        _record(p, False)
+                    walk_failed = False
+
+                    def _on_walk_err(_exc: OSError) -> None:
+                        nonlocal walk_failed
+                        walk_failed = True
+
+                    for root, dirs, files in os.walk(p, followlinks=False, onerror=_on_walk_err):
+                        for name in files + dirs:
+                            child = Path(root) / name
+                            if os.path.islink(child):
+                                continue
+                            if _write_protected(adapter, child):
+                                _record(child, False)
+                    if walk_failed:
+                        _record(p, True)
+        except OSError:
+            _record(p, p.is_dir())
+
+    return {
+        "was_locked": was_locked,
+        "root_locked": root_locked,
+        "locked_entries": locked_entries,
+        "has_locked_parts": bool(root_locked or locked_entries),
+    }
+
+
+def _is_safe_restore_target(entry_path: Path, target_dir: Path) -> bool:
+    """True when `entry_path` exists, has no symlink at leaf or any ancestor below `target_dir`, and resolves within `target_dir`."""
+    if not os.path.lexists(entry_path) or os.path.islink(entry_path):
+        return False
+    try:
+        root_abs = Path(os.path.abspath(target_dir))
+        entry_abs = Path(os.path.abspath(entry_path))
+        rel = entry_abs.relative_to(root_abs)
+    except ValueError:
+        return False
+    cur = root_abs
+    if os.path.islink(cur):
+        return False
+    for part in rel.parts:
+        cur = cur / part
+        if os.path.islink(cur):
+            return False
+    try:
+        root_res = target_dir.resolve()
+        entry_res = entry_path.resolve()
+        return entry_res == root_res or root_res in entry_res.parents
+    except (OSError, RuntimeError):
+        return False
+
+
+def restore_pre_install_lock_state(
+    registry: EnvironmentRegistry,
+    lock_state: Dict[str, object],
+    target_dir: Path,
+) -> tuple[bool, str]:
+    """Restores exact pre-install write protection captured by `capture_pre_install_lock_state()` (ADR-0029 / F-12)."""
+    adapter = registry.os_adapter
+    was_locked = bool(lock_state.get("was_locked"))
+    root_locked = bool(lock_state.get("root_locked"))
+    raw_entries = lock_state.get("locked_entries")
+    locked_entries: List[tuple[Path, bool]] = list(raw_entries) if isinstance(raw_entries, list) else []
+
+    all_ok = True
+    details: List[str] = []
+
+    def _lock_one(path: Path, *, recursive: bool) -> None:
+        nonlocal all_ok
+        ok_p, msg_p = adapter.lock(path, recursive=recursive)
+        all_ok = all_ok and ok_p
+        if msg_p:
+            details.append(msg_p.splitlines()[0])
+
+    gov_abs_locked: set[str] = set()
+    root_already_locked = False
+    if was_locked:
+        ok_reg, msg_reg = registry.lock("antigravity")
+        if msg_reg:
+            details.append(msg_reg.splitlines()[0])
+        if ok_reg:
+            env = registry.get_environment("antigravity")
+            gov_abs_locked = {os.path.abspath(p) for p in env.get_governance_paths(existing_only=True)}
+            root_already_locked = bool(env.protect_root)
+        else:
+            # e.g., `monitored` policy refuses `registry.lock()` — fall back to direct adapter.lock
+            # over every previously locked entry so pre-existing OS write protection is restored.
+            all_ok = True
+
+    # Lock non-directory files first, recursive subtrees deepest-first, individual directories
+    # deepest-first, and root directory last so locking a parent never blocks restoring its children.
+    file_entries: List[Path] = []
+    subtree_entries: List[Path] = []
+    dir_entries: List[Path] = []
+    for entry_path, recursive in locked_entries:
+        if os.path.abspath(entry_path) in gov_abs_locked:
+            continue
+        if not _is_safe_restore_target(entry_path, target_dir):
+            continue
+        if recursive and entry_path.is_dir():
+            subtree_entries.append(entry_path)
+        elif entry_path.is_dir():
+            dir_entries.append(entry_path)
+        else:
+            file_entries.append(entry_path)
+
+    subtree_entries.sort(key=lambda d: len(Path(os.path.abspath(d)).parts), reverse=True)
+    dir_entries.sort(key=lambda d: len(Path(os.path.abspath(d)).parts), reverse=True)
+    for group, rec_flag in ((file_entries, False), (subtree_entries, True), (dir_entries, False)):
+        for p in group:
+            _lock_one(p, recursive=rec_flag)
+    if root_locked and not root_already_locked and target_dir.exists() and not os.path.islink(target_dir):
+        _lock_one(target_dir, recursive=False)
+    return all_ok, "; ".join(details)
 
 
 def _is_harness_constitution_file(path: Path) -> bool:
@@ -759,6 +917,14 @@ class Installer:
                     "matcher": PRE_TOOL_USE_MATCHER,
                     "hooks": [
                         {"type": "command", "command": _cmd(str(hooks_script), "pre-tool-use"), "timeout": 5}
+                    ],
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": POST_TOOL_USE_MATCHER,
+                    "hooks": [
+                        {"type": "command", "command": _cmd(str(hooks_script), "post-tool-use"), "timeout": 5}
                     ],
                 }
             ],
@@ -1669,20 +1835,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             if quarantined is not None:
                 print(f"[RECOVERED] Quarantined corrupt environment registry -> {quarantined}")
     env = registry.get_environment("antigravity")
-    was_locked = registry.is_locked("antigravity").get("antigravity", False)
     # Anything already write-protected (fully or partially, including legacy retired GEMINI.md / MISTAKES.md) must be released first.
     legacy_release_paths = [
         target_dir / name
         for name in ("GEMINI.md", "MISTAKES.md")
         if os.path.lexists(target_dir / name) and not os.path.islink(target_dir / name)
     ]
-    has_locked_parts = any(
-        _write_protected(registry.os_adapter, Path(p))
-        for p in ([target_dir] if target_dir.exists() else [])
-        + env.get_governance_paths(existing_only=True)
-        + legacy_release_paths
-        if not os.path.islink(p)
-    )
+    lock_state = capture_pre_install_lock_state(registry, env, target_dir, legacy_release_paths)
+    was_locked = bool(lock_state["was_locked"])
+    has_locked_parts = bool(lock_state["has_locked_parts"])
     if (was_locked or has_locked_parts) and not args.dry_run:
         if not install_approved and not request_approval(
             "install",
@@ -1691,20 +1852,30 @@ def main(argv: Optional[List[str]] = None) -> int:
         ):
             print(f"[APPROVAL REQUIRED] {refusal_message('install')}", file=sys.stderr)
             return 3
-        ok, msg = registry.unlock("antigravity")
-        if not ok:
-            print(f"[ERROR] Could not unlock the governance scope: {msg}", file=sys.stderr)
-            return 1
-        for lp in legacy_release_paths:
-            registry.os_adapter.unlock(lp, recursive=False)
 
-    for line in release_runtime_state(registry.os_adapter, target_dir, dry_run=args.dry_run):
-        print(line)
-
-    installer.capture_rollback_state(registry, env)
+    unlock_attempted = False
+    install_completed = False
     install_failed = False
     lock_failed = False
     try:
+        if (was_locked or has_locked_parts) and not args.dry_run:
+            unlock_attempted = True
+            ok, msg = registry.unlock("antigravity")
+            if not ok:
+                install_failed = True
+                print(f"[ERROR] Could not unlock the governance scope: {msg}", file=sys.stderr)
+                return 1
+            for lp in legacy_release_paths:
+                ok_lp, msg_lp = registry.os_adapter.unlock(lp, recursive=False)
+                if not ok_lp:
+                    install_failed = True
+                    print(f"[ERROR] Could not unlock legacy governance file `{lp}`: {msg_lp}", file=sys.stderr)
+                    return 1
+
+        for line in release_runtime_state(registry.os_adapter, target_dir, dry_run=args.dry_run):
+            print(line)
+
+        installer.capture_rollback_state(registry, env)
         installer.install_governance()
         runtime = installer.install_runtime()
         if not installer.install_hooks():
@@ -1741,22 +1912,43 @@ def main(argv: Optional[List[str]] = None) -> int:
             monitor = FileIntegrityMonitor.for_environment(env, os_adapter=registry.os_adapter)
             count, path = monitor.save_baseline()
             print(f"[BASELINE] Integrity baseline established for {count} governance entries -> {path}")
+        install_completed = True
     except ValueError as exc:
         install_failed = True
         installer.rollback()
         print(f"[ERROR] Installation aborted and rolled back: {exc}", file=sys.stderr)
         return 1
-    except Exception:
+    except BaseException:
         install_failed = True
         installer.rollback()
         raise
     finally:
-        should_lock = was_locked if install_failed else ((not args.no_lock) and (mode != "link" or was_locked))
-        if not args.dry_run and should_lock:
-            ok, msg = registry.lock("antigravity")
-            print(f"[{'LOCKED' if ok else 'LOCK WARNING'}] {msg.splitlines()[0] if msg else ''}")
-            if not ok and mode != "link":
-                lock_failed = True
+        if not args.dry_run:
+            if not install_completed:
+                if unlock_attempted and (was_locked or has_locked_parts):
+                    try:
+                        ok, msg = restore_pre_install_lock_state(registry, lock_state, target_dir)
+                        out_stream = sys.stdout if ok else sys.stderr
+                        print(
+                            f"[{'LOCK RESTORED' if ok else 'LOCK WARNING'}] {msg.splitlines()[0] if msg else ''}",
+                            file=out_stream,
+                        )
+                    except Exception as exc:
+                        print(
+                            f"[LOCK WARNING] Failed restoring pre-install lock state ({type(exc).__name__}): {exc}",
+                            file=sys.stderr,
+                        )
+            else:
+                should_lock = (not args.no_lock) and (mode != "link" or was_locked)
+                if should_lock:
+                    ok, msg = registry.lock("antigravity")
+                    out_stream = sys.stdout if ok else sys.stderr
+                    print(
+                        f"[{'LOCKED' if ok else 'LOCK WARNING'}] {msg.splitlines()[0] if msg else ''}",
+                        file=out_stream,
+                    )
+                    if not ok and mode != "link":
+                        lock_failed = True
 
     if lock_failed and not install_failed:
         print("[ERROR] Failed to engage OS write protection on the governance scope.", file=sys.stderr)
