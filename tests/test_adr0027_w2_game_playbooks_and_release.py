@@ -233,20 +233,20 @@ class TestADR0027W2GamePlaybooksAndRelease(unittest.TestCase):
             self.assertTrue(val_ms.ok, (val_ms.errors, val_ms.warnings))
 
     def test_v340_synchronized_release_manifest_and_surface_freezes(self) -> None:
-        self.assertEqual(guard.__version__, "3.4.1")
-        self.assertEqual(porter.__version__, "3.4.1")
+        self.assertEqual(guard.__version__, "3.4.2")
+        self.assertEqual(porter.__version__, "3.4.2")
 
         pkgbuild = (REPO_ROOT / "installers" / "packaging" / "PKGBUILD").read_text(encoding="utf-8")
-        self.assertIn("pkgver=3.4.1", pkgbuild)
+        self.assertIn("pkgver=3.4.2", pkgbuild)
 
         manifest = json.loads((REPO_ROOT / ".harness" / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest.get("version"), "3.4.1")
+        self.assertEqual(manifest.get("version"), "3.4.2")
 
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         for token in (
-            "release-v3.4.1",
-            "ui-refinery-v3.4.1.zip",
-            "plumb-guard_3.4.1_amd64.deb",
+            "release-v3.4.2",
+            "ui-refinery-v3.4.2.zip",
+            "plumb-guard_3.4.2_amd64.deb",
             "ADR-0027",
         ):
             self.assertIn(token, readme, token)
