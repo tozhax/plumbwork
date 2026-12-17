@@ -710,6 +710,8 @@ class TestW2InstallerPartialLockRollback(unittest.TestCase):
             self.assertFalse(os.access(hooks_f, os.W_OK), "monitored fallback must restore hooks.json lock")
             self.assertFalse(os.access(legacy_f, os.W_OK), "monitored fallback must restore legacy lock")
         finally:
+            if sys.platform == "darwin":  # restore applies `chflags uchg`, which makes the chmod cleanup below fail with EPERM
+                subprocess.run(["chflags", "-R", "nouchg", str(self.target_dir)], check=False)
             os.chmod(self.target_dir / "rules", 0o755)
             os.chmod(design_f, 0o644)
             os.chmod(rule_f, 0o644)

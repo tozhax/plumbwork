@@ -280,23 +280,29 @@ def capture_pre_install_lock_state(
 
 def _is_safe_restore_target(entry_path: Path, target_dir: Path) -> bool:
     """True when `entry_path` exists, has no symlink at leaf or any ancestor below `target_dir`, and resolves within `target_dir`."""
-    if not os.path.lexists(entry_path) or os.path.islink(entry_path):
+    if not os.path.lexists(entry_path) or os.path.islink(entry_path) or os.path.islink(target_dir):
         return False
-    try:
-        root_abs = Path(os.path.abspath(target_dir))
-        entry_abs = Path(os.path.abspath(entry_path))
-        rel = entry_abs.relative_to(root_abs)
-    except ValueError:
-        return False
-    cur = root_abs
-    if os.path.islink(cur):
-        return False
-    for part in rel.parts:
-        cur = cur / part
-        if os.path.islink(cur):
-            return False
     try:
         root_res = target_dir.resolve()
+    except (OSError, RuntimeError):
+        return False
+    entry_abs = Path(os.path.abspath(entry_path))
+    # Governance paths are spelled via the resolved root (EnvironmentRegistry resolves it), so accept
+    # both spellings when an ancestor ABOVE target_dir is a symlink (e.g. macOS /var -> /private/var).
+    for root_abs in dict.fromkeys((Path(os.path.abspath(target_dir)), root_res)):
+        try:
+            rel = entry_abs.relative_to(root_abs)
+        except ValueError:
+            continue
+        cur = root_abs
+        for part in rel.parts:
+            cur = cur / part
+            if os.path.islink(cur):
+                return False
+        break
+    else:
+        return False
+    try:
         entry_res = entry_path.resolve()
         return entry_res == root_res or root_res in entry_res.parents
     except (OSError, RuntimeError):
